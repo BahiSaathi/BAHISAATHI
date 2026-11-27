@@ -11,6 +11,11 @@ Two engines, deliberately:
 transaction, so a pooled connection can never carry one shop's tenant id into the next
 request. A plain `SET` would, and that is the classic way a pooled multi-tenant app
 leaks data under load.
+
+That same property is what lets this run through Supabase's pooler in transaction mode:
+`set_config(..., true)` and `pg_advisory_xact_lock` are both transaction-scoped, so
+neither leaks across the pooler's connection reuse. Two things do have to be said out
+loud for that mode, and are, in `_CONNECT_ARGS` below.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from bahisaathi.config import get_settings
 __all__ = [
     "admin_engine",
     "app_engine",
+    "connect_args",
     "current_tenant",
     "set_tenant",
     "system_session",
@@ -36,19 +42,71 @@ __all__ = [
 
 TENANT_GUC = "app.tenant_id"
 
+# psycopg prepares a statement server-side once it has seen it a few times
+# (prepare_threshold defaults to 5). Supabase's pooler in transaction mode does not
+# support prepared statements, and `set_config`/`current_setting` here and the advisory
+# lock in audit/service.py run on *every* request -- so the threshold is crossed almost
+# immediately and the failure is not an edge case. None disables preparation entirely.
+#
+# sslmode=require because the connection crosses the public internet. It is set here
+# rather than left to each URL so that forgetting it in one environment variable cannot
+# silently downgrade to plaintext.
+_CONNECT_ARGS: dict[str, object] = {"prepare_threshold": None, "sslmode": "require"}
+
 
 @lru_cache
 def admin_engine() -> Engine:
+    """The migration owner. Alembic and test setup only.
+
+    Migrations want session semantics (advisory locks across statements, DDL in one
+    transaction), so this connects in *session* mode -- the pooler's port 5432 -- while
+    the app uses transaction mode.
+    """
     s = get_settings()
-    return create_engine(s.database_url, pool_pre_ping=True, future=True)
+    return create_engine(
+        s.database_url,
+        pool_pre_ping=True,
+        connect_args=connect_args(s.database_url),
+        future=True,
+    )
 
 
 @lru_cache
 def app_engine() -> Engine:
+    """The RLS-bound application role. Every request uses this.
+
+    The pool is deliberately small. Supavisor is already the pool; a second 30-slot
+    pool in front of it is how a project exhausts its connection budget under load
+    while appearing idle.
+    """
     s = get_settings()
     return create_engine(
-        s.app_database_url, pool_pre_ping=True, pool_size=10, max_overflow=20, future=True
+        s.app_database_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        connect_args=connect_args(s.app_database_url),
+        future=True,
     )
+
+
+def connect_args(url: str) -> dict[str, object]:
+    """Connection kwargs, minus TLS when the target is local.
+
+    A local PostgreSQL (the test container) usually has no TLS configured, and
+    `sslmode=require` against it fails outright. Everything else -- including every
+    Supabase host -- gets TLS. Disabling preparation is unconditional: it is harmless
+    locally and mandatory through a transaction pooler.
+
+    Public rather than a module-private helper: `alembic/env.py` builds its own engine
+    independently of `admin_engine()`/`app_engine()` (Alembic's own migration-running
+    needs, not this module's), and it reuses this so migrations get the same explicit
+    SSL enforcement rather than a second, silently-drifting copy of the same decision.
+    """
+    args = dict(_CONNECT_ARGS)
+    if "@127.0.0.1" in url or "@localhost" in url or "@[::1]" in url:
+        args.pop("sslmode", None)
+    return args
 
 
 def _maker(engine: Engine) -> sessionmaker[Session]:
