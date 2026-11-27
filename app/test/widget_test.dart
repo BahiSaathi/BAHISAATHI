@@ -1,30 +1,87 @@
-// This is a basic Flutter widget test.
+// Widget tests for the Welcome screen and the root navigation shell.
 //
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// Everything tested here is real app code, not a mock of it — there is
+// nothing to fake yet, because these two screens have no backend dependency.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:bahisaathi/main.dart';
+import 'package:bahisaathi/app.dart';
+import 'package:bahisaathi/screens/pending_setup_screen.dart';
+import 'package:bahisaathi/screens/welcome_screen.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  group('WelcomeScreen', () {
+    testWidgets('shows the app name and defaults to Hindi', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(home: WelcomeScreen(onGetStarted: (_) {})),
+      );
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+      expect(find.text('BahiSaathi'), findsOneWidget);
+      // Hindi is the default language, so its tagline is visible immediately.
+      expect(find.text('आपकी दुकान का हिसाब, आवाज़ से या हाथ से'), findsOneWidget);
+    });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    testWidgets('switching language changes the tagline and button label',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(home: WelcomeScreen(onGetStarted: (_) {})),
+      );
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+      await tester.tap(find.text('English'));
+      await tester.pump();
+
+      expect(find.text("Your shop's hisaab, by voice or by hand"), findsOneWidget);
+      expect(find.text('Get Started'), findsOneWidget);
+      // The Hindi tagline should no longer be showing.
+      expect(find.text('आपकी दुकान का हिसाब, आवाज़ से या हाथ से'), findsNothing);
+    });
+
+    testWidgets('Get Started reports the language that was selected',
+        (tester) async {
+      String? reported;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WelcomeScreen(onGetStarted: (lang) => reported = lang.name),
+        ),
+      );
+
+      await tester.tap(find.text('Hinglish'));
+      await tester.pump();
+      await tester.tap(find.text('Shuru Karein'));
+      await tester.pump();
+
+      expect(reported, 'hinglish');
+    });
+  });
+
+  group('BahiSaathiApp root navigation', () {
+    testWidgets('starts on Welcome, then moves to the honest placeholder',
+        (tester) async {
+      await tester.pumpWidget(const BahiSaathiApp());
+
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(find.byType(PendingSetupScreen), findsNothing);
+
+      // Hindi's default "get started" label.
+      await tester.tap(find.text('शुरू करें'));
+      await tester.pump();
+
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(PendingSetupScreen), findsOneWidget);
+      // The placeholder must be honest about what it is, not a fake login.
+      expect(find.text('Sign-in needs four more pieces'), findsOneWidget);
+    });
+
+    testWidgets('back from the placeholder returns to Welcome', (tester) async {
+      await tester.pumpWidget(const BahiSaathiApp());
+      await tester.tap(find.text('शुरू करें'));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump();
+
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+    });
   });
 }
