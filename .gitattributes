@@ -1,0 +1,13 @@
+# Keep LF in the repository on every platform. Without this, Git on Windows rewrites
+# every file to CRLF on checkout, which shows up as a whole-file diff the first time
+# anyone edits on another machine, and breaks shell scripts run inside containers.
+* text=auto eol=lf
+
+# Binary: never touch line endings.
+*.png binary
+*.jpg binary
+*.zip binary
+*.apk binary
+*.aab binary
+*.keystore binary
+*.jks binary

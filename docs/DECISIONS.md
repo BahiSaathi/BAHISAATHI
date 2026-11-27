@@ -1,0 +1,248 @@
+# BahiSaathi — Decision Log
+
+Newest first. One entry per decision that would otherwise be re-litigated or silently reversed.
+
+Status values: **Proposed** (needs the project owner's approval), **Accepted**, **Superseded**.
+
+---
+
+## Milestone 2 — 27 November 2026
+
+### Owner's answers to the Milestone 0 open decisions — **Accepted**
+
+| Ref | Decision | Answer |
+|---|---|---|
+| D1 | Device model | **Owner's own phone, plus one shared counter device.** The owner's phone is `PERSONAL` and fully trusted; the counter device is `SHARED` and helpers tap a profile plus PIN. |
+| D3 | Billing | **Simple bills first.** `hsn_code` and `tax_rate_bps` are in the schema from migration 0001 so GST needs no migration. |
+| D4 | Helper permissions | **Only the over-limit pending-approval path is adopted.** Helper correction requests and the helper dashboard restriction were declined — see D-023 and D-024 for what that means in practice. |
+
+Still unanswered and not yet blocking: D2 (paid-service budget), D5 (voice retention),
+D6 (WhatsApp sender), D7 (payment allocation), D8 (speaker ID), D9 (target device spec),
+D10 (Milestone 1 recordings). D2 and D9 become blocking for Milestone 1; D10 blocks it
+outright.
+
+### D-023 Helpers cannot request corrections — **Accepted (owner's decision)**
+The owner declined the correction-request flow. Consequence to design around: a helper
+who mis-enters has no in-app path, so the owner must void it from their own phone.
+Milestone 3's manual-entry screens therefore need the read-back and the edit-before-save
+step to be unusually hard to rush, because for a helper it is the only chance to catch
+an error. Worth revisiting if pilot shops report helper mistakes accumulating.
+
+### D-024 Helper dashboard scope left as the spec has it — **Accepted (owner's decision)**
+The owner declined restricting helpers to stock plus their own shift. The spec's own
+rule still stands and is not in question: revenue and profit are owner-only, in the app,
+behind a PIN, and unreachable by voice. So the open part is the remaining dashboard
+figures (expense totals and outstanding across all customers). Implemented conservatively
+for now — helpers get stock and a single customer's balance, which is what selling
+requires — and the aggregate view is owner-only until the owner says otherwise. Raised
+again in Milestone 8 when the dashboard is actually built.
+
+### D-025 `create_shop_with_owner` sets the tenant GUC before the first insert — **Accepted**
+`shop`'s INSERT policy checks `id = app.tenant_id`, so with no tenant set the very first
+insert of a new shop is denied: creating a tenant would require that tenant to exist.
+The id is generated first and announced with `set_config` before the row is written.
+*Why not the alternatives:* provisioning through the owner role would put a
+privileged path in the request flow, and exempting `shop` from its INSERT policy would
+remove the check that stops a shop row being written into another tenant.
+*Found by:* `tests/test_isolation.py`.
+
+### D-026 RLS policies use `NULLIF(current_setting('app.tenant_id', true), '')` — **Accepted**
+Not just `current_setting(..., true)`. Once a custom GUC has been set on a backend,
+`SET LOCAL` reverts it at commit to its reset value, which is the **empty string**, not
+NULL. Without the `NULLIF`, `''::uuid` raises `invalid input syntax for type uuid`
+instead of evaluating false. Still fail-closed — the query returns nothing — but as a
+500 on a *reused pooled connection* rather than a clean empty result, which is the kind
+of fault that appears only under load. `NULLIF` maps both NULL and `''` to NULL so the
+comparison is false and the session sees zero rows.
+*Found by:* `tests/test_isolation.py::test_tenant_guc_does_not_survive_the_transaction`.
+
+### D-027 Security-relevant state is committed before the error it describes — **Accepted**
+`_persist_then_fail` in `auth/service.py`. The session wrappers roll back on exception,
+which silently destroyed two protections:
+
+* the wrong-OTP attempt counter rolled back, making a six-digit code unlimited-retry;
+* a detected refresh-token-reuse revocation rolled back, so theft was detected and then
+  nothing was done about it.
+
+Both were live bugs, and neither was visible from reading the code — the tests caught
+them by asserting on persisted state rather than only on the raised exception. Any
+future error path that writes a counter, a lock-out or a revocation must use this
+helper.
+*Found by:* `tests/test_auth.py::test_attempts_are_capped` and
+`::test_reusing_a_rotated_token_burns_the_whole_family`.
+
+### D-028 Device keys are ECDSA P-256, not Ed25519 — **Accepted**
+Android Keystore has supported EC P-256 since API 23; Ed25519 only from API 33. With a
+minimum of Android 8 we cannot use Ed25519 and still have the key held in hardware, and
+hardware-backed is the entire point of device binding. Other curves are rejected at
+registration so a software key cannot pose as a hardware one.
+
+### D-029 The OTP sender is a FastAPI dependency — **Accepted**
+So tests can substitute a recording sender. The alternative was having tests recover the
+code from its stored hash, which means brute-forcing PBKDF2, or storing the code
+recoverably — weakening production for a test's convenience. Neither was acceptable.
+
+### D-030 Refresh-token reuse burns the whole family — **Accepted**
+Rotating on every use detects a leak; revoking only the replayed token would leave the
+thief's copy valid. The legitimate device has to sign in again, which is the right trade
+against a live session in someone else's hands.
+
+### D-031 Sync-push rejections do not delete the device's entry — **Accepted (design, implemented in M3)**
+Already in the architecture; recorded here because the `sync_envelope` table landed in
+Milestone 2. Same key with the same content hash returns the stored result; the same key
+with a *different* hash is a 409 surfaced to the user. Silently keeping one of two
+divergent versions of a money record is how a ledger goes quietly wrong.
+
+### D-032 SQLAlchemy sync, not async — **Accepted**
+The database is the bottleneck at this scale, and FastAPI runs `def` endpoints in a
+threadpool. Async SQLAlchemy adds real footguns (session sharing across tasks, greenlet
+errors) for throughput this product will not need before the architecture changes anyway.
+Revisit if a profile shows request concurrency, not query time, as the limit.
+
+### D-033 Explicit columns instead of `Annotated` declarative shortcuts — **Accepted**
+The annotated-declarative style saves characters and costs clarity exactly where being
+wrong is expensive: timezone awareness and integer width. Every column states its type.
+
+---
+
+## Milestone 0 — 27 November 2026
+
+### D-001 Double-entry ledger with a fixed account enum — **Accepted**
+Every transaction posts balanced lines summing to zero, over an `account_kind` enum plus an
+optional `party_id` rather than an account table.
+*Why:* Milestone 8's gate is "figures reconcile with the ledger". With double-entry, reconciliation
+is an assertion (`SUM = 0`) and every report is a projection of the same lines. Without it,
+reconciliation is bespoke code per report, and partial payments plus reversals are exactly where
+such code goes wrong. Shop users never see an account name.
+*Alternative rejected:* typed entry rows with derived balances — simpler to read, but
+reconciliation and reversal correctness become manual.
+
+### D-002 Android system TTS for read-back, not cloud TTS — **Accepted**
+*Why:* cloud TTS at ₹2.00/1,000 characters is roughly ₹144 per shop per month, more than the ASR
+bill. System TTS is free and works offline.
+*Cost:* the Hindi voice pack may be missing on cheap devices. Mitigation: detect, offer the
+install, fall back to on-screen read-back plus a tone.
+
+### D-003 Push-to-talk, no wake word — **Accepted**
+*Why:* a noisy shop generates constant false triggers, a wake word costs battery, and false
+triggers would send unintended audio to a paid API. Holding a button is also honest about when the
+shop is being recorded.
+
+### D-004 All ASR, TTS and model calls proxied through the backend — **Accepted**
+*Why:* the spec forbids vendor credentials in the app package. A proxy also gives one place for
+per-shop cost tracking and rate limiting, and lets a vendor swap happen without an app release.
+
+### D-005 Speaker ID on-device only, off by default, advisory only — **Accepted**
+*Why:* Azure AI Speaker Recognition retired 30 September 2025. An on-device engine keeps voice
+biometric templates off our servers, which is the cleanest DPDP posture. Reliability with three
+speakers in shop noise is unknown until measured, and the spec already requires it be optional and
+never permission-granting. Primary identity in Milestone 5 is profile-tap plus PIN.
+
+### D-006 Quantity as integer milli-base-units on device, `NUMERIC(18,3)` on server — **Accepted**
+Base units: `GRAM`, `MILLILITRE`, `PIECE`.
+*Why:* SQLite has no decimal type, so a device-side integer is the only exact option, and ×1000 is
+lossless both ways. Real shop quantities (250 g, 500 ml, 1.5 kg, 12 pieces) are exact. Three
+decimal places exist so an odd product needing a fractional piece never forces a migration.
+
+### D-007 Cross-row money invariants enforced by deferrable constraint triggers — **Accepted**
+*Why:* `SUM(lines) = 0` and "lines sum to the sale total" span rows, so a `CHECK` cannot express
+them. A deferred trigger enforces them at commit, where no new code path can bypass it. Service
+layer validation alone fails the first time someone adds a second write path.
+
+### D-008 Permission policy generated from one YAML source into Python and Dart — **Accepted**
+*Why:* the spec requires enforcement on the server *and* on the device when offline. Two
+hand-written implementations will drift, and drift in a permissions system is a security bug that
+only appears offline. Parity, completeness and denial tests make the agreement provable.
+
+### D-009 Client-generated UUIDv7 as the primary key — **Accepted**
+*Why:* makes "merge by id" and "idempotent replay" the same mechanism, which satisfies Milestone
+3's gate structurally rather than by extra logic. Time-ordered so it indexes well.
+*Consequence:* a replay with the same id but different content must be a 409, not a silent no-op —
+silently keeping one of two divergent money records is how ledgers go quietly wrong.
+
+### D-010 Credit limits offline are advisory; breaches are accepted and flagged — **Accepted**
+*Why:* two offline devices cannot coordinate. Rejecting a sale the shopkeeper already made and the
+customer already walked away with would put our record out of step with reality, which is worse
+than a visible breach the owner can act on. The device checks the last synced figure; the server
+flags `CREDIT_LIMIT_BREACHED` for owner review.
+
+### D-011 Ledger envelopes are never rejected for business reasons — **Accepted**
+*Why:* a recorded entry is a fact about the shop. Rejection is limited to authorisation and schema
+failure, and rejected envelopes go to a visible quarantine for the owner, never silently dropped.
+The server disagrees via `flags`, not by discarding.
+
+### D-012 Blocked voice intents are recognised, then refused with an explanation — **Accepted**
+*Why:* "aaj kitna becha?" answered with "samajh nahin aaya" teaches the shopkeeper the product is
+broken. Answered with "ye jaankari sirf app mein" it teaches them the money is protected. Each
+refusal is spoken and shown, audit-logged with `decision = DENY`, and has a test asserting nothing
+was written.
+
+### D-013 Sale carries a total from the start, with optional lines — **Accepted**
+*Why:* voice credit sale (M4) lands before itemised billing (M6). Amount-level sales in M4 and
+lines in M6 with the invariant "lines, when present, sum to the total" means no schema rewrite and
+no change of meaning. `txn`, `ledger_line` and `stock_movement` are all created in the M3
+migration so stock history has no gap and M6 ships UI rather than a backfill.
+
+### D-014 Attribution columns exist from the first migration — **Accepted**
+`actor_user_id`, `actor_device_id`, `approved_by_user_id`, `speaker_hint_*`.
+*Why:* roles arrive in M5 but the ledger starts in M3, and attribution cannot be retrofitted onto
+an append-only ledger.
+
+### D-015 Unknown cost basis makes profit unavailable, with coverage reported — **Accepted**
+Weighted average cost; fall back to last known WAC when stock is non-positive; otherwise
+`cost_basis = UNKNOWN`, `cogs_paise = NULL`, no COGS or INVENTORY lines, and the sale still
+balances.
+*Why:* resolves the spec's open edge (a sale before any purchase, and sales while stock is
+negative) without ever treating missing cost as zero cost. Profit is always reported next to the
+share of sales it covers.
+
+### D-016 FIFO payment allocation with explicit allocation rows — **Accepted**
+Oldest open credit sale first, remainder on account.
+*Why:* "₹60 against which bill?" has to be answerable for statements and reversals to be correct.
+Append-only allocations mean a re-allocation reverses and re-adds rather than mutating.
+
+### D-017 Sync pull served only up to a safe high-water mark — **Accepted**
+*Why:* `BIGSERIAL` values are claimed before commit, so a transaction holding seq 5 can commit
+after one holding seq 6; a naive cursor that has read 6 would never see 5. The endpoint serves
+only the highest contiguous sequence with no older transaction in flight. Tested with concurrent
+writers, because this failure is silent — it just loses an entry.
+
+### D-018 Device time untrusted; `business_date` computed on device and never rewritten — **Accepted**
+`occurred_at` device-local for display, `recorded_at` server-authoritative for ordering, skew
+beyond 10 minutes flags the entry.
+*Why:* the shopkeeper's sense of which day a sale belongs to must win, but ordering cannot depend
+on a phone clock. `shop.day_cutover_hour` exists for shops that close after midnight.
+
+### D-019 Quantities and money in JSON are integers or decimal strings, never JSON numbers — **Accepted**
+*Why:* JSON numbers become IEEE doubles in most clients, which is exactly the float the spec bans.
+Money is an integer `*_paise` field; quantity is a string like `"1.500"`.
+
+### D-020 Mumbai region hosting, modular monolith, Postgres-backed queue — **Accepted**
+*Why:* DPDP posture and latency. `FOR UPDATE SKIP LOCKED` removes the need for Redis or Celery and
+comfortably serves the first few thousand shops. Growth path is vertical, then read replicas for
+reporting, then tenant partitioning — none requiring architectural change.
+
+### D-021 Stage 1 WhatsApp status is `SHARED`, never `DELIVERED` — **Accepted**
+*Why:* an Android share intent tells us nothing about what happened afterwards. UI copy must read
+"भेजने के लिए खोला गया". Claiming delivery we cannot observe would be the "simulate success" the
+constraints forbid.
+
+### D-022 Helper corrections, over-limit pending approval, helper dashboard scope — **Accepted**
+Three additions to the spec's permission table. Rationale in `PERMISSIONS.md` §3.
+*Why these are needed:* helpers have no way to fix their own mistakes; an over-limit credit sale
+requires an owner who may be at the wholesaler; and "helpers see the dashboard" overlaps
+"revenue is owner-only" in a way that would otherwise be resolved by whoever writes the code first.
+
+---
+
+## Deferred, with the trigger that revives them
+
+| Topic | Revisit when |
+|---|---|
+| On-device ASR | Milestone 1 reports command-level accuracy and the target device spec is known |
+| GST invoicing | The owner chooses it, or a pilot shop requires it (columns already present) |
+| iOS and web | After the Android pilot |
+| Regional languages | After MVP; strings externalised from the first screen |
+| Hardware device | After MVP; the voice and billing engines already sit behind interfaces |
+| Tenant partitioning | Beyond a few thousand shops |
+| Redis or a separate queue | Only if Postgres `SKIP LOCKED` measurably fails |

@@ -1,0 +1,576 @@
+"""Sign-in, device binding, token refresh and PIN.
+
+Shape of a sign-in:
+
+    request_otp(phone)      -> no tenant known yet; uses system_session
+    verify_otp(...)         -> resolves tenant, binds device, issues tokens
+    refresh(...)            -> rotates the refresh token, requires a device assertion
+
+Deliberate choices worth not undoing:
+
+* `request_otp` returns the same shape whether or not the phone is registered, so the
+  endpoint cannot be used to find out which numbers belong to shops.
+* The OTP code is never stored, only a PBKDF2 hash with a per-request salt.
+* Refresh tokens rotate on every use and carry a family id. A *reused* rotated token
+  means the token leaked, so the whole family is revoked rather than that one request
+  refused — refusing one call while leaving the thief's copy valid would be the wrong
+  trade.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import secrets
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from bahisaathi.audit import service as audit
+from bahisaathi.audit.models import AuditAction, Decision
+from bahisaathi.auth.models import OtpRequest, PhoneDirectory
+from bahisaathi.auth.otp import OtpSenderPort
+from bahisaathi.config import Settings
+from bahisaathi.core import security
+from bahisaathi.core.errors import AppError, ErrorCode
+from bahisaathi.core.ids import uuid7
+from bahisaathi.db.base import utcnow
+from bahisaathi.db.session import set_tenant
+from bahisaathi.tenancy.models import (
+    AppUser,
+    Device,
+    DeviceKind,
+    RefreshToken,
+    Role,
+    UserStatus,
+)
+
+__all__ = [
+    "REFRESH_TTL_DAYS",
+    "OtpRequested",
+    "SignInResult",
+    "refresh_tokens",
+    "request_otp",
+    "revoke_device",
+    "set_pin",
+    "verify_otp",
+    "verify_pin_for_user",
+]
+
+REFRESH_TTL_DAYS = 60
+
+
+@dataclass(frozen=True, slots=True)
+class OtpRequested:
+    request_id: uuid.UUID
+    expires_in_s: int
+    # Honest about whether an SMS actually went to a phone. The API surfaces this so
+    # the app can tell a developer "check the server log" instead of "check your SMS".
+    delivered_to_phone: bool
+    sender: str
+
+
+@dataclass(frozen=True, slots=True)
+class SignInResult:
+    access_token: str
+    refresh_token: str
+    tenant_id: uuid.UUID
+    user_id: uuid.UUID
+    device_id: uuid.UUID
+    role: str
+    seq_prefix: str
+    needs_pin_setup: bool
+
+
+def _hash_token(raw: str) -> bytes:
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _persist_then_fail(session: Session, error: AppError) -> None:
+    """Commit the work done so far, then raise.
+
+    Security counters and revocations must survive the failure they describe. The
+    session wrappers roll back on exception, so an increment or a revocation written
+    just before `raise` would be discarded — which silently removes the protection:
+
+    * a wrong-OTP counter that rolls back makes a six-digit code unlimited-retry;
+    * a token-family revocation that rolls back detects theft and then does nothing
+      about it.
+
+    Both were caught by the test suite rather than reasoned about, which is the
+    argument for having the tests assert on persisted state and not just on the
+    exception. Committing here leaves an empty transaction for the wrapper's rollback,
+    so the state stands and the caller still sees the error.
+    """
+    session.commit()
+    raise error
+
+
+# ------------------------------------------------------------------ OTP
+
+
+def request_otp(
+    session: Session,
+    settings: Settings,
+    sender: OtpSenderPort,
+    *,
+    phone: str,
+    purpose: str = "SIGN_IN",
+    ip: str | None = None,
+) -> OtpRequested:
+    """Issue a sign-in code. Runs with no tenant set."""
+    try:
+        normalised = security.normalise_phone(phone)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "phone"}) from exc
+
+    bidx = security.blind_index(normalised, settings.blind_index_key)
+    now = utcnow()
+    window_start = now - dt.timedelta(hours=1)
+
+    recent = session.execute(
+        select(func.count())
+        .select_from(OtpRequest)
+        .where(OtpRequest.phone_bidx == bidx, OtpRequest.created_at >= window_start)
+    ).scalar_one()
+    if recent >= settings.otp_requests_per_hour_per_phone:
+        raise AppError(
+            ErrorCode.OTP_RATE_LIMITED, details={"retry_after_s": settings.otp_ttl_s}
+        )
+
+    code = security.generate_otp_code()
+    salt = secrets.token_bytes(16)
+    request = OtpRequest(
+        id=uuid7(),
+        phone_bidx=bidx,
+        code_salt=salt,
+        code_hash=security.hash_otp_code(code, salt),
+        max_attempts=settings.otp_max_attempts,
+        expires_at=now + dt.timedelta(seconds=settings.otp_ttl_s),
+        sender=sender.name,
+        purpose=purpose,
+        ip_hash=hashlib.sha256(ip.encode()).digest() if ip else None,
+        requests_in_window=recent + 1,
+    )
+
+    # Send before persisting the row, so a provider failure does not consume one of the
+    # caller's five hourly attempts.
+    result = sender.send(normalised, code, purpose=purpose)
+    request.delivery_ref = result.delivery_ref
+    session.add(request)
+    session.flush()
+
+    return OtpRequested(
+        request_id=request.id,
+        expires_in_s=settings.otp_ttl_s,
+        delivered_to_phone=result.delivered_to_phone,
+        sender=result.sender,
+    )
+
+
+def verify_otp(
+    session: Session,
+    settings: Settings,
+    *,
+    request_id: uuid.UUID,
+    code: str,
+    phone: str,
+    device_public_key_der: bytes,
+    device_info: dict[str, str | None] | None = None,
+    device_kind: str = DeviceKind.PERSONAL,
+) -> SignInResult:
+    """Verify a code, bind the device and issue tokens.
+
+    The session arrives with no tenant set; the tenant is discovered here and applied
+    with `set_tenant` before any tenant-scoped table is touched.
+    """
+    normalised = security.normalise_phone(phone)
+    bidx = security.blind_index(normalised, settings.blind_index_key)
+
+    request = session.get(OtpRequest, request_id)
+    if request is None or request.phone_bidx != bidx:
+        raise AppError(ErrorCode.OTP_INVALID)
+    if request.consumed_at is not None:
+        raise AppError(ErrorCode.OTP_EXPIRED)
+    if request.expires_at <= utcnow():
+        raise AppError(ErrorCode.OTP_EXPIRED)
+    # Checked before verifying, so a wrong-code loop cannot brute force six digits.
+    if request.attempts >= request.max_attempts:
+        raise AppError(ErrorCode.OTP_ATTEMPTS_EXCEEDED)
+
+    if not security.verify_otp_code(code, request.code_salt, request.code_hash):
+        request.attempts += 1
+        session.flush()
+        # Must outlive the error: a counter that rolls back is no limit at all.
+        _persist_then_fail(
+            session,
+            AppError(
+                ErrorCode.OTP_INVALID,
+                details={
+                    "attempts_left": max(0, request.max_attempts - request.attempts)
+                },
+            ),
+        )
+
+    directory = session.execute(
+        select(PhoneDirectory).where(PhoneDirectory.phone_bidx == bidx)
+    ).scalar_one_or_none()
+    if directory is None:
+        # A correct code for a number that belongs to no shop. Consume the request so
+        # it cannot be retried, and give the generic error: confirming "no such user"
+        # here would undo the enumeration protection in request_otp. The consumption
+        # has to persist, or the code stays live.
+        request.consumed_at = utcnow()
+        session.flush()
+        _persist_then_fail(session, AppError(ErrorCode.OTP_INVALID))
+
+    request.consumed_at = utcnow()
+    session.flush()
+
+    set_tenant(session, directory.tenant_id)
+
+    user = session.get(AppUser, (directory.tenant_id, directory.user_id))
+    if user is None or user.status != UserStatus.ACTIVE:
+        raise AppError(ErrorCode.FORBIDDEN, details={"reason": "user_not_active"})
+
+    security.load_device_public_key(device_public_key_der)  # validates P-256
+    device = _bind_device(
+        session,
+        tenant_id=directory.tenant_id,
+        user=user,
+        public_key_der=device_public_key_der,
+        device_info=device_info or {},
+        kind=device_kind,
+    )
+
+    access, refresh_raw = _issue_token_pair(
+        session,
+        settings,
+        tenant_id=directory.tenant_id,
+        user=user,
+        device=device,
+        # Verifying an OTP is an authentication event, so the session starts inside
+        # its re-auth window. A SHARED counter device does not get that: a helper must
+        # still enter a PIN before any write.
+        reauth_at=int(utcnow().timestamp()) if device.kind == DeviceKind.PERSONAL else None,
+        family_id=uuid7(),
+        generation=1,
+    )
+
+    audit.record(
+        session,
+        tenant_id=directory.tenant_id,
+        action=AuditAction.OTP_VERIFIED,
+        channel="APP",
+        actor_user_id=user.id,
+        actor_device_id=device.id,
+        target_type="device",
+        target_id=str(device.id),
+        detail={"sender": request.sender, "device_kind": device.kind},
+    )
+
+    return SignInResult(
+        access_token=access,
+        refresh_token=refresh_raw,
+        tenant_id=directory.tenant_id,
+        user_id=user.id,
+        device_id=device.id,
+        role=user.role,
+        seq_prefix=device.seq_prefix,
+        needs_pin_setup=user.pin_hash is None,
+    )
+
+
+# --------------------------------------------------------------- devices
+
+
+def _next_seq_prefix(session: Session, tenant_id: uuid.UUID) -> str:
+    """Allocate an unused A-Z bill-number prefix for this shop.
+
+    Prefixes stop two offline devices minting the same bill number. Twenty-six is far
+    more than the three profiles a shop has, but a device re-registered after a factory
+    reset consumes one, so exhaustion is reported rather than wrapping around and
+    producing duplicates.
+    """
+    used = set(
+        session.execute(
+            select(Device.seq_prefix).where(Device.tenant_id == tenant_id)
+        ).scalars()
+    )
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        if letter not in used:
+            return letter
+    raise AppError(
+        ErrorCode.VALIDATION_FAILED, details={"reason": "no_device_prefix_available"}
+    )
+
+
+def _bind_device(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user: AppUser,
+    public_key_der: bytes,
+    device_info: dict[str, str | None],
+    kind: str,
+) -> Device:
+    """Register a device, or re-activate the same physical device.
+
+    Matching on the public key means re-installing the app on the same phone reuses the
+    row and its bill-number prefix. A revoked device signing in again is deliberately
+    refused rather than quietly re-activated: the owner removed it on purpose.
+    """
+    existing = session.execute(
+        select(Device).where(
+            Device.tenant_id == tenant_id, Device.public_key_der == public_key_der
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        if existing.revoked_at is not None:
+            raise AppError(ErrorCode.DEVICE_REVOKED)
+        existing.user_id = user.id
+        existing.model = device_info.get("model") or existing.model
+        existing.os_version = device_info.get("os_version") or existing.os_version
+        existing.app_version = device_info.get("app_version") or existing.app_version
+        session.flush()
+        return existing
+
+    device = Device(
+        tenant_id=tenant_id,
+        id=uuid7(),
+        user_id=user.id,
+        public_key_der=public_key_der,
+        seq_prefix=_next_seq_prefix(session, tenant_id),
+        kind=kind,
+        model=device_info.get("model"),
+        os_version=device_info.get("os_version"),
+        app_version=device_info.get("app_version"),
+    )
+    session.add(device)
+    session.flush()
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.DEVICE_REGISTERED,
+        actor_user_id=user.id,
+        actor_device_id=device.id,
+        target_type="device",
+        target_id=str(device.id),
+        detail={"seq_prefix": device.seq_prefix, "kind": kind},
+    )
+    return device
+
+
+def revoke_device(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    device_id: uuid.UUID,
+    by_user_id: uuid.UUID,
+) -> None:
+    """Owner-only. Revokes the device and every refresh token it holds."""
+    device = session.get(Device, (tenant_id, device_id))
+    if device is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    now = utcnow()
+    device.revoked_at = now
+    device.revoked_by_user_id = by_user_id
+    session.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.tenant_id == tenant_id,
+            RefreshToken.device_id == device_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.DEVICE_REVOKED,
+        actor_user_id=by_user_id,
+        target_type="device",
+        target_id=str(device_id),
+    )
+    session.flush()
+
+
+# ---------------------------------------------------------------- tokens
+
+
+def _issue_token_pair(
+    session: Session,
+    settings: Settings,
+    *,
+    tenant_id: uuid.UUID,
+    user: AppUser,
+    device: Device,
+    reauth_at: int | None,
+    family_id: uuid.UUID,
+    generation: int,
+) -> tuple[str, str]:
+    raw_refresh = secrets.token_urlsafe(48)
+    session.add(
+        RefreshToken(
+            tenant_id=tenant_id,
+            id=uuid7(),
+            device_id=device.id,
+            user_id=user.id,
+            token_hash=_hash_token(raw_refresh),
+            family_id=family_id,
+            generation=generation,
+            expires_at=utcnow() + dt.timedelta(days=REFRESH_TTL_DAYS),
+        )
+    )
+    session.flush()
+    access = security.issue_access_token(
+        security.AccessClaims(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            device_id=device.id,
+            role=user.role,
+            reauth_at=reauth_at,
+        ),
+        settings.jwt_secret,
+    )
+    return access, raw_refresh
+
+
+def refresh_tokens(
+    session: Session,
+    settings: Settings,
+    *,
+    tenant_id: uuid.UUID,
+    raw_refresh: str,
+) -> tuple[str, str]:
+    """Rotate a refresh token. The caller must already have verified the device assertion.
+
+    The session must arrive scoped to `tenant_id`, which the caller takes from the
+    presented token.
+    """
+    token = session.execute(
+        select(RefreshToken).where(
+            RefreshToken.tenant_id == tenant_id,
+            RefreshToken.token_hash == _hash_token(raw_refresh),
+        )
+    ).scalar_one_or_none()
+    if token is None:
+        raise AppError(ErrorCode.AUTH_INVALID)
+
+    if token.revoked_at is not None:
+        raise AppError(ErrorCode.AUTH_INVALID)
+
+    if token.rotated_at is not None:
+        # This token was already exchanged. Someone is using an old copy, which means
+        # it leaked. Burn the whole family rather than refusing just this call.
+        session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.tenant_id == tenant_id,
+                RefreshToken.family_id == token.family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=utcnow())
+        )
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            action=AuditAction.REFRESH_REUSE_DETECTED,
+            decision=Decision.DENY,
+            deny_reason="rotated_token_reused",
+            actor_user_id=token.user_id,
+            actor_device_id=token.device_id,
+            target_type="refresh_family",
+            target_id=str(token.family_id),
+        )
+        # The revocation is the whole response to detected theft, so it must persist
+        # even though this request fails.
+        _persist_then_fail(
+            session,
+            AppError(ErrorCode.AUTH_INVALID, details={"reason": "token_reuse_detected"}),
+        )
+
+    if token.expires_at <= utcnow():
+        raise AppError(ErrorCode.AUTH_INVALID, details={"reason": "refresh_expired"})
+
+    device = session.get(Device, (tenant_id, token.device_id))
+    if device is None:
+        raise AppError(ErrorCode.DEVICE_UNKNOWN)
+    if device.revoked_at is not None:
+        raise AppError(ErrorCode.DEVICE_REVOKED)
+
+    user = session.get(AppUser, (tenant_id, token.user_id))
+    if user is None or user.status != UserStatus.ACTIVE:
+        raise AppError(ErrorCode.FORBIDDEN, details={"reason": "user_not_active"})
+
+    token.rotated_at = utcnow()
+    access, new_raw = _issue_token_pair(
+        session,
+        settings,
+        tenant_id=tenant_id,
+        user=user,
+        device=device,
+        reauth_at=None,  # a refresh is not an authentication event
+        family_id=token.family_id,
+        generation=token.generation + 1,
+    )
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.TOKEN_REFRESHED,
+        actor_user_id=user.id,
+        actor_device_id=device.id,
+        detail={"generation": token.generation + 1},
+    )
+    return access, new_raw
+
+
+# ------------------------------------------------------------------- PIN
+
+
+def set_pin(
+    session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, pin: str
+) -> None:
+    user = session.get(AppUser, (tenant_id, user_id))
+    if user is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    try:
+        user.pin_hash = security.hash_pin(pin)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "pin"}) from exc
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.PIN_SET,
+        actor_user_id=user_id,
+        target_type="app_user",
+        target_id=str(user_id),
+    )
+    session.flush()
+
+
+def verify_pin_for_user(
+    session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, pin: str
+) -> bool:
+    user = session.get(AppUser, (tenant_id, user_id))
+    if user is None or user.pin_hash is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    ok = security.verify_pin(user.pin_hash, pin)
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.PIN_VERIFIED if ok else AuditAction.PIN_FAILED,
+        decision=Decision.ALLOW if ok else Decision.DENY,
+        deny_reason=None if ok else "pin_mismatch",
+        actor_user_id=user_id,
+    )
+    session.flush()
+    return ok
+
+
+def ensure_owner(role: str) -> None:
+    if role != Role.OWNER:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})

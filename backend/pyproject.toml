@@ -1,0 +1,54 @@
+[project]
+name = "bahisaathi-backend"
+version = "0.2.0"
+description = "BahiSaathi backend — voice-first khata for kirana shops"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.115.6",
+  "uvicorn[standard]==0.34.0",
+  "sqlalchemy==2.0.36",
+  "alembic==1.14.0",
+  "psycopg[binary]==3.2.3",
+  "pydantic==2.10.4",
+  "pydantic-settings==2.7.0",
+  "argon2-cffi==23.1.0",
+  "pyjwt==2.10.1",
+  "cryptography==44.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==8.3.4",
+  "httpx==0.28.1",
+  "hypothesis==6.123.2",
+  "ruff==0.8.4",
+]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = ["error::DeprecationWarning:bahisaathi.*"]
+
+[tool.ruff]
+line-length = 95
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["B008"]  # FastAPI Depends() in defaults is the documented idiom
+
+[tool.ruff.lint.per-file-ignores]
+"alembic/versions/*" = ["E501"]
+# Nesting `pytest.raises` outside the session context manager reads more clearly
+# than combining them: the point of these tests is that the error escapes the
+# transaction, and the nesting shows that.
+"tests/*" = ["SIM117"]
