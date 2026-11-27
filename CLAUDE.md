@@ -63,29 +63,49 @@ These are invariants. If a change would break one, stop and ask.
 
 ## Commands
 
+`backend/Makefile` is written for GNU Make 3.82. On the Windows development machine
+Make is installed as `mingw32-make`, so use that name there and `make` elsewhere.
+
+Every target runs through `backend/.venv`, not whatever `python` is first on PATH. The
+pins in `pyproject.toml` are the versions the money paths were tested against; create
+the environment with `make venv` (Python 3.12 — `psycopg[binary]==3.2.3` has no wheels
+for 3.14).
+
 ```bash
 cd backend
+make venv            # create .venv and install the pinned deps (first time only)
 make db-reset        # DESTRUCTIVE: drop, recreate, bootstrap role, migrate (dev only)
 make migrate         # alembic upgrade head
 make revision M="…"  # autogenerate a migration
-make test            # full suite: 153 passed as of Milestone 2
+make test            # full suite (154 tests collected)
 make test-isolation  # the Milestone 2 gate on its own
 make lint            # ruff
 make run             # uvicorn on :8000, /docs for the API
+make app-test        # flutter test, from ../app
 
 # Planned, not yet real — add here in the same commit that creates them:
-# make app-test        (Milestone 3: flutter test)
 # make policy-gen      (Milestone 5: regenerate Python + Dart policy from
 #                       policy/permissions.yaml)
 # make policy-parity   (Milestone 5: assert server and device enforcement agree)
 ```
 
 Tests need a running PostgreSQL 14+ and create their own database. They use real
-migrations, not `create_all`.
+migrations, not `create_all`. `BAHI_TEST_DATABASE_URL` is the single source of truth for
+where that server is — host, port and user for the `psql` call are parsed back out of
+it, because stating the port twice is what made the suite unrunnable once already.
+`scripts/bootstrap_db.sql` must run through real `psql` (it uses `\if` and `:'var'`),
+which `db/pgtools.py` locates via `BAHI_PSQL`, then PATH, then the standard Windows
+install path. A server using password authentication needs a libpq `pgpass.conf`, or a
+password in the URL.
 
-**The Flutter app does not exist yet** and cannot be built in the current environment —
-`storage.googleapis.com` is blocked, so the SDK cannot be installed. See
-`docs/PROGRESS.md` for the three ways to unblock it.
+**The Flutter toolchain is installed and working.** Flutter 3.50.1 / Dart 3.14.0 at
+`C:\flutter`, deliberately outside OneDrive. `storage.googleapis.com`, `dl.google.com`,
+`pub.dev` and Google's Maven mirror are all reachable now, so the blocker recorded for
+Milestone 2 no longer applies. Analytics are disabled (`flutter --disable-analytics`).
+
+`flutter test` needs no Android SDK, which is why the Milestone 3 durability gate is a
+Dart test rather than an on-device one. **The Android SDK is not installed**, so no APK
+can be built yet — see `docs/PROGRESS.md`.
 
 ## How to work here
 

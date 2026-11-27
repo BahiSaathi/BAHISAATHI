@@ -24,9 +24,11 @@ arithmetic. Lines sum to the subtotal with no invoice-level rounding by default.
 rupee, if the shop wants it, is an explicit `ROUNDING` ledger line, never a hidden adjustment — so
 the ledger still balances and the bill still explains itself.
 
-**Append-only tables.** `txn`, `ledger_line`, `sale_line`, `payment_allocation`, `stock_movement`,
-`audit_log`, `change_log`. The application role is granted `SELECT, INSERT` only. Corrections are
-reversing transactions.
+**Append-only tables.** `txn`, `ledger_line`, `sale`, `sale_line`, `payment`,
+`payment_allocation`, `stock_movement`, `audit_log`, `change_log`. The application role is
+granted `SELECT, INSERT` only. Corrections are reversing transactions. `sale` and `payment`
+were added by decision **D-036**: each is a 1:1 extension of an append-only `txn`, so leaving
+them writable was a hole in the rule.
 
 ---
 
@@ -185,7 +187,8 @@ CREATE TABLE txn (
   speaker_hint_user_id UUID,                   -- advisory only
   speaker_hint_score  REAL,
   reverses_txn_id  UUID,                       -- set on REVERSAL
-  reversed_by_txn_id UUID,                     -- denormalised for fast "is this live?"
+  -- reversed_by_txn_id REMOVED by D-035: unwritable on an append-only table.
+  -- "Is this live?" is a NOT EXISTS lookup on the (tenant_id, reverses_txn_id) index.
   note             TEXT,
   risk_flags       TEXT[] NOT NULL DEFAULT '{}',
   content_hash     BYTEA NOT NULL,             -- divergent-replay detection
@@ -231,7 +234,9 @@ CREATE TABLE sale (
   customer_id   UUID,                      -- NULL for walk-in cash
   total_paise   BIGINT NOT NULL CHECK (total_paise >= 0),
   settlement    TEXT NOT NULL,             -- CASH, CREDIT, DIGITAL, SPLIT
-  cash_paise, digital_paise, credit_paise BIGINT NOT NULL DEFAULT 0,
+  cash_paise       BIGINT NOT NULL DEFAULT 0,
+  digital_paise    BIGINT NOT NULL DEFAULT 0,
+  credit_paise     BIGINT NOT NULL DEFAULT 0,
   bill_number   TEXT,                      -- 'A-00123', device-prefixed, display only
   has_lines     BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (tenant_id, txn_id),
@@ -281,8 +286,11 @@ CREATE TABLE payment_allocation (     -- append-only; re-allocation reverses and
 );
 ```
 
-Default allocation is **FIFO against the oldest open credit sale**; any unallocated remainder sits
-on account. Open amount per sale = `credit_paise − SUM(allocations)`. Needs your confirmation.
+Allocation is **manual** (decision **D-034**, which supersedes D-016). A payment is matched to
+bills only by explicit `payment_allocation` rows sent by the client; the server never infers a
+match. A payment that arrives with no allocations sits entirely on account. Open amount per
+sale = `credit_paise − SUM(allocations)`, and `SUM(allocations) <= sale.credit_paise`
+per sale is invariant 5 below.
 
 ```sql
 CREATE TABLE stock_movement (

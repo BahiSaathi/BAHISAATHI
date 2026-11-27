@@ -6,6 +6,74 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## Milestone 3 — 27 November 2026
+
+### D-034 Payment allocation is manual, not FIFO — **Accepted** (owner's decision)
+Supersedes **D-016**. A payment is matched to bills by explicit `payment_allocation` rows
+supplied by the client. The server never infers a match. When a payment arrives with no
+allocations, the whole amount sits unallocated on account.
+*Why:* the owner's call. FIFO is a guess dressed as a rule, and the guess is wrong exactly
+when it matters — a customer paying for one specific sack is not paying off the oldest
+bill. An implicit allocation also has to be undone by a reversal later, so a wrong guess
+costs two entries and an explanation.
+*Consequence:* this needs a screen that does not exist yet, and the voice path (Milestone
+4) needs its own answer for how a spoken "₹500 jama" is allocated. Not invented here.
+*Closes:* D7, which `DATA_MODEL.md` marked "needs your confirmation" while D-016 recorded
+it as accepted and the open-questions list still carried it. Three documents disagreed.
+
+### D-035 `txn.reversed_by_txn_id` is dropped, and reversal state derived — **Accepted** (owner's decision)
+`DATA_MODEL.md` specified it as a denormalised pointer "for fast is-this-live". The column
+is removed. `reverses_txn_id` plus an index on `(tenant_id, reverses_txn_id)` answers the
+same question with a `NOT EXISTS` lookup.
+*Why:* `txn` is append-only and the application role is granted `SELECT, INSERT` only, so
+nothing could ever have written that column. Keeping it would have meant either a dead
+column that silently reads NULL forever, or granting UPDATE on the ledger and breaking
+non-negotiable rule 3. The indexed lookup costs a cheap query and keeps the invariant.
+*Alternative rejected:* a small mutable `txn_reversal_state` table. It preserves O(1)
+reads but adds a cache that can drift from the ledger, which is the thing double-entry
+exists to avoid.
+
+### D-036 `sale` and `payment` are append-only too — **Accepted**
+`DATA_MODEL.md` lists `txn`, `ledger_line`, `sale_line`, `payment_allocation`,
+`stock_movement`, `audit_log` and `change_log` as append-only, but not `sale` or
+`payment`.
+*Why:* both are 1:1 extensions of an append-only `txn` — a row per transaction, carrying
+its totals and settlement. Nothing should ever mutate them, and leaving them writable is
+a hole in rule 3 that the first convenient bug fix would use. Corrections stay reversals.
+
+### D-037 One source of truth for how to reach the database — **Accepted**
+`BAHI_TEST_DATABASE_URL` (and `BAHI_DATABASE_URL`) are authoritative. Host, port, user and
+password for any `psql` subprocess are parsed back out of the URL by
+`bahisaathi.db.pgtools`, shared by the test harness and `scripts/db_reset.py`.
+*Why:* the port had been written in two places and they drifted — the URL said 5433 while
+the server listened on 5432 — so the suite could not run at all, and the recorded
+"153 passed" could not be reproduced. A second copy of a connection detail is a latent
+outage, and this one had already happened.
+*Note:* `scripts/bootstrap_db.sql` genuinely needs the `psql` binary, because it uses the
+psql metacommands that psycopg cannot execute. It is located via `BAHI_PSQL`, then PATH,
+then the standard Windows install path, since the Windows installer does not add it.
+
+### D-038 All tooling runs through a pinned Python 3.12 virtualenv — **Accepted**
+`backend/.venv`, created by `make venv`, with every version from `pyproject.toml`.
+*Why:* the machine's global interpreter was missing `psycopg`, `hypothesis` and `ruff`
+while every other package was off its pin. A money path tested against different library
+versions than it ships with has not really been tested. Python 3.12 rather than 3.14
+because `psycopg[binary]==3.2.3` has no wheels for 3.14, and building it from source would
+trade a reproducible pin for a local compiler.
+
+### D-039 Flutter SDK outside OneDrive, analytics off, durability tested on the Dart VM — **Accepted**
+Flutter 3.50.1 installed at `C:\flutter`, not under the OneDrive-synced project
+directory. `flutter --disable-analytics`. The Milestone 3 durability gate is a
+`flutter test` against a real on-disk SQLite file, not an on-device integration test.
+*Why, in order:* OneDrive sync on an SDK tree causes file-lock failures and makes builds
+non-deterministic. Analytics reports usage and package dependencies to a third party,
+which is the wrong default for a project holding shop and customer data under DPDP.
+And `flutter test` needs no Android SDK or emulator, so "entries survive restart" can be
+proven now, and proven without depending on emulator hardware acceleration — the Android
+SDK is still required before any real build.
+
+---
+
 ## Milestone 2 — 27 November 2026
 
 ### Owner's answers to the Milestone 0 open decisions — **Accepted**
@@ -17,7 +85,7 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 | D4 | Helper permissions | **Only the over-limit pending-approval path is adopted.** Helper correction requests and the helper dashboard restriction were declined — see D-023 and D-024 for what that means in practice. |
 
 Still unanswered and not yet blocking: D2 (paid-service budget), D5 (voice retention),
-D6 (WhatsApp sender), D7 (payment allocation), D8 (speaker ID), D9 (target device spec),
+D6 (WhatsApp sender), D8 (speaker ID), D9 (target device spec),
 D10 (Milestone 1 recordings). D2 and D9 become blocking for Milestone 1; D10 blocks it
 outright.
 
@@ -196,7 +264,7 @@ balances.
 negative) without ever treating missing cost as zero cost. Profit is always reported next to the
 share of sales it covers.
 
-### D-016 FIFO payment allocation with explicit allocation rows — **Accepted**
+### D-016 FIFO payment allocation with explicit allocation rows — **Superseded by D-034**
 Oldest open credit sale first, remainder on account.
 *Why:* "₹60 against which bill?" has to be answerable for statements and reversals to be correct.
 Append-only allocations mean a re-allocation reverses and re-adds rather than mutating.
