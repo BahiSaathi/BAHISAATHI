@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import time
 
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 from sqlalchemy import select, text
 
 from bahisaathi.auth import service as auth_service
@@ -23,14 +21,7 @@ from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.db.session import system_session, tenant_session
 from bahisaathi.tenancy.models import Device, DeviceKind, RefreshToken
-
-
-def _sign(private_key, *, method: str, path: str, body: bytes, timestamp: int, nonce: str):
-    payload = security.assertion_payload(
-        method=method, path=path, body=body, timestamp=timestamp, nonce=nonce
-    )
-    digest = hashlib.sha256(payload).digest()
-    return private_key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
+from tests.factories import sign_assertion as _sign
 
 
 def _sign_in(settings, phone: str, der: bytes, kind: str = DeviceKind.PERSONAL):

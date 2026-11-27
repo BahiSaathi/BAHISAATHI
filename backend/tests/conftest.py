@@ -7,7 +7,6 @@ security, so a substitute would prove nothing.
 
 from __future__ import annotations
 
-import itertools
 import os
 import subprocess
 import uuid
@@ -17,12 +16,17 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
+# These two URLs are the single source of truth for how to reach the test server.
+# Host, port, user and password for the `psql` call below are parsed back out of
+# ADMIN_URL rather than written out a second time: stating the port in two places is
+# how this harness came to expect 5433 while the server actually listened on 5432,
+# which made the suite unrunnable without anyone noticing.
 ADMIN_URL = os.environ.get(
-    "BAHI_TEST_DATABASE_URL", "postgresql+psycopg://postgres@127.0.0.1:5433/bahisaathi_test"
+    "BAHI_TEST_DATABASE_URL", "postgresql+psycopg://postgres@127.0.0.1:5432/bahisaathi_test"
 )
 APP_URL = os.environ.get(
     "BAHI_TEST_APP_DATABASE_URL",
-    "postgresql+psycopg://bahisaathi_app:app@127.0.0.1:5433/bahisaathi_test",
+    "postgresql+psycopg://bahisaathi_app:app@127.0.0.1:5432/bahisaathi_test",
 )
 
 os.environ["BAHI_ENVIRONMENT"] = "test"
@@ -32,10 +36,8 @@ os.environ["BAHI_OTP_SENDER"] = "recording"
 os.environ["BAHI_JWT_SECRET"] = "test-secret-not-used-in-production"
 
 
-# Shared across every test in the session, so two tests cannot mint the same phone
-# number in a database that outlives them both. Starts at 1 so the number always
-# begins with 9 and stays a valid Indian mobile.
-_PHONE_COUNTER = itertools.count(100_000_001)
+# Phone numbers now come from tests/factories (CLAUDE.md rule 13), which keeps the
+# one process-wide counter the session-long test database requires.
 
 
 def _server_url() -> str:
@@ -47,6 +49,8 @@ def database() -> Iterator[None]:
     """Create the test database, migrate it, and drop it afterwards."""
     from sqlalchemy import create_engine
 
+    from bahisaathi.db.pgtools import conn_parts, libpq_env, psql_binary
+
     db_name = ADMIN_URL.rsplit("/", 1)[1]
     admin = create_engine(_server_url(), isolation_level="AUTOCOMMIT", future=True)
     with admin.connect() as conn:
@@ -54,30 +58,44 @@ def database() -> Iterator[None]:
         conn.execute(text(f'CREATE DATABASE "{db_name}"'))
     admin.dispose()
 
-    env = {**os.environ, "PYTHONPATH": "src"}
+    conn = conn_parts(ADMIN_URL)
+    env = libpq_env(conn, {**os.environ, "PYTHONPATH": "src"})
+
     # Roles are cluster-level, so bootstrap_db.sql runs per test database for its
     # grants and the REVOKE CREATE; the role itself already exists.
-    subprocess.run(
+    bootstrap = subprocess.run(
         [
-            "psql",
+            psql_binary(),
             "-h",
-            "127.0.0.1",
+            conn.host,
             "-p",
-            "5433",
+            conn.port,
             "-U",
-            "postgres",
+            conn.user,
             "-d",
             db_name,
             "-v",
             "app_password=app",
             "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
             "-f",
             "scripts/bootstrap_db.sql",
         ],
-        check=True,
+        check=False,
         env=env,
         capture_output=True,
+        text=True,
     )
+    if bootstrap.returncode != 0:
+        # check=True would raise CalledProcessError with the reason buried in a
+        # captured stream nobody prints, which is how "the tests just fail" happens.
+        raise RuntimeError(
+            "scripts/bootstrap_db.sql failed "
+            f"(psql exit {bootstrap.returncode}, host {conn.host}:{conn.port} "
+            f"as {conn.user}):\n"
+            f"{bootstrap.stdout}\n{bootstrap.stderr}"
+        )
     result = subprocess.run(
         ["alembic", "upgrade", "head"], env=env, capture_output=True, text=True
     )
@@ -140,9 +158,10 @@ def make_shop(settings):
     """
     from bahisaathi.db.session import system_session
     from bahisaathi.tenancy import service as shop_service
+    from tests.factories import next_phone
 
     def _make(name: str = "Test Kirana") -> tuple[uuid.UUID, uuid.UUID, str]:
-        phone = f"9{next(_PHONE_COUNTER):09d}"
+        phone = next_phone()
         with system_session() as db:
             created = shop_service.create_shop_with_owner(
                 db, settings, shop_name=name, owner_phone=phone, owner_name="Owner"
@@ -155,18 +174,9 @@ def make_shop(settings):
 @pytest.fixture
 def device_keypair():
     """A P-256 keypair standing in for one held in the Android Keystore."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
+    from tests.factories import generate_keypair
 
-    def _make():
-        private = ec.generate_private_key(ec.SECP256R1())
-        der = private.public_key().public_bytes(
-            encoding=serialization.Encoding.DER,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        return private, der
-
-    return _make
+    return generate_keypair
 
 
 @pytest.fixture

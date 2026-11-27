@@ -3,40 +3,12 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
-import time
 import uuid
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
-
 from bahisaathi.core import security
-
-
-def _keypair():
-    private = ec.generate_private_key(ec.SECP256R1())
-    der = private.public_key().public_bytes(
-        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    return private, der
-
-
-def _assertion_headers(private, *, method: str, path: str, body: bytes):
-    timestamp = int(time.time())
-    nonce = uuid.uuid4().hex
-    payload = security.assertion_payload(
-        method=method, path=path, body=body, timestamp=timestamp, nonce=nonce
-    )
-    signature = private.sign(
-        hashlib.sha256(payload).digest(), ec.ECDSA(Prehashed(hashes.SHA256()))
-    )
-    return {
-        "X-Device-Assertion": base64.b64encode(signature).decode(),
-        "X-Device-Timestamp": str(timestamp),
-        "X-Device-Nonce": nonce,
-    }
+from tests.factories import assertion_headers as _assertion_headers
+from tests.factories import generate_keypair as _keypair
 
 
 def _sign_in(client, otp_sender, phone: str, *, kind: str = "PERSONAL"):
