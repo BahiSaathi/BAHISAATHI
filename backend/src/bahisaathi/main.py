@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from bahisaathi.api import routes_auth, routes_shop
+from bahisaathi.api import routes_auth, routes_ledger, routes_shop
 from bahisaathi.config import get_settings
 from bahisaathi.core.errors import AppError
 from bahisaathi.db.session import app_engine
@@ -42,6 +42,7 @@ app = FastAPI(
 
 app.include_router(routes_auth.router)
 app.include_router(routes_shop.router)
+app.include_router(routes_ledger.router)
 
 
 @app.exception_handler(AppError)
@@ -51,6 +52,52 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         "app_error code=%s path=%s status=%s", exc.code, request.url.path, exc.status_code
     )
     return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Anything that is not an `AppError`, in the documented error envelope.
+
+    Without this, an unexpected exception left FastAPI as an unstructured framework
+    500 (`{"detail": "Internal Server Error"}`), which is not the
+    `{"error": {code, message_en, message_hi, details}}` shape every client parses --
+    so the app's error handling fell apart exactly when something was already wrong.
+
+    Two audiences, deliberately split:
+
+    * The shopkeeper gets a generic Hindi/English message and nothing else. The
+      exception text, the traceback, any SQL and any row contents stay server-side:
+      a database error's text routinely quotes the constraint and the values that
+      violated it, which here means somebody's phone number or their balance. The
+      `details` dict is left empty for the same reason -- it is rendered to the user.
+    * The operator gets the full traceback in the log, via `logger.exception`.
+
+    Logged like the handler above: the path and the exception *type*, never the
+    request body, never a message body, and no PII. `AppError` subclasses `Exception`,
+    so it matches this handler too -- but Starlette installs the `Exception` handler on
+    its outermost `ServerErrorMiddleware` and every other handler on the inner
+    `ExceptionMiddleware`, so an `AppError` is caught further in and still goes to
+    `app_error_handler` with its own code and status. Same for `HTTPException` and
+    `RequestValidationError`, which keep FastAPI's own handlers; a Pydantic 422 is
+    therefore unaffected by this.
+
+    The 500 is written out rather than taken from `errors.py`'s `_STATUS` map:
+    `INTERNAL_ERROR` has no row there, and that map's fallback is 400, which would
+    report a server fault as the caller's mistake. The messages do come from
+    `errors.py` -- `AppError`'s own fallback for an unmapped code is the generic
+    "Something went wrong." pair, which is exactly what belongs here.
+    """
+    # `exc_info=exc` rather than relying on `sys.exc_info()`: the traceback is the
+    # entire value of this log line, and it must not depend on where in the ASGI
+    # stack this coroutine happens to be awaited from.
+    logger.exception(
+        "unhandled_error type=%s path=%s method=%s",
+        type(exc).__name__,
+        request.url.path,
+        request.method,
+        exc_info=exc,
+    )
+    return JSONResponse(status_code=500, content=AppError("INTERNAL_ERROR").to_dict())
 
 
 @app.get("/v1/health")
@@ -67,4 +114,4 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0002_rls_and_grants"}
+    return {"status": "ready", "schema_version": "0003_ledger"}

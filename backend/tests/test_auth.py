@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
 import time
+import traceback
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -19,9 +21,24 @@ from bahisaathi.auth.otp import (
 )
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
+from bahisaathi.db.base import SCHEMA
 from bahisaathi.db.session import system_session, tenant_session
 from bahisaathi.tenancy.models import Device, DeviceKind, RefreshToken
 from tests.factories import sign_assertion as _sign
+
+# Needs a real PostgreSQL -- see conftest.py's `database` fixture (skipped by default;
+# opt in with --run-db-tests or BAHI_RUN_DB_TESTS=1).
+pytestmark = [pytest.mark.db, pytest.mark.usefixtures("database")]
+
+
+def _q(table: str) -> str:
+    """Schema-qualify a table name for raw SQL text.
+
+    Every table lives in `bahi`, not `public`; nothing sets `search_path` to include
+    it, so an unqualified reference raises "relation does not exist" rather than
+    testing anything about the actual table.
+    """
+    return f"{SCHEMA}.{table}"
 
 
 def _sign_in(settings, phone: str, der: bytes, kind: str = DeviceKind.PERSONAL):
@@ -226,6 +243,128 @@ class TestSignIn:
             )
         # Generic OTP_INVALID, not "no such user".
         assert exc_info.value.code == ErrorCode.OTP_INVALID
+
+    def test_expired_otp_is_refused(
+        self, settings, make_shop, device_keypair, admin_session
+    ) -> None:
+        _, _, phone = make_shop()
+        _, der = device_keypair()
+        sender = RecordingOtpSender()
+        with system_session() as db:
+            requested = auth_service.request_otp(db, settings, sender, phone=phone)
+
+        admin_session.execute(
+            text(f"UPDATE {_q('otp_request')} SET expires_at = :past WHERE id = :id"),
+            {
+                "past": dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1),
+                "id": requested.request_id,
+            },
+        )
+        admin_session.commit()
+
+        with pytest.raises(AppError) as exc_info, system_session() as db:
+            auth_service.verify_otp(
+                db,
+                settings,
+                request_id=requested.request_id,
+                code=sender.last_code(),
+                phone=phone,
+                device_public_key_der=der,
+            )
+        assert exc_info.value.code == ErrorCode.OTP_EXPIRED
+
+    def test_otp_code_is_not_stored_in_plaintext(
+        self, settings, make_shop, admin_session
+    ) -> None:
+        _, _, phone = make_shop()
+        sender = RecordingOtpSender()
+        with system_session() as db:
+            requested = auth_service.request_otp(db, settings, sender, phone=phone)
+        code = sender.last_code()
+
+        stored = admin_session.execute(
+            text(f"SELECT code_hash FROM {_q('otp_request')} WHERE id = :id"),
+            {"id": requested.request_id},
+        ).scalar_one()
+        raw_stored = bytes(stored)
+        assert len(raw_stored) == 32  # PBKDF2-HMAC-SHA256 digest length
+        assert raw_stored != code.encode("utf-8")
+
+    def test_concurrent_otp_verification_only_one_succeeds(
+        self, settings, make_shop, device_keypair
+    ) -> None:
+        """The concurrent counterpart to `test_a_code_cannot_be_used_twice`.
+
+        Two threads, two independent sessions/connections, racing the exact same
+        valid code for the exact same request. Real PostgreSQL row locking is what
+        this test actually exercises -- it would pass trivially and prove nothing
+        under a mock or SQLite.
+        """
+        _, _, phone = make_shop()
+        _, der_a = device_keypair()
+        _, der_b = device_keypair()
+        sender = RecordingOtpSender()
+        with system_session() as db:
+            requested = auth_service.request_otp(db, settings, sender, phone=phone)
+        code = sender.last_code()
+
+        results: dict[str, tuple] = {}
+        barrier = threading.Barrier(2)
+
+        def attempt(name: str, der: bytes) -> None:
+            try:
+                with system_session() as db:
+                    barrier.wait(timeout=5)
+                    result = auth_service.verify_otp(
+                        db,
+                        settings,
+                        request_id=requested.request_id,
+                        code=code,
+                        phone=phone,
+                        device_public_key_der=der,
+                    )
+                results[name] = ("success", result)
+            except AppError as exc:
+                results[name] = ("error", exc.code)
+            except Exception:
+                # Anything other than AppError (a deadlock, a broken barrier, a
+                # connection error) must be surfaced, not lost: a bare `except
+                # AppError` would leave `results[name]` unset and report a
+                # misleading "did not complete in time" for what is actually an
+                # unrelated crash.
+                results[name] = ("unexpected", traceback.format_exc())
+
+        t1 = threading.Thread(target=attempt, args=("A", der_a))
+        t2 = threading.Thread(target=attempt, args=("B", der_b))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+
+        outcomes = [results.get("A"), results.get("B")]
+        assert all(outcomes), f"a thread did not complete in time: {outcomes}"
+        unexpected = [o for o in outcomes if o[0] == "unexpected"]
+        assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
+            o[1] for o in unexpected
+        )
+        successes = [o for o in outcomes if o[0] == "success"]
+        errors = [o for o in outcomes if o[0] == "error"]
+        assert len(successes) == 1, f"expected exactly one success, got {outcomes}"
+        assert len(errors) == 1, f"expected exactly one failure, got {outcomes}"
+        assert errors[0][1] == ErrorCode.OTP_EXPIRED, (
+            "the loser must see 'already consumed', same as the sequential-reuse case"
+        )
+
+        tenant_id = successes[0][1].tenant_id
+        with tenant_session(tenant_id) as db:
+            token_count = db.execute(
+                select(RefreshToken).where(RefreshToken.tenant_id == tenant_id)
+            ).scalars().all()
+            device_count = db.execute(
+                select(Device).where(Device.tenant_id == tenant_id)
+            ).scalars().all()
+        assert len(token_count) == 1, "only one authentication flow issued a token"
+        assert len(device_count) == 1, "only one authentication flow bound a device"
 
 
 class TestDeviceBinding:
@@ -439,7 +578,7 @@ class TestRefreshRotation:
 
         with tenant_session(tenant_id) as db:
             db.execute(
-                text("UPDATE refresh_token SET expires_at = :past"),
+                text(f"UPDATE {_q('refresh_token')} SET expires_at = :past"),
                 {"past": dt.datetime.now(dt.UTC) - dt.timedelta(days=1)},
             )
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
@@ -462,6 +601,93 @@ class TestRefreshRotation:
                 db, settings, tenant_id=tenant_b, raw_refresh=signed_in_a.refresh_token
             )
         assert exc_info.value.code == ErrorCode.AUTH_INVALID
+
+    def test_revoked_refresh_token_cannot_refresh(
+        self, settings, make_shop, device_keypair
+    ) -> None:
+        tenant_id, owner_id, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+
+        with tenant_session(tenant_id) as db:
+            auth_service.revoke_device(
+                db, tenant_id=tenant_id, device_id=signed_in.device_id, by_user_id=owner_id
+            )
+
+        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+            auth_service.refresh_tokens(
+                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
+            )
+        assert exc_info.value.code == ErrorCode.AUTH_INVALID
+
+    def test_concurrent_refresh_reuse_is_detected(
+        self, settings, make_shop, device_keypair
+    ) -> None:
+        """The concurrent counterpart to `test_reusing_a_rotated_token_burns_the_whole_family`.
+
+        Two threads present the exact same, still-unrotated refresh token at the same
+        time. This is what `SELECT ... FOR UPDATE` in `refresh_tokens()` exists to
+        serialise -- it is exercised here against real PostgreSQL row locking, not a
+        mock, because that locking behaviour is the entire thing under test.
+        """
+        tenant_id, _, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+
+        results: dict[str, tuple] = {}
+        barrier = threading.Barrier(2)
+
+        def attempt(name: str) -> None:
+            try:
+                with tenant_session(tenant_id) as db:
+                    barrier.wait(timeout=5)
+                    access, new_refresh = auth_service.refresh_tokens(
+                        db,
+                        settings,
+                        tenant_id=tenant_id,
+                        raw_refresh=signed_in.refresh_token,
+                    )
+                results[name] = ("success", access, new_refresh)
+            except AppError as exc:
+                results[name] = ("error", exc.code, exc.details)
+            except Exception:
+                # Anything other than AppError (a deadlock, a broken barrier, a
+                # connection error) must be surfaced, not lost: a bare `except
+                # AppError` would leave `results[name]` unset and report a
+                # misleading "did not complete in time" for what is actually an
+                # unrelated crash.
+                results[name] = ("unexpected", traceback.format_exc())
+
+        t1 = threading.Thread(target=attempt, args=("A",))
+        t2 = threading.Thread(target=attempt, args=("B",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+
+        outcomes = [results.get("A"), results.get("B")]
+        assert all(outcomes), f"a thread did not complete in time: {outcomes}"
+        unexpected = [o for o in outcomes if o[0] == "unexpected"]
+        assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
+            o[1] for o in unexpected
+        )
+        successes = [o for o in outcomes if o[0] == "success"]
+        errors = [o for o in outcomes if o[0] == "error"]
+        assert len(successes) == 1, f"expected exactly one success, got {outcomes}"
+        assert len(errors) == 1, f"expected exactly one failure, got {outcomes}"
+        assert errors[0][1] == ErrorCode.AUTH_INVALID
+        assert errors[0][2].get("reason") == "token_reuse_detected"
+
+        # Family revocation must be real, not just reported: the winning request's
+        # own brand-new replacement token must not survive it either.
+        with tenant_session(tenant_id) as db:
+            live = db.execute(
+                select(RefreshToken).where(
+                    RefreshToken.tenant_id == tenant_id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+            ).scalars().all()
+        assert live == [], "no divergent active token chain may survive detected reuse"
 
 
 class TestPin:
@@ -492,7 +718,7 @@ class TestPin:
         with tenant_session(tenant_id) as db:
             auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="135790")
         with tenant_session(tenant_id) as db:
-            stored = db.execute(text("SELECT pin_hash FROM app_user")).scalar_one()
+            stored = db.execute(text(f"SELECT pin_hash FROM {_q('app_user')}")).scalar_one()
         assert "135790" not in stored
         assert stored.startswith("$argon2")
 
@@ -537,7 +763,7 @@ class TestAuditChain:
 
         with tenant_session(tenant_id) as db:
             actions = db.execute(
-                text("SELECT action FROM audit_log ORDER BY seq")
+                text(f"SELECT action FROM {_q('audit_log')} ORDER BY seq")
             ).scalars().all()
             ok, bad_seq = audit.verify_chain(db, tenant_id)
         assert "OTP_VERIFIED" in actions
@@ -555,7 +781,7 @@ class TestAuditChain:
 
         tenant_id, _, _ = make_shop()
         admin_session.execute(
-            text("UPDATE audit_log SET action = 'TAMPERED' WHERE tenant_id = :t"),
+            text(f"UPDATE {_q('audit_log')} SET action = 'TAMPERED' WHERE tenant_id = :t"),
             {"t": tenant_id},
         )
         admin_session.commit()

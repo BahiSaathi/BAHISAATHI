@@ -3,18 +3,59 @@
 Money crosses the wire as an integer field named `*_paise`. Quantities cross as a
 decimal *string*. Neither is ever a JSON float: JSON numbers decode to IEEE doubles in
 most clients, which is exactly the float CLAUDE.md rule 2 bans.
+
+That ban is *enforced* on `Strict`, not merely documented here -- see
+`_money_is_never_a_json_float` below.
 """
 
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import uuid
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+from bahisaathi.core.money import ensure_paise
 
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _money_is_never_a_json_float(cls, value: Any, info: ValidationInfo) -> Any:
+        """Reject a JSON float (or bool) in any `*_paise` field, before coercion.
+
+        `mode="before"` is the whole point. Pydantic's lax `int` coercion turns a JSON
+        float with a zero fractional part into an `int` *before* an ordinary (after)
+        validator ever sees it, so `{"amount_paise": 500.0}` reached
+        `core.money.ensure_paise` as a plain `500` and was accepted silently -- while
+        `500.5` was rejected with Pydantic's own `int_from_float`. A money boundary
+        that accepts half the floats it is given is not a boundary. Decision D-019 is
+        explicit: money and quantities in JSON are integers or decimal strings, never
+        JSON numbers with a decimal point, because a JSON number is an IEEE double in
+        most clients and `500.0` is simply the one that happened to survive the round
+        trip intact this time. `bool` is excluded for the same reason
+        `ensure_paise` excludes it: `true` is also coerced to `1` by lax `int`, and a
+        request that quietly became one paisa only ever surfaces in a customer's
+        ledger.
+
+        Declared on `Strict` with the `"*"` wildcard and keyed on the `_paise` field
+        suffix, rather than listed per model, so it covers every money field in this
+        file -- request and response alike -- and keeps covering the next one somebody
+        adds without them having to remember this exists. Non-money fields are passed
+        through untouched; the per-field `ensure_paise` validators below still run
+        afterwards and remain the check on range and type.
+        """
+        name = info.field_name or ""
+        if name.endswith("_paise") and isinstance(value, bool | float):
+            raise ValueError(
+                f"{name} must be an integer number of paise, "
+                f"not {type(value).__name__} {value!r}"
+            )
+        return value
 
 
 class OtpRequestIn(Strict):
@@ -128,3 +169,98 @@ class DeviceOut(Strict):
     model: str | None
     last_sync_at: str | None
     revoked_at: str | None
+
+
+# ------------------------------------------------------------------ ledger
+
+
+class CreateCustomerIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    phone: str | None = Field(default=None, min_length=10, max_length=20)
+    credit_limit_paise: int = 0
+    opening_balance_paise: int = 0
+
+    @field_validator("credit_limit_paise")
+    @classmethod
+    def _credit_limit_is_paise(cls, v: int) -> int:
+        return ensure_paise(v, field="credit_limit_paise")
+
+    @field_validator("opening_balance_paise")
+    @classmethod
+    def _opening_balance_is_paise(cls, v: int) -> int:
+        return ensure_paise(v, field="opening_balance_paise")
+
+
+class CustomerOut(Strict):
+    id: uuid.UUID
+    name: str
+    credit_limit_paise: int
+    balance_paise: int
+    created_at: str
+
+
+class CustomerLedgerEntryOut(Strict):
+    txn_id: uuid.UUID
+    kind: str
+    amount_paise: int
+    note: str | None
+    occurred_at: str
+    recorded_at: str
+    running_balance_paise: int
+
+
+class RecordUdhaarIn(Strict):
+    amount_paise: int
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+    @field_validator("amount_paise")
+    @classmethod
+    def _amount_is_paise(cls, v: int) -> int:
+        amount = ensure_paise(v, field="amount_paise")
+        if amount <= 0:
+            raise ValueError("amount_paise must be positive")
+        return amount
+
+
+class RecordUdhaarOut(Strict):
+    txn_id: uuid.UUID
+    new_balance_paise: int
+
+
+class RecordPaymentIn(Strict):
+    amount_paise: int
+    method: str
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+    @field_validator("amount_paise")
+    @classmethod
+    def _amount_is_paise(cls, v: int) -> int:
+        amount = ensure_paise(v, field="amount_paise")
+        if amount <= 0:
+            raise ValueError("amount_paise must be positive")
+        return amount
+
+    @field_validator("method")
+    @classmethod
+    def _known_method(cls, v: str) -> str:
+        if v not in {"CASH", "DIGITAL"}:
+            raise ValueError("method must be CASH or DIGITAL")
+        return v
+
+
+class RecordPaymentOut(Strict):
+    txn_id: uuid.UUID
+    new_balance_paise: int
+
+
+class DashboardSummaryOut(Strict):
+    business_date: dt.date
+    total_paise: int
+    money_in_paise: int
+    money_out_paise: int

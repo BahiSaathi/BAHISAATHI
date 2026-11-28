@@ -1,8 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required for every build variant, not just debug. The debug/ and
+         profile/ variant manifests declare this too, for the Flutter tool's
+         own hot-reload channel; without it here as well, a release-signed
+         APK (the actual shippable artifact) cannot make a single HTTP
+         request to the backend. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- android:networkSecurityConfig below is a DEVELOPMENT AFFORDANCE: it
+         permits cleartext HTTP to the two dev loopback hosts (10.0.2.2,
+         localhost) and keeps it forbidden everywhere else. Read the comment
+         at the top of res/xml/network_security_config.xml before a release:
+         it has to be removed once the backend is served over HTTPS. -->
     <application
         android:label="bahisaathi"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
             android:exported="true"

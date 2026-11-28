@@ -6,9 +6,17 @@ import base64
 import json
 import uuid
 
+import pytest
+from pydantic import ValidationError
+
+from bahisaathi.api import schemas
 from bahisaathi.core import security
 from tests.factories import assertion_headers as _assertion_headers
 from tests.factories import generate_keypair as _keypair
+
+# Needs a real PostgreSQL -- see conftest.py's `database` fixture (skipped by default;
+# opt in with --run-db-tests or BAHI_RUN_DB_TESTS=1).
+pytestmark = [pytest.mark.db, pytest.mark.usefixtures("database")]
 
 
 def _sign_in(client, otp_sender, phone: str, *, kind: str = "PERSONAL"):
@@ -53,7 +61,7 @@ class TestHealth:
     def test_ready_reports_schema_version(self, client, otp_sender):
         body = client.get("/v1/health/ready").json()
         assert body["status"] == "ready"
-        assert body["schema_version"] == "0002_rls_and_grants"
+        assert body["schema_version"] == "0003_ledger"
 
 
 class TestErrorEnvelope:
@@ -356,3 +364,193 @@ class TestReauthWindow:
         assert body["ok"] is False
         # No token on failure: a wrong PIN must not open the re-auth window.
         assert body["access_token"] is None
+
+
+class TestMoneyIsNeverAJsonFloat:
+    """CLAUDE.md rule 2 and decision D-019, enforced at the HTTP boundary.
+
+    These are model-level checks on purpose: the hole was in Pydantic's lax `int`
+    coercion, which turned `500.0` into `500` *before* `core.money.ensure_paise`
+    could object, so `ensure_paise` never saw a float and the request was accepted
+    silently. `500.5` was rejected the whole time, which is what made the gap easy
+    to miss -- the boundary rejected the obviously-wrong float and waved through the
+    one that had already lost its fractional part. The last test here drives the same
+    payload through the real endpoint, to prove the rejection reaches the client as a
+    422 rather than being caught somewhere that turns it into a 500.
+    """
+
+    def _udhaar_payload(self, amount):
+        return {
+            "amount_paise": amount,
+            "note": "milk",
+            "occurred_at": "2026-11-28T10:00:00+05:30",
+            "business_date": "2026-11-28",
+            "idempotency_key": str(uuid.uuid4()),
+        }
+
+    def test_integer_paise_is_still_accepted(self):
+        payload = self._udhaar_payload(500)
+        assert schemas.RecordUdhaarIn(**payload).amount_paise == 500
+
+    def test_float_amount_paise_is_rejected_on_udhaar(self):
+        """`500.0` -- a whole rupee amount that a JSON client sent as a double."""
+        with pytest.raises(ValidationError) as exc_info:
+            schemas.RecordUdhaarIn(**self._udhaar_payload(500.0))
+        assert "amount_paise" in str(exc_info.value)
+        assert "integer number of paise" in str(exc_info.value)
+
+    def test_fractional_amount_paise_is_rejected_on_udhaar(self):
+        with pytest.raises(ValidationError):
+            schemas.RecordUdhaarIn(**self._udhaar_payload(500.5))
+
+    def test_float_amount_paise_is_rejected_on_payment(self):
+        payload = {
+            "amount_paise": 500.0,
+            "method": "CASH",
+            "note": None,
+            "occurred_at": "2026-11-28T10:00:00+05:30",
+            "business_date": "2026-11-28",
+            "idempotency_key": str(uuid.uuid4()),
+        }
+        with pytest.raises(ValidationError):
+            schemas.RecordPaymentIn(**payload)
+        payload["amount_paise"] = 500
+        assert schemas.RecordPaymentIn(**payload).amount_paise == 500
+
+    @pytest.mark.parametrize("field", ["credit_limit_paise", "opening_balance_paise"])
+    def test_float_money_is_rejected_on_create_customer(self, field):
+        with pytest.raises(ValidationError) as exc_info:
+            schemas.CreateCustomerIn(**{"name": "Suresh", field: 500.0})
+        assert field in str(exc_info.value)
+        assert schemas.CreateCustomerIn(**{"name": "Suresh", field: 500}).model_dump()[
+            field
+        ] == 500
+
+    def test_bool_money_is_rejected_too(self):
+        """`true` is also coerced to `1` by lax `int`, for the same reason.
+
+        `ensure_paise` refuses a bool explicitly ("True silently becoming 1 paisa is
+        the kind of thing that only shows up in a customer's ledger") and could not
+        here, because coercion had already made it a `1`.
+        """
+        with pytest.raises(ValidationError):
+            schemas.RecordUdhaarIn(**self._udhaar_payload(True))
+
+    def test_response_models_reject_a_float_too(self):
+        """Not only inputs: a float in an outgoing money field is a server-side bug.
+
+        The validator is declared once on `Strict` and keyed on the `_paise` suffix,
+        so it covers response models as well -- which is the point of putting it
+        there rather than listing fields per request model.
+        """
+        with pytest.raises(ValidationError):
+            schemas.DashboardSummaryOut(
+                business_date="2026-11-28",
+                total_paise=500.0,
+                money_in_paise=0,
+                money_out_paise=0,
+            )
+
+    def test_non_money_fields_are_untouched(self):
+        """The wildcard validator must not start rejecting legitimate values."""
+        parsed = schemas.CreateCustomerIn(name="Suresh", phone="9876612345")
+        assert parsed.name == "Suresh"
+        assert parsed.credit_limit_paise == 0
+
+    def test_a_float_amount_is_a_422_through_the_real_endpoint(
+        self, client, otp_sender
+    ):
+        session, _ = _onboard(client, otp_sender, "9876666666", "Float Kirana")
+        auth = {"Authorization": f"Bearer {session['access_token']}"}
+        created = client.post("/v1/customers", json={"name": "Suresh"}, headers=auth)
+        assert created.status_code == 201, created.text
+        customer_id = created.json()["id"]
+
+        # json.dumps renders this as `500.0`, exactly what a JS client sending a
+        # Number would put on the wire.
+        body = json.dumps(
+            {
+                "amount_paise": 500.0,
+                "note": "milk",
+                "occurred_at": "2026-11-28T10:00:00+05:30",
+                "business_date": "2026-11-28",
+                "idempotency_key": str(uuid.uuid4()),
+            },
+            separators=(",", ":"),
+        )
+        assert "500.0" in body
+        rejected = client.post(
+            f"/v1/customers/{customer_id}/udhaar",
+            content=body,
+            headers={**auth, "Content-Type": "application/json"},
+        )
+        assert rejected.status_code == 422, rejected.text
+
+        # Nothing was written: the balance is still zero.
+        fetched = client.get(f"/v1/customers/{customer_id}", headers=auth)
+        assert fetched.json()["balance_paise"] == 0
+
+        # And the integer form of the same amount still works.
+        accepted = client.post(
+            f"/v1/customers/{customer_id}/udhaar",
+            json={
+                "amount_paise": 500,
+                "note": "milk",
+                "occurred_at": "2026-11-28T10:00:00+05:30",
+                "business_date": "2026-11-28",
+                "idempotency_key": str(uuid.uuid4()),
+            },
+            headers=auth,
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["new_balance_paise"] == 500
+
+
+class TestUnhandledExceptions:
+    def test_an_unexpected_exception_keeps_the_error_envelope_and_leaks_nothing(
+        self, monkeypatch
+    ):
+        """A non-AppError must still come back in the documented envelope.
+
+        Without the catch-all handler this was FastAPI's own
+        `{"detail": "Internal Server Error"}`, which no client in this project knows
+        how to read. The leak assertions are the other half: a database error's text
+        routinely quotes the constraint and the values that broke it, so the
+        exception message stands in here for a phone number that must not reach the
+        shopkeeper's screen.
+        """
+        from fastapi.testclient import TestClient
+
+        from bahisaathi import main as main_module
+
+        secret = 'duplicate key value violates unique constraint "x" phone=9812345678'
+
+        def boom():
+            raise RuntimeError(secret)
+
+        # `ready()` resolves `app_engine` from this module's globals at call time, so
+        # patching it there makes a real route raise a real unexpected exception --
+        # no fake endpoint, and the handler is reached through the whole ASGI stack.
+        monkeypatch.setattr(main_module, "app_engine", boom)
+
+        # raise_server_exceptions=False: Starlette's ServerErrorMiddleware sends the
+        # handler's response and then re-raises, so that the server logs the fault.
+        # The default TestClient would re-raise it into this test instead of letting
+        # us look at the response the client would actually have received.
+        with TestClient(main_module.app, raise_server_exceptions=False) as raw_client:
+            response = raw_client.get("/v1/health/ready")
+
+        assert response.status_code == 500
+        error = response.json()["error"]
+        assert error["code"] == "INTERNAL_ERROR"
+        assert error["message_en"]
+        # Devanagari actually present, same check as TestErrorEnvelope.
+        assert any("ऀ" <= ch <= "ॿ" for ch in error["message_hi"])
+        assert error["details"] == {}
+
+        leaked = response.text
+        assert secret not in leaked
+        assert "9812345678" not in leaked
+        assert "RuntimeError" not in leaked
+        assert "Traceback" not in leaked
+        assert "app_engine" not in leaked

@@ -17,7 +17,7 @@ owner must supply. Treat "153 passed" as a historical claim, not a verified one.
 | 0 | Architecture, data model, API contracts, permissions, risks | **Approved** | Owner approved the plan |
 | 1 | Voice feasibility on owner-provided recordings | **Blocked** — needs recordings (D10) and the device spec (D9) | Report comparing accuracy, speed, cost, offline |
 | 2 | App, backend, database, owner sign-in, device binding, shop isolation | **Backend done, gate met. App scaffolded, toolchain working** | One shop cannot read or change another's data |
-| 3 | Khata, manual entry, offline writes and sync, audit log | **In progress** — tooling and toolchain done; ledger not started | Replayed sync creates one entry; offline entries survive restart |
+| 3 | Khata, manual entry, offline writes and sync, audit log | **In progress** — narrowed ledger slice built (customers, udhaar, payments, dashboard); app side (dashboard, customer list/ledger, add customer, record udhaar/payment) built against the same written contract and passes `flutter analyze` + `flutter test`, **not yet run against the real server** (no Android SDK, no integration harness here — see note below); sync push/pull not started | Replayed sync creates one entry; offline entries survive restart |
 | 4 | Voice for credit sale, payment received, balance check | Not started | ≥90% of test commands fully correct; nothing saved without confirmation |
 | 5 | Owner controls, helpers, roles, voice profiles, remaining khata voice | Not started | Every forbidden role and voice action refused in tests |
 | 6 | Billing and inventory | Not started | Totals correct to the paisa; stock matches movements |
@@ -213,27 +213,124 @@ matching the recorded 153 passed + 1 skipped.
 `pgpass.conf` the owner must create. The recorded `153 passed` is therefore
 **unverified in this environment** and is not claimed as passing.
 
+## Milestone 3 report — ledger (slice), 28 November 2026
+
+**A deliberately narrowed six-table slice** of the full Milestone 3 design, built in
+that order per D-007: the deferred balance trigger first, then the tables, then the
+service and routes that post through it. See decision **D-040** for exactly what was
+cut and why; nothing here removes the full design in `docs/DATA_MODEL.md`, it sequences
+it.
+
+### What was built
+
+- **Migration `0003_ledger`** (`backend/alembic/versions/0003_ledger.py`,
+  down_revision `0002_rls_and_grants`): `customer`, `txn`, `ledger_line`, `sale`,
+  `payment`. RLS `ENABLE`+`FORCE`d on all five, same policy pattern as `0002`.
+  `customer` is the only one of the five with `UPDATE`/`DELETE` grants and policies —
+  `txn`, `ledger_line`, `sale`, `payment` get `SELECT, INSERT` only, same as
+  `audit_log`. The deferred constraint trigger `assert_txn_balances()` /
+  `ledger_balances` is created in this same migration, before any service code posts
+  through it.
+- **`bahisaathi/ledger/models.py`** and **`bahisaathi/ledger/service.py`**:
+  `create_customer`, `list_customers`, `get_customer`, `customer_ledger`,
+  `record_udhaar`, `record_payment`, `dashboard_summary`. Idempotency reuses the
+  `sync_envelope` table from Milestone 2 exactly as designed — same key and content
+  hash is a no-op, a divergent one is a 409.
+- **`bahisaathi/api/routes_ledger.py`**: `POST/GET /v1/customers`,
+  `GET /v1/customers/{id}`, `GET /v1/customers/{id}/ledger`,
+  `POST /v1/customers/{id}/udhaar`, `POST /v1/customers/{id}/payments`,
+  `GET /v1/dashboard/summary`. All behind `current_caller` — none of this is
+  owner-only.
+- `db/registry.py`, `tests/test_isolation.py`'s `TENANT_TABLES`, and both
+  `schema_version` placeholders (`main.py`, `tenancy/service.py`) updated in the same
+  change, per the standing rule that all three must move together.
+- `tests/test_ledger.py`: the deferred-trigger proof (both the rejection and that the
+  deferral genuinely permits an intermediate unbalanced state), udhaar/payment
+  balance correctness, idempotent replay and divergent-replay conflict, and an
+  RLS cross-tenant attack against `customer`/`txn` in the same style as
+  `test_isolation.py`.
+
+### What does not work, and is not pretended to
+
+- **The new `db`-marked tests have not been run.** This machine's local PostgreSQL
+  (port 5432) is reachable over TCP but rejects the connection with
+  `fe_sendauth: no password supplied` — no `pgpass.conf` exists and no password is
+  configured, the same credential gap item 2 below has asked for since Milestone 2.
+  `ruff check .` and the offline suite (`make test`) both pass, and the app imports
+  cleanly with every new route registered (`python -c "import bahisaathi.main"`), but
+  the balance trigger, the RLS policies and the idempotency paths have only been
+  reviewed, not executed against real PostgreSQL. Treat them as implemented, not
+  verified, until someone with the credential runs `make test-integration`.
+- `create_customer`'s opening balance posts its balancing leg to `SALES`, not
+  `OWNER_EQUITY` — see D-040's consequence note.
+- `record_udhaar`/`record_payment` only write a `sync_envelope` row (and so only
+  dedupe a replay) when `actor_device_id` is not `None`. Every route in this slice
+  always supplies `caller.device_id`, which `current_caller` guarantees is a real
+  UUID, so this never bites through the API as it exists today — but a future caller
+  with no device context (CSV import, say) would not get idempotency for free and
+  would need its own answer.
+- No sync push/pull endpoints yet, and no `payment_allocation` — a payment always
+  reduces the customer's running balance rather than settling a specific bill.
+
+### App side, built against the same written contract (not yet run against the real server)
+
+Built in parallel with the backend work above, from the contract (not from reading the
+routes, which did not exist yet when this started) — field names now match
+`routes_ledger.py` exactly, confirmed by re-reading this same report.
+
+- **`app/lib/core/api_client.dart`**: `CustomerSummary`, `CustomerDetail`,
+  `LedgerEntry`, `CreateCustomerResult`, `RecordTxnResult`, `DashboardSummary`, and the
+  `createCustomer` / `listCustomers` / `getCustomer` / `customerLedger` /
+  `recordUdhaar` / `recordPayment` / `dashboardSummary` methods. `bootstrap()` is
+  unchanged in shape, now documented as returning real customers.
+- **`app/lib/core/ledger_repository.dart`**: the `AuthRepository`-shaped facade, plus a
+  private v4 UUID generator (`dart:math`'s `Random.secure()`, no package added) that
+  mints a fresh idempotency key on every `recordUdhaar`/`recordPayment` call.
+- **`app/lib/core/money.dart`**: `parseRupeesToPaise`/`formatPaiseAsRupees`, a
+  byte-for-byte mirror of `core/money.py`'s `parse_rupees_str`/`format_rupees` — more
+  than two decimal places is rejected, never rounded, matching the server.
+- **`app/lib/core/business_date.dart`**: `business_date` computed on-device as
+  UTC+05:30 (India has one fixed, DST-free offset, so no timezone package is needed).
+- **Screens**: `dashboard_screen.dart`, `customer_list_screen.dart`,
+  `add_customer_screen.dart`, `customer_ledger_screen.dart`,
+  `record_udhaar_screen.dart`, `record_payment_screen.dart`, wired into `app.dart`'s
+  existing plain switch-based navigator. `signed_in_screen.dart` (the old placeholder)
+  is deleted; `DashboardScreen` is what sign-in now leads to.
+- `record_udhaar_screen.dart`/`record_payment_screen.dart` have no Save button at all
+  until a valid amount has been previewed (CLAUDE.md rule 5) — not just a disabled one
+  — and disable it immediately on tap with a spinner until the request resolves.
+- `flutter analyze`: clean. `flutter test`: 34 passed (money parsing, device identity,
+  the three sign-in/shop-setup flows, add-customer validation and signed-paise
+  correctness, record-udhaar read-back-before-save and idempotency-key presence).
+
+**Not done, flagged rather than hidden:**
+- **Never run against the real backend.** No Android SDK on this machine, so no device
+  or emulator; every test above mocks the HTTP layer with `package:http/testing.dart`.
+  The two sides have not been proven to agree beyond "the shapes were read from the
+  same written contract and the field names visibly match in this report."
+- `AddCustomerScreen` saves on a single tap after validation, with no read-back preview
+  screen — unlike the udhaar/payment screens. This was the task brief's explicit
+  instruction for this screen ("Save button", no preview step described), matching the
+  reference product screenshot's single-step add-customer form. Recorded here per
+  CLAUDE.md working rule 8 because it is a judgement call about a money-adjacent write
+  (the opening balance) that another reading of rule 5 could have gone the other way
+  on — revisit if the owner wants a preview step added here too.
+- Sync, offline queueing and the voice path are all still untouched by this work, same
+  as the backend side.
+
 ## Next session, start here
 
 1. Read `CLAUDE.md`, then this file, then `docs/DECISIONS.md`.
 2. **Create a libpq `pgpass.conf`** (`%APPDATA%\postgresql\pgpass.conf`, one line
    `127.0.0.1:5432:*:postgres:<password>`) or put a password in
    `BAHI_TEST_DATABASE_URL`. Without it nothing can be run: the session-scoped fixture
-   builds the database before *any* test, including the pure arithmetic ones.
-3. Then `cd backend && mingw32-make test`. 154 tests collect. Until that has actually
-   run, no claim about the suite is verified.
-4. Milestone 3 is approved and planned. Order, and the reason for it:
-   - the `SUM(ledger_line.amount_paise) = 0` deferrable constraint trigger **first**,
-     before any posting code exists to be written against it (D-007);
-   - then the fourteen ledger tables in one migration (`0003_ledger`, down_revision
-     `0002_rls_and_grants`);
-   - every new table must be added to `db/registry.py`, to the new migration's RLS
-     table map, **and** to the hard-coded `TENANT_TABLES` list in
-     `tests/test_isolation.py`, in the same commit, or those tests fail — which is the
-     intended behaviour;
-   - bump the hard-coded `schema_version` in `/v1/health/ready` and in
-     `tenancy/service.py:bootstrap_snapshot`.
-5. Owner decisions taken on 27 November 2026, which supersede the docs where they
+   builds the database before *any* test, including the pure arithmetic ones. This is
+   now also what blocks `test_ledger.py` specifically (see the Milestone 3 ledger
+   report above) — the same gap, still open.
+3. Then `cd backend && mingw32-make test-integration`. Until that has actually run
+   against a real database, no claim about `test_ledger.py`, `test_isolation.py` or
+   `test_auth.py` passing is verified.
+4. Owner decisions taken on 27 November 2026, which supersede the docs where they
    conflict:
    - **Payment allocation is manual, not FIFO.** This supersedes D-016. Allocations are
      explicit rows from the client; with none supplied the whole amount sits on account.
@@ -241,20 +338,20 @@ matching the recorded 153 passed + 1 skipped.
    - **`txn.reversed_by_txn_id` is dropped**, not granted UPDATE. It was unwritable on an
      append-only table. "Is this live?" is derived through an index on
      `(tenant_id, reverses_txn_id)`.
-6. Two corrections to `docs/DATA_MODEL.md` that the migration must make, since the file
-   calls itself a design sketch:
-   - `sale`'s `cash_paise, digital_paise, credit_paise BIGINT NOT NULL DEFAULT 0` is
-     one line of shorthand that is not valid PostgreSQL; emit three columns.
-   - `sale` and `payment` are **not** in the doc's append-only list, but both are 1:1
-     extensions of an append-only `txn`. Recommend adding them, so nothing can mutate
-     them.
-7. `bootstrap_snapshot` currently hands a fresh device the plain
+5. ~~Two corrections to `docs/DATA_MODEL.md` that the migration must make~~ — **done**
+   in `0003_ledger`: `sale` emits three real `cash_paise`/`digital_paise`/`credit_paise`
+   `BIGINT` columns rather than the doc's invalid one-line shorthand, and `sale` and
+   `payment` are both append-only (`SELECT, INSERT` grant only), same as `txn` and
+   `ledger_line`.
+6. `bootstrap_snapshot` currently hands a fresh device the plain
    `max(ChangeLog.server_seq)`, not the safe high-water mark. That is a live instance of
    the D-017 / R10 bug: a brand-new device can start with a cursor that silently skips
-   an entry. Fix it while building `/v1/sync/pull`.
-8. For Milestone 1, D10 (recordings) and D9 (target device spec) are still needed, and
+   an entry. Fix it while building `/v1/sync/pull`. Still open — untouched by the
+   ledger-slice work above, which only changed `bootstrap_snapshot`'s `customers` list
+   and `schema_version`.
+7. For Milestone 1, D10 (recordings) and D9 (target device spec) are still needed, and
    the accuracy measurement protocol must be agreed **before** the test runs:
    command-level exact match, held-out speakers, realistic shop noise, with and without
    vocabulary biasing. A number produced without that protocol will not mean anything.
-9. Install the Android SDK before any milestone needing a real build. Milestone 4 needs
+8. Install the Android SDK before any milestone needing a real build. Milestone 4 needs
    a device microphone, so no later than that.

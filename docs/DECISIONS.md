@@ -6,6 +6,106 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## Milestone 3 — 28 November 2026
+
+### D-041 `business_date` on the device is UTC+05:30 fixed-offset, no timezone package — **Accepted**
+`app/lib/core/business_date.dart` computes the device's local `Asia/Kolkata` date by
+adding a fixed `Duration(hours: 5, minutes: 30)` to `DateTime.now().toUtc()`, rather
+than depending on a timezone-database package.
+*Why:* India has one single, DST-free UTC offset with no scheduled change, so this is
+exact, not an approximation — and the task brief for this work explicitly forbade
+adding a new pubspec dependency.
+*Consequence:* this becomes wrong only if India ever changes its UTC offset, which
+would be a rare, well-publicised event with time to update one constant.
+
+### D-042 `AddCustomerScreen` reads back before saving **when, and only when, the opening balance is non-zero** — **Accepted**
+*Resolved by the owner, 28 November 2026. Supersedes the Proposed wording below.*
+
+The resolution: the trigger for a read-back is whether a **financial record is written**,
+not which screen the user is on.
+
+- `opening_balance_paise != 0` — `create_customer` writes a real `OPENING` transaction
+  plus an AR `ledger_line` for it (`backend/src/bahisaathi/ledger/service.py`). The
+  ledger is append-only (rule 3), so that posting can never be edited away, only
+  reversed. `AddCustomerScreen` therefore now has the same two-step
+  `_Step.entry` → `_Step.preview` shape as `RecordUdhaarScreen`/`RecordPaymentScreen`:
+  the primary button reads "Aage Dekhein", the preview card reads back the name, phone
+  and "Opening balance: ₹X (aapko milega / aapko dena hoga)", and only that step has a
+  Save button. The confirmed payload is frozen into a `_PendingCustomer` at preview
+  time, so what is sent is exactly what was shown, not a re-read of the controllers.
+- `opening_balance_paise == 0` — no `txn` and no `ledger_line` are written at all, only
+  a `customer` row. There is no financial record to read back, so a single-tap Save
+  stays, and the button keeps saying "Save".
+
+*Why this resolution rather than "always preview" or "never preview":* rule 5 exists to
+stop money being committed without the shopkeeper seeing it. A customer row with no
+balance commits no money, and making every new customer a two-tap flow would add
+friction to the most common case (adding a walk-in to the book) without protecting
+anything. Tying the read-back to `opening_balance_paise != 0` is the same condition the
+server itself uses to decide whether to post a transaction, so the two can't drift apart
+in meaning.
+
+*Consequence / known gap:* `POST /v1/customers` carries **no** `idempotency_key` in the
+API contract, unlike `/udhaar` and `/payments`. So a retry after a lost response can
+create a second customer row (and a second `OPENING` posting). The read-back does not
+fix that, and the screen's transport-error message says so explicitly rather than
+inviting a blind retry. Giving `create_customer` an idempotency key is a backend
+contract change and is not in this entry's scope.
+
+*Tests:* `app/test/screens/add_customer_screen_test.dart` — "a non-zero opening balance
+shows a read-back step and sends nothing until it is confirmed" and "a zero opening
+balance writes no transaction, so one tap saves".
+
+<details>
+<summary>Original Proposed wording, kept for the record</summary>
+
+CLAUDE.md rule 5 ("nothing is saved without read-back... no silent writes, ever") is a
+non-negotiable. `AddCustomerScreen` creates a customer with an optional signed opening
+balance (money) on a single Save tap after validation, with no intermediate preview
+screen, while `RecordUdhaarScreen`/`RecordPaymentScreen` both refuse to show a Save
+button at all until the amount has been validated and read back.
+*Why this shape was built:* the task brief that specified these screens described
+`AddCustomerScreen` as "Save button" with no preview step, matching the reference
+product screenshot's single-step add-customer form, while explicitly calling out the
+read-back requirement only for the udhaar/payment screens. Working rule 2 ("don't build
+features that weren't requested") argued against adding a preview step the brief didn't
+ask for; rule 5 argues the opposite, since an opening balance is still money.
+*Why this is Proposed, not Accepted:* this is a money-adjacent product decision
+(working rule 8), not an engineering one, and the brief's silence on a preview step for
+this one screen is not the same as the owner having decided against one.
+*If the owner wants a preview added:* straightforward — add a `_Step` state to
+`AddCustomerScreen` the same way `RecordUdhaarScreen` has one, with a read-back line
+like "<Name> add hoga, opening balance ₹X (aapko milega/dena hoga)".
+
+</details>
+
+### D-040 Ledger built as a narrowed six-table slice, not the full fourteen — **Accepted**
+The first ledger migration (`0003_ledger`) ships `customer`, `txn`, `ledger_line`,
+`sale` and `payment` only. `supplier`, `product`, `product_unit_conversion`,
+`sale_line`, `stock_movement`, `product_cost_state`, `payment_allocation`,
+`pending_action`, `consent` and `message_log` are deferred. Three vocabularies are
+narrowed by their `CHECK` constraints to match: `txn.kind` to `SALE`, `PAYMENT_IN`,
+`OPENING`, `REVERSAL`; `ledger_line.account_kind` to `CASH`, `DIGITAL`, `AR`, `SALES`;
+`sale.settlement` to `CASH`, `CREDIT`, `DIGITAL` (no `SPLIT`); `payment.party_type` to
+`CUSTOMER` only and `payment.direction` to `IN` only.
+*Why:* the 48-hour MVP's first milestone needs udhaar, payment-received and a
+balance-reconciling dashboard working end to end; it does not yet need purchases,
+itemised billing, stock, weighted-average cost or messaging, each of which the full
+design in `docs/DATA_MODEL.md` correctly reserves its own table for. Shipping all
+fourteen tables now would mean several of them sit empty behind code nothing calls,
+while the vocabulary `CHECK`s would have to either admit values no code posts yet
+(a real gap in default-deny) or be written narrow and then edited again once the
+later tables land — which is exactly the same migration this decision asks for, just
+deferred to when the first additional table arrives.
+*Consequence:* `create_customer`'s optional opening balance posts its balancing leg to
+`SALES` rather than the full model's `OWNER_EQUITY`, since `OWNER_EQUITY` is one of the
+accounts this slice deliberately excludes and `SALES` is the only in-scope account that
+can stand opposite an AR debit. This is a known simplification, not a sign that opening
+balances and credit sales are the same kind of event — revisit when `OWNER_EQUITY`
+(and a real place to put non-sale AR debits) ships.
+*Full Milestone 3 remains the eventual target.* Each deferred table is still in
+`docs/DATA_MODEL.md`; nothing here removes that design, it only sequences it.
+
 ## Milestone 3 — 27 November 2026
 
 ### D-034 Payment allocation is manual, not FIFO — **Accepted** (owner's decision)

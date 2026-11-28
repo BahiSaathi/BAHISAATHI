@@ -185,11 +185,24 @@ def verify_otp(
 
     The session arrives with no tenant set; the tenant is discovered here and applied
     with `set_tenant` before any tenant-scoped table is touched.
+
+    `with_for_update=True` below closes the concurrent counterpart to the sequential
+    replay protection `consumed_at` already gives: two simultaneous requests for the
+    same `request_id` could otherwise both read `consumed_at IS NULL` before either
+    wrote it, and both pass verification -- two device-binding/token-issuance flows
+    from one code. The lock makes the second request's read block until the first
+    request's transaction ends, and on unblocking it sees the *committed* row, not
+    its original snapshot -- so it correctly finds `consumed_at` already set (or the
+    attempt counter already incremented, for a wrong-code race) and takes the
+    existing "already handled" branch rather than proceeding. This table is
+    deliberately outside RLS and tenant scoping (no tenant is known yet), which this
+    lock does not change -- it locks a row by its own primary key, same as the
+    unlocked `session.get()` it replaces.
     """
     normalised = security.normalise_phone(phone)
     bidx = security.blind_index(normalised, settings.blind_index_key)
 
-    request = session.get(OtpRequest, request_id)
+    request = session.get(OtpRequest, request_id, with_for_update=True)
     if request is None or request.phone_bidx != bidx:
         raise AppError(ErrorCode.OTP_INVALID)
     if request.consumed_at is not None:
@@ -450,12 +463,36 @@ def refresh_tokens(
 
     The session must arrive scoped to `tenant_id`, which the caller takes from the
     presented token.
+
+    `SELECT ... FOR UPDATE` below closes a real race: two concurrent requests
+    presenting the same not-yet-rotated token could otherwise both read
+    `rotated_at IS NULL` before either wrote it, and both rotate -- two divergent
+    live chains from one token, defeating the reuse detection this function exists
+    to provide. Under READ COMMITTED, `FOR UPDATE` makes the second request's read
+    block until the first request's transaction ends; when it unblocks, it re-reads
+    the row's *latest committed* state rather than the snapshot it would otherwise
+    have seen -- so the second request correctly observes whatever the first one
+    just committed (rotated, or revoked-as-a-family) before this function's own
+    checks run. Every check below, and the eventual write, happen while this
+    transaction holds that lock, so nothing else can touch this exact row until we
+    commit or roll back. Only one row is ever locked here, so there is no lock-
+    ordering concern between concurrent calls.
+
+    An atomic conditional `UPDATE ... WHERE rotated_at IS NULL RETURNING ...` would
+    also be race-free, but was rejected: it cannot, in one statement, also check
+    revocation and expiry *before* deciding whether to flip `rotated_at`, which
+    would mean either accepting a window where an expired/revoked token could still
+    be marked rotated, or decomposing it back into multiple statements -- at which
+    point it has the same shape as this fix without the benefit. `FOR UPDATE` keeps
+    every existing check and branch exactly as it was; only the initial read changed.
     """
     token = session.execute(
-        select(RefreshToken).where(
+        select(RefreshToken)
+        .where(
             RefreshToken.tenant_id == tenant_id,
             RefreshToken.token_hash == _hash_token(raw_refresh),
         )
+        .with_for_update()
     ).scalar_one_or_none()
     if token is None:
         raise AppError(ErrorCode.AUTH_INVALID)

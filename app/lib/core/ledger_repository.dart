@@ -1,0 +1,146 @@
+/// Ties together the API client and the device-side types for every khata
+/// write, so the screens only ever call plain verbs — the same shape as
+/// `AuthRepository` for the auth flow. Idempotency keys are *minted* here
+/// ([newIdempotencyKey]) but owned by the calling screen, which holds one
+/// per write attempt; see [LedgerRepository.recordUdhaar].
+library;
+
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'api_client.dart';
+
+class LedgerRepository {
+  LedgerRepository({BahiApiClient? apiClient})
+      : _api = apiClient ?? BahiApiClient();
+
+  final BahiApiClient _api;
+
+  Future<List<CustomerSummary>> listCustomers(String accessToken) =>
+      _api.listCustomers(accessToken);
+
+  Future<CustomerDetail> getCustomer(String accessToken, String customerId) =>
+      _api.getCustomer(accessToken, customerId);
+
+  Future<List<LedgerEntry>> customerLedger(
+    String accessToken,
+    String customerId,
+  ) =>
+      _api.customerLedger(accessToken, customerId);
+
+  Future<CreateCustomerResult> createCustomer({
+    required String accessToken,
+    required String name,
+    String? phone,
+    int creditLimitPaise = 0,
+    int openingBalancePaise = 0,
+  }) =>
+      _api.createCustomer(
+        accessToken: accessToken,
+        name: name,
+        phone: phone,
+        creditLimitPaise: creditLimitPaise,
+        openingBalancePaise: openingBalancePaise,
+      );
+
+  /// Records udhaar for `customerId`.
+  ///
+  /// `idempotencyKey` is **passed in by the caller and deliberately not
+  /// generated here**, because the key belongs to one logical write
+  /// *attempt*, not to one method call. The failure mode it exists for is
+  /// not a double-tap (a disabled Save button covers that): it is a
+  /// shopkeeper on patchy mobile data whose request reached the server and
+  /// committed, but whose *response* was lost to a timeout. The UI shows an
+  /// error, Save re-enables, they tap again. If that retry carried a new
+  /// key the server would correctly treat it as a second, distinct sale and
+  /// the customer would be charged twice.
+  ///
+  /// So the calling screen mints one key with [newIdempotencyKey] when the
+  /// user reaches the read-back step and holds it in its state, sending the
+  /// same key on every retry of that attempt, and minting a fresh one only
+  /// for a genuinely new entry or after the amount/customer/note materially
+  /// changes.
+  ///
+  /// `occurredAt` must be frozen by the caller for the same reason: the
+  /// server hashes `amount_paise`, `note`, `occurred_at` and
+  /// `business_date` into `content_hash` and compares it against the stored
+  /// envelope for this key (`ledger/service.py`). A retry that reused the
+  /// key but re-read the clock would be a 409 `IDEMPOTENCY_CONFLICT`, not
+  /// an idempotent replay.
+  Future<RecordTxnResult> recordUdhaar({
+    required String accessToken,
+    required String customerId,
+    required int amountPaise,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) {
+    return _api.recordUdhaar(
+      accessToken: accessToken,
+      customerId: customerId,
+      amountPaise: amountPaise,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  /// Records a payment received for `customerId`. Same idempotency-key
+  /// contract as [recordUdhaar] — `method` is hashed into the server's
+  /// `content_hash` too, so it is part of what "materially changed" means
+  /// for the calling screen.
+  Future<RecordTxnResult> recordPayment({
+    required String accessToken,
+    required String customerId,
+    required int amountPaise,
+    required String method,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) {
+    return _api.recordPayment(
+      accessToken: accessToken,
+      customerId: customerId,
+      amountPaise: amountPaise,
+      method: method,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  Future<DashboardSummary> dashboardSummary(
+    String accessToken,
+    String businessDate,
+  ) =>
+      _api.dashboardSummary(accessToken, businessDate);
+
+  void dispose() => _api.close();
+}
+
+/// Mints one idempotency key for one logical write attempt. Call this when
+/// the user reaches a read-back step, hold the result in the screen's state,
+/// and reuse it for every retry of that attempt — see
+/// [LedgerRepository.recordUdhaar] for why.
+///
+/// A random v4-shaped UUID, generated without adding a package: 16 bytes
+/// from the OS CSPRNG (`dart:math`'s `Random.secure()`, the same source
+/// `device_identity.dart` uses), with the version and variant bits set per
+/// RFC 4122 §4.4, formatted as the standard 8-4-4-4-12 hex string.
+String newIdempotencyKey() {
+  final rng = Random.secure();
+  final bytes = Uint8List(16);
+  for (var i = 0; i < bytes.length; i++) {
+    bytes[i] = rng.nextInt(256);
+  }
+  bytes[6] = (bytes[6] & 0x0F) | 0x40; // version 4
+  bytes[8] = (bytes[8] & 0x3F) | 0x80; // variant 10xx
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20, 32)}';
+}

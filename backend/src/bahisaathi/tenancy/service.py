@@ -17,6 +17,7 @@ from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
 from bahisaathi.db.session import set_tenant
+from bahisaathi.ledger import service as ledger_service
 from bahisaathi.sync.models import ChangeLog
 from bahisaathi.tenancy.models import AppUser, Device, Role, UserStatus
 
@@ -237,10 +238,17 @@ def bootstrap_snapshot(
         # tells a device its cached copy is stale. Until then it is a fixed placeholder
         # rather than a value pretending to describe a policy that does not exist yet.
         "policy_version": 0,
-        "schema_version": "0002_rls_and_grants",
+        "schema_version": "0003_ledger",
         "server_seq": server_seq,
-        # No customers, products or suppliers yet: those arrive in Milestones 3 and 6.
-        "customers": [],
+        "customers": [
+            {
+                "id": str(c["id"]),
+                "name": c["name"],
+                "balance_paise": c["balance_paise"],
+            }
+            for c in ledger_service.list_customers(session, tenant_id=tenant_id)
+        ],
+        # Products and suppliers arrive in Milestone 6 -- no table exists yet.
         "products": [],
         "suppliers": [],
     }

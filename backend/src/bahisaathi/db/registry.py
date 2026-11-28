@@ -11,6 +11,7 @@ from __future__ import annotations
 from bahisaathi.audit import models as audit_models
 from bahisaathi.auth import models as auth_models
 from bahisaathi.db.base import Base
+from bahisaathi.ledger import models as ledger_models
 from bahisaathi.sync import models as sync_models
 from bahisaathi.tenancy import models as tenancy_models
 
@@ -21,4 +22,5 @@ ALL_MODEL_MODULES = (
     auth_models,
     audit_models,
     sync_models,
+    ledger_models,
 )

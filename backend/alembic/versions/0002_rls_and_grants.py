@@ -41,12 +41,25 @@ from collections.abc import Sequence
 
 from alembic import op
 
+from bahisaathi.db.base import SCHEMA
+
 revision: str = "0002_rls_and_grants"
 down_revision: str | None = "17cd065ff8c5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 APP_ROLE = "bahisaathi_app"
+
+
+def q(name: str) -> str:
+    """Schema-qualify an identifier.
+
+    Every identifier in this migration is qualified rather than left to the
+    `search_path`. On Supabase the connection's search_path is not ours to assume,
+    and an unqualified `ALTER TABLE shop` that silently resolved to another schema
+    would enable RLS on the wrong table and report success.
+    """
+    return f"{SCHEMA}.{name}"
 
 # Tenant-scoped tables and the column each one scopes on. `shop` scopes on its own id.
 TENANT_TABLES: dict[str, str] = {
@@ -71,30 +84,30 @@ APPEND_ONLY = ("audit_log", "change_log")
 
 def upgrade() -> None:
     # --- sequences -------------------------------------------------------------
-    op.execute("CREATE SEQUENCE IF NOT EXISTS change_log_server_seq AS BIGINT")
+    op.execute(f"CREATE SEQUENCE IF NOT EXISTS {q('change_log_server_seq')} AS BIGINT")
     op.execute(
-        "ALTER TABLE change_log "
-        "ALTER COLUMN server_seq SET DEFAULT nextval('change_log_server_seq')"
+        f"ALTER TABLE {q('change_log')} "
+        f"ALTER COLUMN server_seq SET DEFAULT nextval('{q('change_log_server_seq')}')"
     )
-    op.execute("CREATE SEQUENCE IF NOT EXISTS audit_log_seq_fallback AS BIGINT")
+    op.execute(f"CREATE SEQUENCE IF NOT EXISTS {q('audit_log_seq_fallback')} AS BIGINT")
 
     # --- row-level security ----------------------------------------------------
     for table, column in TENANT_TABLES.items():
-        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {q(table)} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {q(table)} FORCE ROW LEVEL SECURITY")
         # One policy for reads, a separate one for writes, so a row can never be
         # inserted into another tenant (USING governs visibility, WITH CHECK governs
         # what may be written).
         op.execute(
             f"""
-            CREATE POLICY {table}_tenant_select ON {table}
+            CREATE POLICY {table}_tenant_select ON {q(table)}
               FOR SELECT TO {APP_ROLE}
               USING ({column} = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             """
         )
         op.execute(
             f"""
-            CREATE POLICY {table}_tenant_insert ON {table}
+            CREATE POLICY {table}_tenant_insert ON {q(table)}
               FOR INSERT TO {APP_ROLE}
               WITH CHECK ({column} = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             """
@@ -102,7 +115,7 @@ def upgrade() -> None:
         if table not in APPEND_ONLY:
             op.execute(
                 f"""
-                CREATE POLICY {table}_tenant_update ON {table}
+                CREATE POLICY {table}_tenant_update ON {q(table)}
                   FOR UPDATE TO {APP_ROLE}
                   USING ({column} = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
                   WITH CHECK ({column} = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
@@ -110,7 +123,7 @@ def upgrade() -> None:
             )
             op.execute(
                 f"""
-                CREATE POLICY {table}_tenant_delete ON {table}
+                CREATE POLICY {table}_tenant_delete ON {q(table)}
                   FOR DELETE TO {APP_ROLE}
                   USING ({column} = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
                 """
@@ -119,32 +132,32 @@ def upgrade() -> None:
     # --- grants ----------------------------------------------------------------
     for table in TENANT_TABLES:
         if table in APPEND_ONLY:
-            op.execute(f"GRANT SELECT, INSERT ON {table} TO {APP_ROLE}")
+            op.execute(f"GRANT SELECT, INSERT ON {q(table)} TO {APP_ROLE}")
         else:
             op.execute(
-                f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP_ROLE}"
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON {q(table)} TO {APP_ROLE}"
             )
 
     for table in EXEMPT_TABLES:
-        op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {APP_ROLE}")
+        op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {q(table)} TO {APP_ROLE}")
 
-    op.execute(f"GRANT USAGE, SELECT ON SEQUENCE change_log_server_seq TO {APP_ROLE}")
-    op.execute(f"GRANT USAGE, SELECT ON SEQUENCE audit_log_seq_fallback TO {APP_ROLE}")
+    op.execute(f"GRANT USAGE, SELECT ON SEQUENCE {q('change_log_server_seq')} TO {APP_ROLE}")
+    op.execute(f"GRANT USAGE, SELECT ON SEQUENCE {q('audit_log_seq_fallback')} TO {APP_ROLE}")
 
     # Alembic's own table must stay unreachable from the app role: a role that can
     # rewrite alembic_version can lie about which migrations have run.
-    op.execute(f"REVOKE ALL ON alembic_version FROM {APP_ROLE}")
+    op.execute(f"REVOKE ALL ON {q('alembic_version')} FROM {APP_ROLE}")
 
 
 def downgrade() -> None:
     for table in TENANT_TABLES:
         for suffix in ("select", "insert", "update", "delete"):
-            op.execute(f"DROP POLICY IF EXISTS {table}_tenant_{suffix} ON {table}")
-        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
-        op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
-        op.execute(f"REVOKE ALL ON {table} FROM {APP_ROLE}")
+            op.execute(f"DROP POLICY IF EXISTS {table}_tenant_{suffix} ON {q(table)}")
+        op.execute(f"ALTER TABLE {q(table)} NO FORCE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {q(table)} DISABLE ROW LEVEL SECURITY")
+        op.execute(f"REVOKE ALL ON {q(table)} FROM {APP_ROLE}")
     for table in EXEMPT_TABLES:
-        op.execute(f"REVOKE ALL ON {table} FROM {APP_ROLE}")
-    op.execute("ALTER TABLE change_log ALTER COLUMN server_seq DROP DEFAULT")
-    op.execute("DROP SEQUENCE IF EXISTS change_log_server_seq")
-    op.execute("DROP SEQUENCE IF EXISTS audit_log_seq_fallback")
+        op.execute(f"REVOKE ALL ON {q(table)} FROM {APP_ROLE}")
+    op.execute(f"ALTER TABLE {q('change_log')} ALTER COLUMN server_seq DROP DEFAULT")
+    op.execute(f"DROP SEQUENCE IF EXISTS {q('change_log_server_seq')}")
+    op.execute(f"DROP SEQUENCE IF EXISTS {q('audit_log_seq_fallback')}")

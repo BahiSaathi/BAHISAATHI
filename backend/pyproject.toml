@@ -36,6 +36,9 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
 filterwarnings = ["error::DeprecationWarning:bahisaathi.*"]
+markers = [
+  "db: needs a real PostgreSQL database; skipped unless --run-db-tests is given (or BAHI_RUN_DB_TESTS=1)",
+]
 
 [tool.ruff]
 line-length = 95

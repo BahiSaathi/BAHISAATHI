@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A DEVELOPMENT AFFORDANCE. NOT A RELEASE CONFIGURATION.
+
+  Android has blocked cleartext (non-TLS) HTTP by default since API 28, and
+  this app targets API 36. The development backend is served by `make run`
+  over plain `http://`, so without this file every request a device makes to
+  the dev machine is refused inside the app before it reaches the network.
+
+  `cleartextTrafficPermitted="false"` on <base-config> keeps cleartext
+  forbidden for EVERY host. Only the two development loopback aliases are
+  excepted:
+    - 10.0.2.2  the Android emulator's alias for the host machine's loopback
+                (the default in `kApiBaseUrl`, app/lib/core/api_client.dart)
+    - localhost the device's own loopback, for `adb reverse` setups
+
+  A LAN address for a physical phone is deliberately NOT listed: add it here
+  temporarily while testing on a real handset, and do not commit it.
+
+  BEFORE A REAL RELEASE, both of these must happen:
+    1. the backend must be reachable over HTTPS, and `kApiBaseUrl` must point
+       at that `https://` origin (via a `dart-define` or a changed default);
+    2. this whole <domain-config> block must be deleted, so that nothing but
+       TLS is permitted.
+
+  This is also why `android:usesCleartextTraffic="true"` was NOT used instead:
+  that blanket flag permits cleartext to ANY host, would not fail loudly when
+  the dev hosts stopped being used, and would therefore slip into production
+  and permanently weaken a financial app.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

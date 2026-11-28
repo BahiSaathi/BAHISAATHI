@@ -3,12 +3,29 @@
 Tests run against a real PostgreSQL with real migrations. There is no SQLite stand-in
 and no mocked database: the behaviour under test here *is* PostgreSQL's row-level
 security, so a substitute would prove nothing.
+
+Two kinds of test live here, deliberately kept apart rather than behind one blanket
+autouse fixture:
+
+* **Offline** (test_money.py, test_quantity.py, test_pgtools.py): plain functions,
+  never touch a database, run under a bare `pytest` with no flags and no environment
+  set up.
+* **Database integration** (test_isolation.py, test_auth.py, test_api.py): declare
+  `pytestmark = [pytest.mark.db, pytest.mark.usefixtures("database")]` at module level,
+  so the `database` fixture (below) applies only to them -- never globally, and never
+  just because pytest happened to collect the file.
+
+A plain `pytest` run skips every `db`-marked test before any of its fixtures,
+including `database`, are ever set up (see `pytest_collection_modifyitems` below):
+nothing module-level in this file opens a connection either, so the offline suite is
+exactly that -- offline.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import uuid
 from collections.abc import Iterator
 
@@ -16,22 +33,29 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
-# These two URLs are the single source of truth for how to reach the test server.
-# Host, port, user and password for the `psql` call below are parsed back out of
-# ADMIN_URL rather than written out a second time: stating the port in two places is
-# how this harness came to expect 5433 while the server actually listened on 5432,
-# which made the suite unrunnable without anyone noticing.
-ADMIN_URL = os.environ.get(
-    "BAHI_TEST_DATABASE_URL", "postgresql+psycopg://postgres@127.0.0.1:5432/bahisaathi_test"
-)
-APP_URL = os.environ.get(
-    "BAHI_TEST_APP_DATABASE_URL",
-    "postgresql+psycopg://bahisaathi_app:app@127.0.0.1:5432/bahisaathi_test",
-)
+# These two URLs are the single source of truth for how to reach the test server. Host,
+# port, user and password for the `psql` call in the `database` fixture are parsed back
+# out of ADMIN_URL rather than written out a second time: stating the port in two places
+# is how this harness once came to expect 5433 while the server actually listened on
+# 5432, which made the suite unrunnable without anyone noticing.
+#
+# Deliberately no default: a database integration test destroys and recreates whatever
+# database this points at, every run. A hardcoded fallback is exactly the kind of thing
+# that is right for a long time and then, one day, is pointed at something real. Tests
+# are never pointed at a hosted project regardless -- `is_local_host()` in the
+# `database` fixture refuses anything it does not recognise as local, with no override.
+ADMIN_URL = os.environ.get("BAHI_TEST_DATABASE_URL")
+APP_URL = os.environ.get("BAHI_TEST_APP_DATABASE_URL")
 
 os.environ["BAHI_ENVIRONMENT"] = "test"
-os.environ["BAHI_DATABASE_URL"] = ADMIN_URL
-os.environ["BAHI_APP_DATABASE_URL"] = APP_URL
+# Only set these when a real test database was actually configured. The offline suite
+# runs through this same conftest.py and must not have its environment pointed at a
+# database URL that may not even be set -- and when BAHI_TEST_DATABASE_URL genuinely
+# is unset, there is nothing meaningful to assign here anyway.
+if ADMIN_URL:
+    os.environ["BAHI_DATABASE_URL"] = ADMIN_URL
+if APP_URL:
+    os.environ["BAHI_APP_DATABASE_URL"] = APP_URL
 os.environ["BAHI_OTP_SENDER"] = "recording"
 os.environ["BAHI_JWT_SECRET"] = "test-secret-not-used-in-production"
 
@@ -40,16 +64,105 @@ os.environ["BAHI_JWT_SECRET"] = "test-secret-not-used-in-production"
 # one process-wide counter the session-long test database requires.
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--run-db-tests",
+        action="store_true",
+        default=False,
+        help=(
+            "Run tests marked 'db' (test_isolation.py, test_auth.py, test_api.py) "
+            "against a real PostgreSQL. Without this flag (or BAHI_RUN_DB_TESTS=1), "
+            "those tests are skipped and plain `pytest` never opens a database "
+            "connection at all."
+        ),
+    )
+
+
+def _db_tests_requested(config: pytest.Config) -> bool:
+    return bool(config.getoption("--run-db-tests")) or os.environ.get(
+        "BAHI_RUN_DB_TESTS"
+    ) == "1"
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Skip every `db`-marked test unless explicitly opted into.
+
+    This is what makes `database` effectively opt-in despite being requested via
+    `pytest.mark.usefixtures` in the three modules that need it: a skipped test's
+    fixtures -- including session-scoped ones -- are never set up at all, so the
+    `database` fixture's own body (and the connection it would open) is unreachable
+    from a plain `pytest` invocation.
+    """
+    if _db_tests_requested(config):
+        return
+    skip_db = pytest.mark.skip(
+        reason="needs a real database; pass --run-db-tests or set BAHI_RUN_DB_TESTS=1"
+    )
+    for item in items:
+        if "db" in item.keywords:
+            item.add_marker(skip_db)
+
+
 def _server_url() -> str:
+    assert ADMIN_URL is not None  # only called after the fixture's own guard below
     return ADMIN_URL.rsplit("/", 1)[0] + "/postgres"
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def database() -> Iterator[None]:
-    """Create the test database, migrate it, and drop it afterwards."""
+    """Create the test database, migrate it, and drop it afterwards.
+
+    Never autouse. Applied only to the modules that declare
+    `pytestmark = [pytest.mark.usefixtures("database")]` -- test_isolation.py,
+    test_auth.py, test_api.py -- so requesting it at all already means a `db`-marked
+    test was selected to run, which itself required `--run-db-tests` /
+    `BAHI_RUN_DB_TESTS=1` (`pytest_collection_modifyitems`, above). Three more,
+    independent gates below, mirroring the defence-in-depth already built for
+    `scripts/db_reset.py` and `db/pgtools.py:apply_bootstrap()`:
+
+    1. `BAHI_TEST_DATABASE_URL` (and `BAHI_TEST_APP_DATABASE_URL`) must be set
+       explicitly -- no default, so opting in to the db suite with nothing else
+       configured fails with a clear message instead of guessing an address.
+    2. `is_local_host()` must recognise the configured host, with **no override
+       flag** at all. `scripts/db_reset.py` and `apply_bootstrap()` each allow a
+       deliberate, explicit override for a real remote reset; an automated test run
+       has no legitimate reason to ever do that, so this gate does not offer one.
+    3. `BAHI_ALLOW_TEST_DB_RESET=1` must be set before the actual
+       `DROP DATABASE`/`CREATE DATABASE` sequence runs -- a separate opt-in from
+       `--run-db-tests`, so asking for the db suite to run is not, by itself,
+       permission to destroy whatever `BAHI_TEST_DATABASE_URL` happens to point at.
+    """
     from sqlalchemy import create_engine
 
-    from bahisaathi.db.pgtools import conn_parts, libpq_env, psql_binary
+    from bahisaathi.db.pgtools import apply_bootstrap, conn_parts, is_local_host, libpq_env
+
+    if not ADMIN_URL or not APP_URL:
+        raise RuntimeError(
+            "database integration tests need BAHI_TEST_DATABASE_URL and "
+            "BAHI_TEST_APP_DATABASE_URL set explicitly -- there is no default. "
+            "(This fixture only runs because a 'db'-marked test was selected via "
+            "--run-db-tests or BAHI_RUN_DB_TESTS=1.)"
+        )
+
+    admin_parts = conn_parts(ADMIN_URL)
+    app_parts = conn_parts(APP_URL)
+    if not is_local_host(admin_parts.host) or not is_local_host(app_parts.host):
+        raise RuntimeError(
+            "refusing: BAHI_TEST_DATABASE_URL/BAHI_TEST_APP_DATABASE_URL point at "
+            f"{admin_parts.host!r}/{app_parts.host!r}, which is not recognised as a "
+            "local development host. Database integration tests only ever run "
+            "against local infrastructure -- there is no override flag for this "
+            "check. If this host genuinely is local, add it to BAHI_LOCAL_DB_HOSTS."
+        )
+
+    if os.environ.get("BAHI_ALLOW_TEST_DB_RESET") != "1":
+        raise RuntimeError(
+            "refusing: this fixture is about to DROP DATABASE and CREATE DATABASE "
+            f"on {admin_parts.host}:{admin_parts.port}. Set BAHI_ALLOW_TEST_DB_RESET=1 "
+            "to confirm that is really what you want."
+        )
 
     db_name = ADMIN_URL.rsplit("/", 1)[1]
     admin = create_engine(_server_url(), isolation_level="AUTOCOMMIT", future=True)
@@ -58,46 +171,24 @@ def database() -> Iterator[None]:
         conn.execute(text(f'CREATE DATABASE "{db_name}"'))
     admin.dispose()
 
-    conn = conn_parts(ADMIN_URL)
-    env = libpq_env(conn, {**os.environ, "PYTHONPATH": "src"})
+    env = libpq_env(admin_parts, {**os.environ, "PYTHONPATH": "src"})
 
-    # Roles are cluster-level, so bootstrap_db.sql runs per test database for its
-    # grants and the REVOKE CREATE; the role itself already exists.
-    bootstrap = subprocess.run(
-        [
-            psql_binary(),
-            "-h",
-            conn.host,
-            "-p",
-            conn.port,
-            "-U",
-            conn.user,
-            "-d",
-            db_name,
-            "-v",
-            "app_password=app",
-            "-q",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-f",
-            "scripts/bootstrap_db.sql",
-        ],
-        check=False,
+    # Schema, role and grants. The same helper `scripts/db_reset.py` uses, so a
+    # developer's database and a test database are built by identical code.
+    apply_bootstrap(admin_parts, app_parts.password or "app")
+
+    # `sys.executable -m alembic`, not a bare "alembic": a bare name resolves from
+    # PATH, and PATH's first alembic is whichever Python installed one last -- on the
+    # Windows development machine that is a different interpreter with no psycopg, so
+    # every database test died at fixture setup with ModuleNotFoundError. The Makefile
+    # runs pytest through .venv, but that does not put .venv/Scripts on PATH for a
+    # subprocess, so the migration step escaped the venv the suite had been careful to
+    # stay inside.
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
         env=env,
         capture_output=True,
         text=True,
-    )
-    if bootstrap.returncode != 0:
-        # check=True would raise CalledProcessError with the reason buried in a
-        # captured stream nobody prints, which is how "the tests just fail" happens.
-        raise RuntimeError(
-            "scripts/bootstrap_db.sql failed "
-            f"(psql exit {bootstrap.returncode}, host {conn.host}:{conn.port} "
-            f"as {conn.user}):\n"
-            f"{bootstrap.stdout}\n{bootstrap.stderr}"
-        )
-    result = subprocess.run(
-        ["alembic", "upgrade", "head"], env=env, capture_output=True, text=True
     )
     if result.returncode != 0:
         raise RuntimeError(f"migrations failed:\n{result.stdout}\n{result.stderr}")

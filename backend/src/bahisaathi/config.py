@@ -4,14 +4,42 @@ from __future__ import annotations
 
 import base64
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# A relative env_file is resolved against the current working directory, which is
+# not the same thing every caller uses: `make` runs from backend/, but nothing stops
+# a different invocation running from the repo root. Resolving this from the file's
+# own location instead removes that dependency entirely. The owner's .env lives at
+# the repo root, three levels up from backend/src/bahisaathi/.
+_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+
+# Substrings that mark a value as template boilerplate rather than a real generated
+# secret -- this project's own .env.example ships "CHANGE_ME" and "YOUR_GENERATED_...".
+# A real secret from secrets.token_urlsafe() or random base64 is astronomically
+# unlikely to contain any English word, so this is a safety net, not a format rule.
+_PLACEHOLDER_MARKERS = ("your_", "change", "generate", "placeholder", "todo", "xxx")
+
+
+def _looks_like_unfilled_placeholder(value: str) -> bool:
+    """Whether `value` still reads like a template rather than a filled-in secret.
+
+    `assert_production_safe()` used to check only for one specific legacy string
+    ("dev-only-change-me"), which caught exactly that default and nothing else -- a
+    different unfilled placeholder, such as this project's own documented
+    "YOUR_GENERATED_JWT_SECRET", passed the check silently. This generalises the
+    check instead of adding a second hard-coded literal for every new template value
+    anyone happens to write into .env.example in the future.
+    """
+    lowered = value.lower()
+    return not value or any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="BAHI_", env_file=".env", extra="ignore"
+        env_prefix="BAHI_", env_file=_ENV_FILE, extra="ignore"
     )
 
     environment: str = "dev"  # dev | test | production
@@ -57,9 +85,15 @@ class Settings(BaseSettings):
         if self.environment != "production":
             return
         problems: list[str] = []
-        if self.jwt_secret == "dev-only-change-me":
-            problems.append("BAHI_JWT_SECRET is still the development value")
-        if b"dev-only" in base64.b64decode(self.blind_index_key_b64):
+        if _looks_like_unfilled_placeholder(self.jwt_secret):
+            problems.append(
+                "BAHI_JWT_SECRET is still a development or unfilled template value"
+            )
+        if _looks_like_unfilled_placeholder(self.blind_index_key_b64):
+            problems.append(
+                "BAHI_BLIND_INDEX_KEY_B64 is still a development or unfilled template value"
+            )
+        elif b"dev-only" in base64.b64decode(self.blind_index_key_b64):
             problems.append("BAHI_BLIND_INDEX_KEY_B64 is still the development value")
         if self.otp_sender == "console":
             problems.append(

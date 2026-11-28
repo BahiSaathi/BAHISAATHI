@@ -20,6 +20,7 @@ loud for that mode, and are, in `_CONNECT_ARGS` below.
 
 from __future__ import annotations
 
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from bahisaathi.config import get_settings
+from bahisaathi.db.pgtools import is_local_host
 
 __all__ = [
     "admin_engine",
@@ -98,13 +100,22 @@ def connect_args(url: str) -> dict[str, object]:
     Supabase host -- gets TLS. Disabling preparation is unconditional: it is harmless
     locally and mandatory through a transaction pooler.
 
+    "Local" is decided by `db/pgtools.py:is_local_host()` -- the same check
+    `scripts/db_reset.py` and `apply_bootstrap()` use to decide whether a destructive
+    operation may proceed -- rather than a second, narrower string match kept here.
+    Two definitions of "local" drifting apart (this one previously missed the
+    `BAHI_LOCAL_DB_HOSTS` allowlist and most of the IPv4 loopback range) is exactly the
+    kind of silent disagreement this project's connection tooling has broken over once
+    already; see pgtools.py's own module docstring.
+
     Public rather than a module-private helper: `alembic/env.py` builds its own engine
     independently of `admin_engine()`/`app_engine()` (Alembic's own migration-running
     needs, not this module's), and it reuses this so migrations get the same explicit
     SSL enforcement rather than a second, silently-drifting copy of the same decision.
     """
     args = dict(_CONNECT_ARGS)
-    if "@127.0.0.1" in url or "@localhost" in url or "@[::1]" in url:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if is_local_host(host):
         args.pop("sslmode", None)
     return args
 

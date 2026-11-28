@@ -17,10 +17,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:bahisaathi/app.dart';
 import 'package:bahisaathi/core/api_client.dart';
 import 'package:bahisaathi/core/auth_repository.dart';
+import 'package:bahisaathi/core/ledger_repository.dart';
 import 'package:bahisaathi/core/secure_storage.dart';
+import 'package:bahisaathi/screens/dashboard_screen.dart';
 import 'package:bahisaathi/screens/login_screen.dart';
 import 'package:bahisaathi/screens/shop_setup_screen.dart';
-import 'package:bahisaathi/screens/signed_in_screen.dart';
 import 'package:bahisaathi/screens/welcome_screen.dart';
 
 import 'fakes/fake_key_value_store.dart';
@@ -35,6 +36,12 @@ AuthRepository _authRepoWith(http.Client mockClient) {
   return AuthRepository(
     apiClient: BahiApiClient(client: mockClient, baseUrl: kApiBaseUrl),
     secureStorage: SecureStorage(store: FakeKeyValueStore()),
+  );
+}
+
+LedgerRepository _ledgerRepoWith(http.Client mockClient) {
+  return LedgerRepository(
+    apiClient: BahiApiClient(client: mockClient, baseUrl: kApiBaseUrl),
   );
 }
 
@@ -137,10 +144,22 @@ void main() {
             'suppliers': [],
           }, 200);
         }
+        if (request.url.path == '/v1/dashboard/summary') {
+          return _json(
+            {'total_paise': 0, 'money_in_paise': 0, 'money_out_paise': 0},
+            200,
+          );
+        }
+        if (request.url.path == '/v1/customers') {
+          return _json({'customers': []}, 200);
+        }
         return http.Response('not found', 404);
       });
 
-      await tester.pumpWidget(BahiSaathiApp(authRepository: _authRepoWith(mock)));
+      await tester.pumpWidget(BahiSaathiApp(
+        authRepository: _authRepoWith(mock),
+        ledgerRepository: _ledgerRepoWith(mock),
+      ));
       await tester.tap(find.text('शुरू करें')); // Hindi "Get Started"
       await tester.pump();
       expect(find.byType(LoginScreen), findsOneWidget);
@@ -159,7 +178,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(otpVerified, isTrue);
-      expect(find.byType(SignedInScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       await tester.pumpAndSettle();
       expect(bootstrapCalled, isTrue);
       expect(find.text('Sharma Kirana'), findsOneWidget);
