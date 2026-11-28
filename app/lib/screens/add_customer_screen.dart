@@ -9,13 +9,15 @@ enum _BalanceDirection { youllGet, youllGive }
 
 enum _Step { entry, preview }
 
-/// What will be written, frozen at the read-back step so the user confirms
+/// What will be written, frozen at the read-back step (or, when there is
+/// nothing to read back, frozen the moment it is built) so the user confirms
 /// exactly the payload that is then sent — not a re-read of the controllers.
 class _PendingCustomer {
   _PendingCustomer({
     required this.name,
     required this.phone,
     required this.openingBalancePaise,
+    required this.idempotencyKey,
   });
 
   final String name;
@@ -23,6 +25,27 @@ class _PendingCustomer {
 
   /// Signed: positive means the customer owes the shop ("aapko milega").
   final int openingBalancePaise;
+
+  /// `CreateCustomerIn.idempotency_key` is required unconditionally by the
+  /// server, even when `openingBalancePaise` is 0 and no transaction is
+  /// posted — matching `RecordUdhaarIn`/`RecordPaymentIn` exactly rather
+  /// than inventing a fourth convention. A retry of a zero-balance create is
+  /// a data-quality concern rather than a money-safety one (no txn to
+  /// replay), but the field still has to be sent either way.
+  final String idempotencyKey;
+
+  /// Whether this attempt is still the one the user is looking at. False
+  /// means they materially changed the entry, so a fresh key is owed — same
+  /// reuse-vs-remint rule `RecordUdhaarScreen`/`RecordPaymentScreen` already
+  /// use.
+  bool matches({
+    required String name,
+    required String? phone,
+    required int openingBalancePaise,
+  }) =>
+      this.name == name &&
+      this.phone == phone &&
+      this.openingBalancePaise == openingBalancePaise;
 }
 
 /// `POST /v1/customers`. Name is required; phone and opening balance are
@@ -131,30 +154,47 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
   /// The entry step's button. Validates, then either goes to the read-back
   /// step (non-zero opening balance: a real `OPENING` posting is about to be
   /// written) or saves straight away (zero: a customer row only).
+  ///
+  /// Either way, the idempotency key is minted (or reused) here, the moment
+  /// `_PendingCustomer` is built — not only on the non-zero path — because a
+  /// zero-balance create can still have its *response* lost on patchy
+  /// mobile data, and the retry that follows must resend the same key, same
+  /// as the money-writing screens.
   Future<void> _onEntryPressed() async {
     if (!_formKey.currentState!.validate()) return;
 
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
+    final phoneOrNull = phone.isEmpty ? null : phone;
     final magnitudePaise = _parsedBalanceMagnitudePaise();
     final signedOpeningBalancePaise =
         _direction == _BalanceDirection.youllGet ? magnitudePaise : -magnitudePaise;
 
-    final pending = _PendingCustomer(
-      name: name,
-      phone: phone.isEmpty ? null : phone,
-      openingBalancePaise: signedOpeningBalancePaise,
-    );
+    final existing = _pending;
+    final pending = (existing != null &&
+            existing.matches(
+              name: name,
+              phone: phoneOrNull,
+              openingBalancePaise: signedOpeningBalancePaise,
+            ))
+        ? existing
+        : _PendingCustomer(
+            name: name,
+            phone: phoneOrNull,
+            openingBalancePaise: signedOpeningBalancePaise,
+            idempotencyKey: newIdempotencyKey(),
+          );
+
+    setState(() {
+      _pending = pending;
+      _errorMessage = null;
+    });
 
     if (signedOpeningBalancePaise == 0) {
       await _submit(pending);
       return;
     }
-    setState(() {
-      _pending = pending;
-      _errorMessage = null;
-      _step = _Step.preview;
-    });
+    setState(() => _step = _Step.preview);
   }
 
   Future<void> _submit(_PendingCustomer pending) async {
@@ -168,6 +208,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
         name: pending.name,
         phone: pending.phone,
         openingBalancePaise: pending.openingBalancePaise,
+        idempotencyKey: pending.idempotencyKey,
       );
       widget.onSaved();
     } on ApiException catch (e) {
@@ -177,12 +218,12 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
     } catch (e) {
       // A dropped connection, not a modelled error. Caught so Save
       // re-enables instead of the failure propagating out of this future.
-      // Unlike the udhaar/payment writes, `POST /v1/customers` carries no
-      // idempotency key in the API contract, so a retry here can create a
-      // second customer row — worth knowing before retrying blind, hence
-      // the explicit wording.
-      setState(() => _errorMessage = 'Network se baat nahi ho payi. Customer bana hai '
-          'ya nahi, pehle customer list dekhein. ($e)');
+      // `POST /v1/customers` now carries an idempotency key like the
+      // udhaar/payment writes do, so the retry this error invites resends
+      // the same `pending` (key included) and the server replays the
+      // stored result instead of creating a second customer row.
+      setState(() => _errorMessage = 'Network se baat nahi ho payi. Dobara Save dabayein — '
+          'yahi entry phir se jayegi, do baar nahi banegi.');
     } finally {
       if (mounted) setState(() => _submitting = false);
     }

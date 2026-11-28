@@ -30,8 +30,16 @@ class CustomerLedgerScreen extends StatefulWidget {
   final String customerId;
   final String customerName;
   final VoidCallback onBack;
-  final VoidCallback onRecordUdhaar;
-  final VoidCallback onRecordPayment;
+
+  /// Carries the balance this screen just fetched, fresh, to whichever
+  /// record screen opens next. A caller that instead reused the balance from
+  /// an earlier customer-list selection would show a stale predicted balance
+  /// on a second write in the same session: found live, on a device, when
+  /// recording a payment right after a udhaar showed the read-back predicting
+  /// the payment made the shop owe the customer, because it was computed
+  /// against the pre-udhaar balance rather than the one on this very screen.
+  final void Function(int currentBalancePaise) onRecordUdhaar;
+  final void Function(int currentBalancePaise) onRecordPayment;
 
   @override
   State<CustomerLedgerScreen> createState() => _CustomerLedgerScreenState();
@@ -113,14 +121,14 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: widget.onRecordUdhaar,
+                            onPressed: () => widget.onRecordUdhaar(balance),
                             child: const Text('Record Udhaar'),
                           ),
                         ),
                         const SizedBox(width: BahiSpacing.sm),
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: widget.onRecordPayment,
+                            onPressed: () => widget.onRecordPayment(balance),
                             child: const Text('Record Payment'),
                           ),
                         ),

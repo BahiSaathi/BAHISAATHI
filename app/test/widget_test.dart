@@ -42,6 +42,9 @@ AuthRepository _authRepoWith(http.Client mockClient) {
 LedgerRepository _ledgerRepoWith(http.Client mockClient) {
   return LedgerRepository(
     apiClient: BahiApiClient(client: mockClient, baseUrl: kApiBaseUrl),
+    // createCustomer/recordUdhaar/recordPayment sign with the device key,
+    // which needs somewhere to persist to under `flutter test`.
+    secureStorage: SecureStorage(store: FakeKeyValueStore()),
   );
 }
 
@@ -151,7 +154,10 @@ void main() {
           );
         }
         if (request.url.path == '/v1/customers') {
-          return _json({'customers': []}, 200);
+          // A bare array: routes_ledger.py declares response_model=list[...].
+          // (The `customers` key in /v1/bootstrap above is a different thing —
+          // that endpoint really does return a dict containing one.)
+          return _json(<Map<String, Object?>>[], 200);
         }
         return http.Response('not found', 404);
       });
@@ -160,6 +166,9 @@ void main() {
         authRepository: _authRepoWith(mock),
         ledgerRepository: _ledgerRepoWith(mock),
       ));
+      // The app checks for a saved session before showing anything -- with
+      // none saved here, that settles straight to Welcome.
+      await tester.pumpAndSettle();
       await tester.tap(find.text('शुरू करें')); // Hindi "Get Started"
       await tester.pump();
       expect(find.byType(LoginScreen), findsOneWidget);
@@ -197,6 +206,7 @@ void main() {
       });
 
       await tester.pumpWidget(BahiSaathiApp(authRepository: _authRepoWith(mock)));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('शुरू करें'));
       await tester.pump();
       await tester.enterText(find.byType(TextField), '9876543210');
@@ -226,6 +236,7 @@ void main() {
       });
 
       await tester.pumpWidget(BahiSaathiApp(authRepository: _authRepoWith(mock)));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('शुरू करें'));
       await tester.pump();
       await tester.tap(find.text('Nayi dukaan banayein'));
@@ -247,6 +258,200 @@ void main() {
       expect(find.byType(LoginScreen), findsOneWidget);
       // The phone just used to create the shop should already be filled in.
       expect(find.text('9876543210'), findsOneWidget);
+    });
+  });
+
+  group('BahiSaathiApp: resuming a session on relaunch', () {
+    /// Writes a session directly into `store`, the way a previous app run
+    /// would have left it -- without going through a real sign-in, since
+    /// these tests are about what happens on the *next* cold start, not
+    /// about sign-in itself.
+    Future<void> seedSession(FakeKeyValueStore store) {
+      return SecureStorage(store: store).saveSession(const StoredSession(
+        accessToken: 'stale-access-token',
+        refreshToken: 'old-refresh-token',
+        tenantId: '22222222-2222-2222-2222-222222222222',
+        userId: '33333333-3333-3333-3333-333333333333',
+        deviceId: '44444444-4444-4444-4444-444444444444',
+        role: 'OWNER',
+        seqPrefix: 'A',
+      ));
+    }
+
+    testWidgets(
+        'a saved session that refreshes successfully resumes straight to '
+        'Dashboard, never showing Welcome or Login', (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+
+      var refreshCalled = false;
+      var bootstrapCalled = false;
+      final mock = MockClient((request) async {
+        if (request.url.path == '/v1/auth/refresh') {
+          refreshCalled = true;
+          // No access token exists to authenticate with at this point, so
+          // the device and tenant are named by their own headers instead.
+          expect(request.headers['X-Device-Id'], '44444444-4444-4444-4444-444444444444');
+          expect(request.headers['X-Tenant-Id'], '22222222-2222-2222-2222-222222222222');
+          expect(request.headers['X-Device-Assertion'], isNotEmpty);
+          expect(request.headers['X-Device-Timestamp'], isNotEmpty);
+          expect(request.headers['X-Device-Nonce'], isNotEmpty);
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['refresh_token'], 'old-refresh-token');
+          return _json({
+            'access_token': 'fresh-access-token',
+            'refresh_token': 'fresh-refresh-token',
+            'expires_in_s': 900,
+          }, 200);
+        }
+        if (request.url.path == '/v1/bootstrap') {
+          bootstrapCalled = true;
+          // Proof the *refreshed* token is what's actually used, not the
+          // stale one that was saved from the previous run.
+          expect(request.headers['Authorization'], 'Bearer fresh-access-token');
+          return _json({
+            'shop': {'id': '2', 'name': 'Sharma Kirana'},
+            'users': [
+              {'id': '3', 'role': 'OWNER', 'display_name': 'Owner', 'has_pin': false}
+            ],
+            'devices': [],
+            'policy_version': 0,
+            'schema_version': '0002_rls_and_grants',
+            'server_seq': 0,
+            'customers': [],
+            'products': [],
+            'suppliers': [],
+          }, 200);
+        }
+        if (request.url.path == '/v1/dashboard/summary') {
+          return _json(
+            {'total_paise': 0, 'money_in_paise': 0, 'money_out_paise': 0},
+            200,
+          );
+        }
+        if (request.url.path == '/v1/customers') {
+          return _json(<Map<String, Object?>>[], 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+
+      await tester.pumpWidget(BahiSaathiApp(
+        authRepository: authRepository,
+        ledgerRepository: _ledgerRepoWith(mock),
+      ));
+
+      // Before the refresh resolves, the loading state is shown -- not
+      // Welcome, even for a split second, and not Login either.
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+
+      await tester.pumpAndSettle();
+
+      expect(refreshCalled, isTrue);
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.byType(DashboardScreen), findsOneWidget);
+      expect(bootstrapCalled, isTrue);
+      expect(find.text('Sharma Kirana'), findsOneWidget);
+    });
+
+    testWidgets(
+        'a saved session whose refresh is rejected falls back to Welcome, '
+        'exactly like a fresh install, with the stale session cleared',
+        (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+
+      final mock = MockClient((request) async {
+        if (request.url.path == '/v1/auth/refresh') {
+          return _json({
+            'error': {
+              'code': 'AUTH_INVALID',
+              'message_en': 'Session expired.',
+              'message_hi': 'Session khatam ho gaya.',
+              'details': {},
+            },
+          }, 401);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+
+      await tester.pumpWidget(BahiSaathiApp(authRepository: authRepository));
+      await tester.pumpAndSettle();
+
+      // Indistinguishable from a fresh install -- no error banner, no stuck
+      // spinner, just Welcome.
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsNothing);
+      expect(find.text('BahiSaathi'), findsOneWidget);
+
+      // The rejected session must actually be gone, not just bypassed —
+      // otherwise the *next* relaunch would try (and fail) to resume again.
+      expect(await authRepository.currentSession(), isNull);
+    });
+
+    testWidgets('with no saved session at all, startup is unchanged: '
+        'straight to Welcome, and refresh is never attempted', (tester) async {
+      var anyRequestSent = false;
+      final mock = MockClient((request) async {
+        anyRequestSent = true;
+        return http.Response('not found', 404);
+      });
+
+      await tester.pumpWidget(BahiSaathiApp(authRepository: _authRepoWith(mock)));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(anyRequestSent, isFalse);
+    });
+
+    testWidgets(
+        'signing out and relaunching does not resume -- Welcome is shown, '
+        'not Dashboard', (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+
+      // Confirm the premise: this is a session that *would* resume if it
+      // were still there.
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: MockClient((_) async => http.Response('', 404))),
+        secureStorage: SecureStorage(store: store),
+      );
+      expect(await authRepository.currentSession(), isNotNull);
+
+      // The same sign-out the Dashboard's logout button calls.
+      await authRepository.signOut();
+      expect(await authRepository.currentSession(), isNull);
+
+      // A fresh app instance, as a relaunch would be, reusing the same
+      // (now-cleared) storage.
+      var anyRequestSent = false;
+      final mock = MockClient((request) async {
+        anyRequestSent = true;
+        return http.Response('not found', 404);
+      });
+      final relaunchedAuth = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+
+      await tester.pumpWidget(BahiSaathiApp(authRepository: relaunchedAuth));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsNothing);
+      // No refresh attempt either -- there was no session to resume.
+      expect(anyRequestSent, isFalse);
     });
   });
 }

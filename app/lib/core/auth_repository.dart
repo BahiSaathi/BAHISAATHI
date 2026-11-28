@@ -4,7 +4,6 @@
 library;
 
 import 'api_client.dart';
-import 'device_identity.dart';
 import 'secure_storage.dart';
 
 class AuthRepository {
@@ -41,7 +40,7 @@ class AuthRepository {
     required String phone,
     String deviceKind = 'PERSONAL',
   }) async {
-    final keyPair = await _getOrCreateDeviceKeyPair();
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
 
     final result = await _api.verifyOtp(
       requestId: requestId,
@@ -73,17 +72,50 @@ class AuthRepository {
   Future<Map<String, dynamic>> bootstrap(String accessToken) =>
       _api.bootstrap(accessToken);
 
-  Future<void> signOut() => _storage.clearAll();
-
-  Future<DeviceKeyPair> _getOrCreateDeviceKeyPair() async {
-    final saved = await _storage.readDevicePrivateScalar();
-    if (saved != null) {
-      return DeviceKeyPair.fromPrivateScalarHex(saved);
+  /// Rotates the saved session's token pair via `POST /v1/auth/refresh`, for
+  /// resuming a cold start: the access token saved at sign-in lives only 15
+  /// minutes (`ACCESS_TOKEN_TTL_S`), so it must be assumed dead on relaunch
+  /// rather than trusted as-is.
+  ///
+  /// Throws (an [ApiException], an [ApiProtocolException], or a transport
+  /// error) if there is no saved session, or if the refresh is rejected for
+  /// any reason — an expired/revoked refresh token, a device the server no
+  /// longer recognises, no network, anything. This method does not decide
+  /// what a failure means; it does not touch storage on failure, either, so
+  /// the still-stale session is left exactly as it was for the caller to act
+  /// on (see `app.dart`'s `_resumeSession`, which clears it via [signOut]).
+  /// On success, the new token pair is saved over the old one and returned
+  /// as the updated [StoredSession].
+  Future<StoredSession> refreshSession() async {
+    final session = await _storage.readSession();
+    if (session == null) {
+      throw StateError('refreshSession called with no saved session');
     }
-    final generated = generateDeviceKeyPair();
-    await _storage.saveDevicePrivateScalar(generated.privateScalarHex());
-    return generated;
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    final result = await _api.refresh(
+      refreshToken: session.refreshToken,
+      deviceId: session.deviceId,
+      tenantId: session.tenantId,
+      deviceKeyPair: keyPair,
+    );
+    final updated = StoredSession(
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      tenantId: session.tenantId,
+      userId: session.userId,
+      deviceId: session.deviceId,
+      role: session.role,
+      seqPrefix: session.seqPrefix,
+    );
+    await _storage.saveSession(updated);
+    return updated;
   }
+
+  /// Signs this device all the way out (clears the session and the device
+  /// key — see [SecureStorage.clearAll]). A subsequent [currentSession] call
+  /// returns `null`, so a later relaunch starts at Welcome rather than
+  /// resuming.
+  Future<void> signOut() => _storage.clearAll();
 
   void dispose() => _api.close();
 }

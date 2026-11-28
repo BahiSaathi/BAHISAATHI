@@ -8,11 +8,14 @@ import 'dart:convert';
 
 import 'package:bahisaathi/core/api_client.dart';
 import 'package:bahisaathi/core/ledger_repository.dart';
+import 'package:bahisaathi/core/secure_storage.dart';
 import 'package:bahisaathi/screens/record_payment_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../fakes/fake_key_value_store.dart';
 
 // RFC 4122 v4 UUID shape: 8-4-4-4-12 hex, version nibble 4, variant 8-b.
 final _uuidV4 = RegExp(
@@ -32,7 +35,13 @@ Widget _screen({
 }) {
   return MaterialApp(
     home: RecordPaymentScreen(
-      ledgerRepository: LedgerRepository(apiClient: BahiApiClient(client: client)),
+      ledgerRepository: LedgerRepository(
+        apiClient: BahiApiClient(client: client),
+        // recordPayment now signs its request with the device key, which
+        // needs somewhere to persist to — real `SecureStorage` talks to a
+        // platform channel that does not exist under `flutter test`.
+        secureStorage: SecureStorage(store: FakeKeyValueStore()),
+      ),
       accessToken: 'token-123',
       customerId: 'c1',
       customerName: 'Rajesh',
@@ -59,7 +68,7 @@ void main() {
     Map<String, dynamic>? sentBody;
     final mock = MockClient((request) async {
       sentBody = jsonDecode(request.body) as Map<String, dynamic>;
-      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 200);
+      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
     });
 
     var saved = false;
@@ -105,7 +114,7 @@ void main() {
         // The committed write whose reply never came back.
         throw http.ClientException('connection closed before full header');
       }
-      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 200);
+      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
     });
 
     var saved = false;

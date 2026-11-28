@@ -10,6 +10,8 @@ library;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'device_identity.dart';
+
 /// The minimal key-value operations [SecureStorage] needs. `FlutterSecureStorage`
 /// talks to a platform channel, which does not exist under `flutter test`
 /// with no device attached — so tests inject an in-memory fake against this
@@ -80,6 +82,23 @@ class SecureStorage {
 
   Future<void> saveDevicePrivateScalar(String hex) =>
       _store.write(_kPrivateScalar, hex);
+
+  /// This device's keypair: loaded from the saved scalar if one exists,
+  /// otherwise generated once and persisted before being returned. Shared
+  /// here — rather than duplicated in `AuthRepository` (which needs it at
+  /// sign-in) and `LedgerRepository` (which needs the same key to sign
+  /// money-writing requests) — because "generate a new device key" is a
+  /// one-time, irreversible event that must happen in exactly one place, not
+  /// wherever a caller happens to be first.
+  Future<DeviceKeyPair> loadOrCreateDeviceKeyPair() async {
+    final saved = await readDevicePrivateScalar();
+    if (saved != null) {
+      return DeviceKeyPair.fromPrivateScalarHex(saved);
+    }
+    final generated = generateDeviceKeyPair();
+    await saveDevicePrivateScalar(generated.privateScalarHex());
+    return generated;
+  }
 
   Future<void> saveSession(StoredSession session) async {
     await _store.write(_kAccessToken, session.accessToken);

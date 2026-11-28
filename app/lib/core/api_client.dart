@@ -6,17 +6,23 @@
 /// names, optionality and the error envelope all match what the server
 /// actually sends, not a guess at a REST convention.
 ///
-/// The customer/ledger/dashboard methods below (Milestone 3) are instead
-/// copied from the written API contract for that work, because the backend
-/// side of it is being built in parallel against the same contract rather
-/// than already existing to read from. Field names and shapes here must be
-/// reconciled against the real backend once both land, the same way the
-/// auth ones above were once read from real server code.
+/// The customer/ledger/dashboard methods below (Milestone 3) were originally
+/// written against a *written contract* instead, because the backend half was
+/// being built in parallel rather than existing to read from. That contract
+/// turned out to disagree with the server in four places — wrapped list
+/// objects that are really bare arrays, and 200s that are really 201s — and
+/// none of it surfaced until the app and the server first spoke to each other
+/// on a device, because the widget tests mocked the same wrong shapes the
+/// client assumed. They are now read from `routes_ledger.py` and `schemas.py`
+/// like the auth ones above. Read the server, not a document describing it.
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+
+import 'device_identity.dart';
 
 /// Where the backend is reached. `make run` serves on :8000.
 ///
@@ -117,6 +123,20 @@ class SignInResult {
   final String role;
   final String seqPrefix;
   final bool needsPinSetup;
+}
+
+/// `POST /v1/auth/refresh`'s response. Deliberately smaller than
+/// [SignInResult] — the refresh endpoint rotates the token pair only, it
+/// does not re-state identity the caller already has saved.
+class RefreshResult {
+  const RefreshResult({
+    required this.accessToken,
+    required this.refreshToken,
+    required this.expiresInS,
+  });
+  final String accessToken;
+  final String refreshToken;
+  final int expiresInS;
 }
 
 class CreateShopResult {
@@ -309,6 +329,42 @@ class BahiApiClient {
     );
   }
 
+  /// `POST /v1/auth/refresh`. Rotates the token pair for a device that is
+  /// already registered.
+  ///
+  /// Unlike the three money-writing endpoints below, this one does its own
+  /// inline device-assertion check (`routes_auth.py`'s `refresh` handler)
+  /// instead of going through `verify_request_assertion` — there is no
+  /// access token to authenticate the caller with at this point (it is
+  /// expired by definition), so the device and tenant are named by their own
+  /// headers, `X-Device-Id` and `X-Tenant-Id`, and the assertion is verified
+  /// directly against the device they name. No `Authorization` header is
+  /// sent, and none is expected.
+  Future<RefreshResult> refresh({
+    required String refreshToken,
+    required String deviceId,
+    required String tenantId,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    const path = '/v1/auth/refresh';
+    final bodyBytes = Uint8List.fromList(
+      utf8.encode(jsonEncode({'refresh_token': refreshToken})),
+    );
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'X-Device-Id': deviceId,
+      'X-Tenant-Id': tenantId,
+      ...deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
+    };
+    final response = await _client.post(_uri(path), headers: headers, body: bodyBytes);
+    final body = _decodeOrThrow(response, expectedStatus: 200);
+    return RefreshResult(
+      accessToken: body['access_token'] as String,
+      refreshToken: body['refresh_token'] as String,
+      expiresInS: body['expires_in_s'] as int,
+    );
+  }
+
   Future<CreateShopResult> createShop({
     required String shopName,
     required String ownerPhone,
@@ -344,6 +400,13 @@ class BahiApiClient {
     String? phone,
     int creditLimitPaise = 0,
     int openingBalancePaise = 0,
+    // Required unconditionally by `CreateCustomerIn.idempotency_key` --
+    // matching `RecordUdhaarIn`/`RecordPaymentIn` exactly, not a fourth
+    // convention -- even though a zero-balance create posts no transaction
+    // and so has nothing to replay. See `AddCustomerScreen`'s `_PendingCustomer`
+    // for where the key is actually minted and reused.
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
   }) async {
     final body = await _postJson(
       '/v1/customers',
@@ -352,15 +415,21 @@ class BahiApiClient {
         'phone': phone,
         'credit_limit_paise': creditLimitPaise,
         'opening_balance_paise': openingBalancePaise,
+        'idempotency_key': idempotencyKey,
       },
       accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
     );
-    return CreateCustomerResult(customerId: body['customer_id'] as String);
+    // The server answers 201 with the whole created customer, keyed `id` —
+    // not 200 with a `customer_id`. Getting this wrong told the shopkeeper the
+    // save had failed on a customer that had in fact been created, and the
+    // endpoint carries no idempotency key, so tapping Save again duplicated it.
+    return CreateCustomerResult(customerId: body['id'] as String);
   }
 
   Future<List<CustomerSummary>> listCustomers(String accessToken) async {
-    final body = await _getJson('/v1/customers', accessToken: accessToken);
-    final list = (body['customers'] as List).cast<Map<String, dynamic>>();
+    final list = await _getJsonList('/v1/customers', accessToken: accessToken);
     return list.map(CustomerSummary.fromJson).toList();
   }
 
@@ -379,11 +448,10 @@ class BahiApiClient {
     String accessToken,
     String customerId,
   ) async {
-    final body = await _getJson(
+    final list = await _getJsonList(
       '/v1/customers/$customerId/ledger',
       accessToken: accessToken,
     );
-    final list = (body['entries'] as List).cast<Map<String, dynamic>>();
     return list.map(LedgerEntry.fromJson).toList();
   }
 
@@ -402,6 +470,7 @@ class BahiApiClient {
     required String occurredAt,
     required String businessDate,
     required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
   }) async {
     final body = await _postJson(
       '/v1/customers/$customerId/udhaar',
@@ -413,6 +482,11 @@ class BahiApiClient {
         'idempotency_key': idempotencyKey,
       },
       accessToken: accessToken,
+      // 201, not 200. Reading this wrong meant a committed sale was reported
+      // to the shopkeeper as a failure — the worst possible direction for a
+      // money write to be wrong in.
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
     );
     return RecordTxnResult.fromJson(body);
   }
@@ -427,6 +501,7 @@ class BahiApiClient {
     required String occurredAt,
     required String businessDate,
     required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
   }) async {
     final body = await _postJson(
       '/v1/customers/$customerId/payments',
@@ -439,6 +514,8 @@ class BahiApiClient {
         'idempotency_key': idempotencyKey,
       },
       accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
     );
     return RecordTxnResult.fromJson(body);
   }
@@ -470,24 +547,56 @@ class BahiApiClient {
     return _decodeOrThrow(response);
   }
 
+  /// `deviceKeyPair`, when given, signs exactly the bytes sent below — not a
+  /// re-encoding of `payload` computed anywhere else, which could in
+  /// principle disagree in field order or whitespace. Only
+  /// `createCustomer`/`recordUdhaar`/`recordPayment` pass one; every other
+  /// caller leaves it `null` and sends no device-assertion headers at all,
+  /// matching exactly which endpoints the server actually requires them on.
   Future<Map<String, dynamic>> _postJson(
     String path,
     Map<String, dynamic> payload, {
     int expectedStatus = 200,
     String? accessToken,
+    DeviceKeyPair? deviceKeyPair,
   }) async {
-    final response = await _client.post(
-      _uri(path),
-      headers: {
-        'Content-Type': 'application/json',
-        if (accessToken != null) 'Authorization': 'Bearer $accessToken',
-      },
-      body: jsonEncode(payload),
-    );
+    final bodyBytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (accessToken != null) 'Authorization': 'Bearer $accessToken',
+    };
+    if (deviceKeyPair != null) {
+      headers.addAll(
+        deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
+      );
+    }
+    final response = await _client.post(_uri(path), headers: headers, body: bodyBytes);
     return _decodeOrThrow(response, expectedStatus: expectedStatus);
   }
 
-  Map<String, dynamic> _decodeOrThrow(
+  /// A list endpoint. The ledger collections return a bare JSON array, not an
+  /// object wrapping one — `routes_ledger.py` declares
+  /// `response_model=list[...]`, so `[...]` is what arrives on the wire.
+  Future<List<Map<String, dynamic>>> _getJsonList(
+    String path, {
+    String? accessToken,
+  }) async {
+    final response = await _client.get(
+      _uri(path),
+      headers: {
+        if (accessToken != null) 'Authorization': 'Bearer $accessToken',
+      },
+    );
+    final decoded = _decodeBodyOrThrow(response);
+    if (decoded is! List) {
+      throw ApiProtocolException('expected a JSON array, got: $decoded');
+    }
+    return decoded.cast<Map<String, dynamic>>();
+  }
+
+  /// Status and error-envelope handling, shared by the object and list
+  /// decoders. Returns whatever JSON the body held; the callers narrow it.
+  dynamic _decodeBodyOrThrow(
     http.Response response, {
     int expectedStatus = 200,
   }) {
@@ -515,7 +624,14 @@ class BahiApiClient {
         'unexpected status ${response.statusCode}: ${response.body}',
       );
     }
+    return decoded;
+  }
 
+  Map<String, dynamic> _decodeOrThrow(
+    http.Response response, {
+    int expectedStatus = 200,
+  }) {
+    final decoded = _decodeBodyOrThrow(response, expectedStatus: expectedStatus);
     if (decoded is! Map<String, dynamic>) {
       throw ApiProtocolException('expected a JSON object, got: $decoded');
     }

@@ -17,16 +17,26 @@ class CustomerListScreen extends StatefulWidget {
     required this.accessToken,
     required this.onSelectCustomer,
     required this.onAddCustomer,
-    required this.onBack,
+    this.onBack,
     this.title = 'Customers',
+    this.embedded = false,
   });
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
   final void Function(CustomerSummary customer) onSelectCustomer;
   final VoidCallback onAddCustomer;
-  final VoidCallback onBack;
+
+  /// Null when this screen is a tab root (inside [AppShell]) rather than a
+  /// pushed screen — hides the back button instead of requiring a no-op
+  /// callback.
+  final VoidCallback? onBack;
   final String title;
+
+  /// True when hosted as the Customers sub-tab of `parties_tab.dart` —
+  /// drops this screen's own `AppBar` entirely, since the parent tab already
+  /// supplies one (a `TabBar`), and two stacked app bars would be wrong.
+  final bool embedded;
 
   @override
   State<CustomerListScreen> createState() => _CustomerListScreenState();
@@ -44,14 +54,18 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: widget.onBack,
-        ),
-        title: Text(widget.title),
-      ),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              leading: widget.onBack != null
+                  ? IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: 'Back',
+                      onPressed: widget.onBack,
+                    )
+                  : null,
+              title: Text(widget.title),
+            ),
       body: FutureBuilder<List<CustomerSummary>>(
         future: _customers,
         builder: (context, snapshot) {

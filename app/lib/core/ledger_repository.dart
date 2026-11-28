@@ -9,12 +9,19 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'api_client.dart';
+import 'secure_storage.dart';
 
 class LedgerRepository {
-  LedgerRepository({BahiApiClient? apiClient})
-      : _api = apiClient ?? BahiApiClient();
+  LedgerRepository({BahiApiClient? apiClient, SecureStorage? secureStorage})
+      : _api = apiClient ?? BahiApiClient(),
+        _storage = secureStorage ?? SecureStorage();
 
   final BahiApiClient _api;
+
+  /// Where this device's signing key lives — the same key `AuthRepository`
+  /// generates at sign-in, loaded here rather than regenerated, since every
+  /// money-writing call below needs to sign with it too.
+  final SecureStorage _storage;
 
   Future<List<CustomerSummary>> listCustomers(String accessToken) =>
       _api.listCustomers(accessToken);
@@ -34,14 +41,19 @@ class LedgerRepository {
     String? phone,
     int creditLimitPaise = 0,
     int openingBalancePaise = 0,
-  }) =>
-      _api.createCustomer(
-        accessToken: accessToken,
-        name: name,
-        phone: phone,
-        creditLimitPaise: creditLimitPaise,
-        openingBalancePaise: openingBalancePaise,
-      );
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createCustomer(
+      accessToken: accessToken,
+      name: name,
+      phone: phone,
+      creditLimitPaise: creditLimitPaise,
+      openingBalancePaise: openingBalancePaise,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
 
   /// Records udhaar for `customerId`.
   ///
@@ -75,7 +87,8 @@ class LedgerRepository {
     required DateTime occurredAt,
     required String businessDate,
     required String idempotencyKey,
-  }) {
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
     return _api.recordUdhaar(
       accessToken: accessToken,
       customerId: customerId,
@@ -84,6 +97,7 @@ class LedgerRepository {
       occurredAt: occurredAt.toUtc().toIso8601String(),
       businessDate: businessDate,
       idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
     );
   }
 
@@ -100,7 +114,8 @@ class LedgerRepository {
     required DateTime occurredAt,
     required String businessDate,
     required String idempotencyKey,
-  }) {
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
     return _api.recordPayment(
       accessToken: accessToken,
       customerId: customerId,
@@ -110,6 +125,7 @@ class LedgerRepository {
       occurredAt: occurredAt.toUtc().toIso8601String(),
       businessDate: businessDate,
       idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
     );
   }
 

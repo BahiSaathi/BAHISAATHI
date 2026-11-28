@@ -74,6 +74,11 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       final result = await widget.authRepository.requestOtp(digits);
+      // A fresh request means any code the user typed for a previous one is
+      // now meaningless — left in place, it would be silently resubmitted
+      // against the new request_id and fail as "wrong code" even when typed
+      // correctly, with nothing on screen explaining why.
+      _codeController.clear();
       setState(() {
         _requestId = result.requestId;
         _deliveredToPhone = result.deliveredToPhone;
