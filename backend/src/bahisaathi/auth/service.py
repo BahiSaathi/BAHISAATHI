@@ -32,7 +32,7 @@ from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction, Decision
 from bahisaathi.auth.models import OtpRequest, PhoneDirectory
 from bahisaathi.auth.otp import OtpSenderPort
-from bahisaathi.config import Settings
+from bahisaathi.config import Settings, get_settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
@@ -592,20 +592,81 @@ def set_pin(
 def verify_pin_for_user(
     session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, pin: str
 ) -> bool:
-    user = session.get(AppUser, (tenant_id, user_id))
+    """Verify a PIN, now with OTP's own attempt-limit-and-lockout shape (Finding F2).
+
+    `with_for_update=True` closes the same race `verify_otp`'s lock closes for the
+    OTP counter: without it, two concurrent requests presenting the same wrong PIN
+    could both read `pin_fail_count` before either wrote its increment back, and
+    both commit an increment computed from the same stale value -- losing one of
+    the two increments, so a sustained brute-force loop could run past
+    `pin_max_attempts` without the stored count ever reaching the threshold that
+    locks it. The lock makes the second request's read block until the first
+    request's transaction ends, so it observes the first request's committed
+    count (or lock), not its own stale snapshot, before deciding what to do.
+
+    On success this still returns `True`, unchanged. Every failure path -- wrong
+    PIN or locked out -- now raises `AppError` instead of returning `False`,
+    exactly mirroring `verify_otp`: there the wrong-code branch raises
+    `OTP_INVALID` via `_persist_then_fail` rather than returning a sentinel, for
+    the same reason it does here -- the attempt count (and any lock it triggers)
+    must survive the raised error, and a plain `return False` gives the caller no
+    occasion to use `_persist_then_fail` at all.
+    """
+    user = session.get(AppUser, (tenant_id, user_id), with_for_update=True)
     if user is None or user.pin_hash is None:
         raise AppError(ErrorCode.NOT_FOUND)
-    ok = security.verify_pin(user.pin_hash, pin)
+
+    now = utcnow()
+    if user.pin_locked_until is not None:
+        if user.pin_locked_until > now:
+            # Refused before the PIN is even compared, so a locked account never
+            # leaks whether the PIN offered this time would have been correct.
+            raise AppError(
+                ErrorCode.PIN_LOCKED,
+                details={
+                    "locked_until": user.pin_locked_until.isoformat(),
+                    "retry_after_s": max(
+                        0, int((user.pin_locked_until - now).total_seconds())
+                    ),
+                },
+            )
+        # The lockout window has passed. A fresh start, not an eternal
+        # half-locked state.
+        user.pin_locked_until = None
+        user.pin_fail_count = 0
+
+    if not security.verify_pin(user.pin_hash, pin):
+        settings = get_settings()
+        user.pin_fail_count += 1
+        if user.pin_fail_count >= settings.pin_max_attempts:
+            user.pin_locked_until = now + dt.timedelta(
+                seconds=settings.pin_lockout_duration_s
+            )
+        session.flush()
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            action=AuditAction.PIN_FAILED,
+            decision=Decision.DENY,
+            deny_reason="pin_mismatch",
+            actor_user_id=user_id,
+        )
+        # Must outlive the error: a counter that rolls back is no limit at all,
+        # same as the OTP counter in verify_otp's wrong-code branch.
+        _persist_then_fail(session, AppError(ErrorCode.PIN_INVALID))
+
+    user.pin_fail_count = 0
+    user.pin_locked_until = None
     audit.record(
         session,
         tenant_id=tenant_id,
-        action=AuditAction.PIN_VERIFIED if ok else AuditAction.PIN_FAILED,
-        decision=Decision.ALLOW if ok else Decision.DENY,
-        deny_reason=None if ok else "pin_mismatch",
+        action=AuditAction.PIN_VERIFIED,
+        decision=Decision.ALLOW,
+        deny_reason=None,
         actor_user_id=user_id,
     )
     session.flush()
-    return ok
+    return True
 
 
 def ensure_owner(role: str) -> None:

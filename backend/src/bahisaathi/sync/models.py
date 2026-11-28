@@ -67,6 +67,14 @@ class SyncEnvelope(Base):
     Same key and same `content_hash` returns the stored result, so a replay is a no-op
     (Milestone 3's gate). Same key with a *different* hash is a conflict surfaced to
     the user, never a silent choice between two versions of a money record.
+
+    `customer_id` (migration 0005) is how `ledger.service.create_customer` recovers
+    the customer a replay already created -- set on every `CREATE_CUSTOMER` envelope,
+    whether or not an opening balance was posted. `txn_id` alone could not do that
+    job: a zero-opening-balance create posts no txn at all, so there was nothing to
+    recover the customer from, and idempotency was skipped for that case entirely
+    until this column existed. `record_udhaar`/`record_payment` envelopes never set
+    it -- they post against a customer that already exists.
     """
 
     __tablename__ = "sync_envelope"
@@ -84,6 +92,7 @@ class SyncEnvelope(Base):
     content_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     result: Mapped[str] = mapped_column(String(20), nullable=False)
     txn_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     reason: Mapped[str | None] = mapped_column(String(64))
     received_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")

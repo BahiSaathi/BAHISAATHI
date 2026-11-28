@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     otp_max_attempts: int = 5
     otp_requests_per_hour_per_phone: int = 5
 
+    # Finding F2: PIN verification gets the same attempt-limit-and-lockout shape
+    # OTP already has.
+    pin_max_attempts: int = 5
+    pin_lockout_duration_s: int = 300
+
     # OtpSenderPort implementation. "console" writes the code to the server log and is
     # refused in production: it delivers nothing to a real phone, and a sign-in that
     # looks like it worked but sent no SMS would be exactly the simulated success the

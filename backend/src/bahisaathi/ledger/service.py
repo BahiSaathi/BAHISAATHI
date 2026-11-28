@@ -101,14 +101,22 @@ def _customer_balance(session: Session, tenant_id: uuid.UUID, customer_id: uuid.
 
     No cached column to drift: `SUM(amount_paise) WHERE account_kind='AR'` is the
     balance, same as docs/DATA_MODEL.md section 2.
+
+    The `int()` is load-bearing. `SUM(bigint)` is `numeric` in PostgreSQL and
+    SQLAlchemy applies no result processor for `BigInteger`, so this returns a
+    `Decimal` without it -- which then reached the response models and only became an
+    integer because Pydantic coerced it. Exact either way, never a float, so no money
+    was ever at risk; but the money boundary should hold because this function returns
+    what it says it returns, not because a downstream validator cleans up after it.
     """
-    return session.execute(
+    total = session.execute(
         select(func.coalesce(func.sum(LedgerLine.amount_paise), 0)).where(
             LedgerLine.tenant_id == tenant_id,
             LedgerLine.account_kind == AccountKind.AR,
             LedgerLine.party_id == customer_id,
         )
     ).scalar_one()
+    return int(total)
 
 
 def _require_customer(
@@ -136,10 +144,12 @@ def create_customer(
     *,
     tenant_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None = None,
     name: str,
     phone: str | None = None,
     credit_limit_paise: int = 0,
     opening_balance_paise: int = 0,
+    idempotency_key: uuid.UUID | None = None,
 ) -> Customer:
     """Add a customer, optionally with a starting udhaar balance.
 
@@ -149,6 +159,20 @@ def create_customer(
     this slice (see docs/DECISIONS.md), and `SALES` is the only in-scope account that
     can stand on the other side of an AR debit, which is exactly the shape a credit
     sale already posts.
+
+    Idempotency reuses `_check_idempotency`/`_record_envelope` -- the same helpers and
+    the same advisory-lock pattern `record_udhaar`/`record_payment` use -- and now runs
+    unconditionally, same as those two, rather than only when `opening_balance_paise !=
+    0`. That used to be the one exception: a customer created with no opening balance
+    posted no `txn`, and the only replay-recovery mechanism that existed (reading the
+    customer back off the opening txn's AR line) had nothing to read, so a retry after
+    a lost response just created a second customer with the same name every time.
+    `sync_envelope.customer_id` (migration 0005) closes that gap -- it is set on every
+    `CREATE_CUSTOMER` envelope, whether or not a txn was posted, and is the one
+    mechanism this function uses to recover the customer a replay already created. A
+    replay with the same key and the same content returns that customer rather than
+    creating a second row *and*, when there is an opening balance, a second txn -- one
+    check for both, because here they are one unit of work, not two.
     """
     name = name.strip()
     if not name:
@@ -169,6 +193,25 @@ def create_customer(
             raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "phone"}) from exc
         phone_bidx = security.blind_index(normalised, settings.blind_index_key)
 
+    if idempotency_key is None:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "idempotency_key"})
+    digest = security.content_hash(
+        {
+            "op": "CREATE_CUSTOMER",
+            "name": name,
+            "phone_bidx": phone_bidx.hex() if phone_bidx else None,
+            "credit_limit_paise": credit_limit,
+            "opening_balance_paise": opening_balance,
+        }
+    )
+    existing = _check_idempotency(
+        session, tenant_id=tenant_id, idempotency_key=idempotency_key, digest=digest
+    )
+    if existing is not None:
+        # existing.customer_id is always set for this envelope_type (see above),
+        # whether or not an opening balance -- and therefore a txn -- was posted.
+        return _require_customer(session, tenant_id, existing.customer_id)
+
     customer_id = uuid7()
     customer = Customer(
         tenant_id=tenant_id,
@@ -181,16 +224,10 @@ def create_customer(
     session.add(customer)
     session.flush()
 
+    txn_id: uuid.UUID | None = None
     if opening_balance != 0:
         txn_id = uuid7()
         when = utcnow()
-        digest = security.content_hash(
-            {
-                "op": "OPENING_BALANCE",
-                "customer_id": str(customer_id),
-                "amount_paise": opening_balance,
-            }
-        )
         _add_txn(
             session,
             Txn(
@@ -200,7 +237,7 @@ def create_customer(
                 occurred_at=when,
                 business_date=when.date(),
                 actor_user_id=actor_user_id,
-                actor_device_id=None,
+                actor_device_id=actor_device_id,
                 source=TxnSource.MANUAL,
                 note="Opening balance",
                 content_hash=digest,
@@ -237,6 +274,19 @@ def create_customer(
         target_id=str(customer_id),
         detail={"name": name, "opening_balance_paise": opening_balance},
     )
+
+    if actor_device_id is not None:
+        _record_envelope(
+            session,
+            tenant_id=tenant_id,
+            idempotency_key=idempotency_key,
+            device_id=actor_device_id,
+            envelope_type="CREATE_CUSTOMER",
+            digest=digest,
+            txn_id=txn_id,
+            customer_id=customer_id,
+        )
+
     return customer
 
 
@@ -428,7 +478,8 @@ def _record_envelope(
     device_id: uuid.UUID,
     envelope_type: str,
     digest: bytes,
-    txn_id: uuid.UUID,
+    txn_id: uuid.UUID | None,
+    customer_id: uuid.UUID | None = None,
 ) -> None:
     """Record that this key has been handled. The last line of defence, not the first.
 
@@ -440,6 +491,11 @@ def _record_envelope(
     used to get. The failed flush poisons the transaction, so nothing more is attempted
     on this session: the caller's session wrapper rolls the whole thing back, which is
     precisely the outcome we want -- not one paisa of this duplicate posting survives.
+
+    `txn_id` is `None` for a zero-opening-balance `create_customer` call -- no txn is
+    posted, so there is nothing to record. `customer_id` is set only by
+    `create_customer`; `record_udhaar`/`record_payment` post against a customer that
+    already exists and leave it `None`.
     """
     session.add(
         SyncEnvelope(
@@ -450,6 +506,7 @@ def _record_envelope(
             content_hash=digest,
             result=EnvelopeResult.ACCEPTED,
             txn_id=txn_id,
+            customer_id=customer_id,
         )
     )
     try:

@@ -8,12 +8,13 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from bahisaathi.api import routes_auth, routes_ledger, routes_shop
 from bahisaathi.config import get_settings
-from bahisaathi.core.errors import AppError
+from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.db.session import app_engine
 
 logging.basicConfig(
@@ -52,6 +53,39 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         "app_error code=%s path=%s status=%s", exc.code, request.url.path, exc.status_code
     )
     return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Pydantic's 422, rewritten into this project's own error envelope.
+
+    FastAPI's default body is `{"detail": [...]}`, a different shape from the
+    `{"error": {...}}` every other failure uses. A client that parses the documented
+    envelope therefore throws on exactly the malformed-field cases -- including the
+    float rejection that guards rule 2, which is the single most important wire-level
+    invariant here and was the one reporting off-contract.
+
+    `input` is dropped from each entry on purpose: it echoes the submitted value, so
+    a bad request to /auth/otp/verify or /auth/pin/set would put the code or the PIN
+    into a body that is rendered to the user and written to client logs.
+    """
+    fields = [
+        {
+            "field": ".".join(str(p) for p in err.get("loc", ()) if p != "body"),
+            "reason": err.get("msg", ""),
+        }
+        for err in exc.errors()
+    ]
+    error = AppError(ErrorCode.VALIDATION_FAILED, details={"fields": fields})
+    # Field names only. The values are what would be sensitive.
+    logger.info(
+        "validation_error path=%s fields=%s",
+        request.url.path,
+        [f["field"] for f in fields],
+    )
+    return JSONResponse(status_code=error.status_code, content=error.to_dict())
 
 
 @app.exception_handler(Exception)

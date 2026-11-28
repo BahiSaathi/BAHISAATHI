@@ -19,7 +19,14 @@ from bahisaathi.core.ids import uuid7
 from bahisaathi.db.base import SCHEMA, utcnow
 from bahisaathi.db.session import tenant_session
 from bahisaathi.ledger import service as ledger_service
-from bahisaathi.ledger.models import AccountKind, LedgerLine, Txn, TxnKind, TxnSource
+from bahisaathi.ledger.models import (
+    AccountKind,
+    Customer,
+    LedgerLine,
+    Txn,
+    TxnKind,
+    TxnSource,
+)
 from bahisaathi.sync.models import SyncEnvelope
 from bahisaathi.tenancy.models import Device
 from tests.factories import generate_keypair
@@ -185,7 +192,12 @@ def test_record_udhaar_then_get_customer_shows_right_balance(make_shop, settings
     tenant_id, owner_id, _ = make_shop()
     with tenant_session(tenant_id) as db:
         customer = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Suresh"
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Suresh",
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
 
@@ -216,7 +228,12 @@ def test_record_payment_reduces_ar_correctly(make_shop, settings):
     when = utcnow()
     with tenant_session(tenant_id) as db:
         customer = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Meena"
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Meena",
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
         ledger_service.record_udhaar(
@@ -263,12 +280,438 @@ def test_opening_balance_sets_initial_customer_balance(make_shop, settings):
             actor_user_id=owner_id,
             name="Ramesh",
             opening_balance_paise=25_000,
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
 
     with tenant_session(tenant_id) as db:
         fetched = ledger_service.get_customer(db, tenant_id=tenant_id, customer_id=customer_id)
         assert fetched["balance_paise"] == 25_000
+
+
+def test_opening_balance_without_a_key_is_refused(make_shop, settings):
+    """`idempotency_key` is required unconditionally, same as `record_udhaar`/
+    `record_payment` -- including with a non-zero opening balance.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+        ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Noor",
+            opening_balance_paise=10_000,
+        )
+    assert exc_info.value.code == ErrorCode.VALIDATION_FAILED
+
+
+def test_zero_opening_balance_also_requires_a_key(make_shop, settings):
+    """Closes the gap an independent reviewer found: `create_customer` used to skip
+    `_check_idempotency`/`_record_envelope` entirely when `opening_balance_paise ==
+    0` (no txn was posted, so the old AR-line replay-recovery had nothing to read),
+    which meant no key was required for that case either -- and a retry after a lost
+    response created a second customer with the same name every time.
+
+    Now the check runs unconditionally, so the key requirement
+    `test_opening_balance_without_a_key_is_refused` asserts for a non-zero balance
+    applies here too.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+        ledger_service.create_customer(
+            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Salim"
+        )
+    assert exc_info.value.code == ErrorCode.VALIDATION_FAILED
+
+
+# --------------------------------------------------- customer creation idempotency
+
+
+def test_duplicate_create_customer_idempotency_key_same_content_is_a_noop(
+    make_shop, settings
+):
+    """The `create_customer` counterpart to
+    `test_duplicate_idempotency_key_same_content_is_a_noop`.
+
+    Unlike `record_udhaar`/`record_payment`, a replay here must not create a second
+    *customer row* either -- not just skip a second txn -- because this call creates
+    the customer, not just a posting against one that already exists.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    with tenant_session(tenant_id) as db:
+        first = ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Geeta",
+            opening_balance_paise=15_000,
+            idempotency_key=key,
+        )
+        first_id = first.id
+
+    with tenant_session(tenant_id) as db:
+        second = ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Geeta",
+            opening_balance_paise=15_000,
+            idempotency_key=key,
+        )
+
+    assert second.id == first_id, "the replay must return the same customer"
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, "the replay must not create a second customer row"
+
+        txn_count = db.execute(
+            select(func.count())
+            .select_from(Txn)
+            .where(Txn.tenant_id == tenant_id, Txn.kind == TxnKind.OPENING)
+        ).scalar_one()
+        assert txn_count == 1, "the replay must not post a second opening-balance txn"
+
+        fetched = ledger_service.get_customer(
+            db, tenant_id=tenant_id, customer_id=first_id
+        )
+        assert fetched["balance_paise"] == 15_000, "the customer was charged twice"
+
+
+def test_duplicate_create_customer_idempotency_key_different_content_raises_conflict(
+    make_shop, settings
+):
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    with tenant_session(tenant_id) as db:
+        ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Geeta",
+            opening_balance_paise=15_000,
+            idempotency_key=key,
+        )
+
+    with pytest.raises(AppError) as exc_info:
+        with tenant_session(tenant_id) as db:
+            ledger_service.create_customer(
+                db,
+                settings,
+                tenant_id=tenant_id,
+                actor_user_id=owner_id,
+                actor_device_id=device_id,
+                name="Geeta",
+                opening_balance_paise=30_000,  # different amount, same key
+                idempotency_key=key,
+            )
+    assert exc_info.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, (
+            "a divergent replay must not have created a second customer"
+        )
+
+
+def test_concurrent_same_idempotency_key_creates_exactly_one_customer(
+    make_shop, settings
+):
+    """The concurrent counterpart to
+    `test_duplicate_create_customer_idempotency_key_same_content_is_a_noop`.
+
+    Mirrors `test_concurrent_same_idempotency_key_posts_exactly_one_txn`: two threads,
+    two independent sessions and connections, racing the exact same `idempotency_key`
+    and the exact same content. The advisory lock in `_check_idempotency` is taken
+    *before* the customer row is created here, which is what stops both threads from
+    reading "no envelope" and each inserting its own customer.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    results: dict[str, tuple] = {}
+    barrier = threading.Barrier(2)
+
+    def attempt(name: str) -> None:
+        try:
+            with tenant_session(tenant_id) as db:
+                barrier.wait(timeout=5)
+                result = ledger_service.create_customer(
+                    db,
+                    settings,
+                    tenant_id=tenant_id,
+                    actor_user_id=owner_id,
+                    actor_device_id=device_id,
+                    name="Farida",
+                    opening_balance_paise=15_000,
+                    idempotency_key=key,
+                )
+            results[name] = ("success", result.id)
+        except AppError as exc:
+            results[name] = ("error", exc.code)
+        except Exception:
+            results[name] = ("unexpected", traceback.format_exc())
+
+    t1 = threading.Thread(target=attempt, args=("A",))
+    t2 = threading.Thread(target=attempt, args=("B",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=30)
+    t2.join(timeout=30)
+
+    outcomes = [results.get("A"), results.get("B")]
+    assert all(outcomes), f"a thread did not complete in time: {outcomes}"
+    unexpected = [o for o in outcomes if o[0] == "unexpected"]
+    assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
+        o[1] for o in unexpected
+    )
+    successes = [o for o in outcomes if o[0] == "success"]
+    errors = [o for o in outcomes if o[0] == "error"]
+    assert successes, f"neither thread created the customer: {outcomes}"
+    assert all(e[1] == ErrorCode.IDEMPOTENCY_CONFLICT for e in errors), (
+        f"the loser must fail cleanly, not with a raw database error: {outcomes}"
+    )
+    customer_ids = {s[1] for s in successes}
+    assert len(customer_ids) == 1, (
+        f"two different customers were created for one idempotency key: {customer_ids}"
+    )
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, "exactly one customer must exist for one key"
+
+        txn_count = db.execute(
+            select(func.count())
+            .select_from(Txn)
+            .where(Txn.tenant_id == tenant_id, Txn.kind == TxnKind.OPENING)
+        ).scalar_one()
+        assert txn_count == 1, "exactly one opening-balance txn must exist for one key"
+
+
+# ------------------------------------- customer creation idempotency, zero balance
+
+
+def test_duplicate_create_customer_idempotency_key_same_content_is_a_noop_zero_balance(
+    make_shop, settings
+):
+    """The zero-opening-balance counterpart to
+    `test_duplicate_create_customer_idempotency_key_same_content_is_a_noop`.
+
+    This is the gap an independent reviewer found: before `sync_envelope.customer_id`
+    existed, a zero-balance `create_customer` posted no txn, so the only
+    replay-recovery mechanism (reading the customer back off the opening txn's AR
+    line) had nothing to read -- `_check_idempotency`/`_record_envelope` were skipped
+    for this path entirely, and a duplicate request created a second customer with
+    the same name every time. From the server's side, a retry after a lost response
+    is indistinguishable from this same-key-same-content duplicate call, so this one
+    test covers both.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    with tenant_session(tenant_id) as db:
+        first = ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Zoya",
+            opening_balance_paise=0,
+            idempotency_key=key,
+        )
+        first_id = first.id
+
+    with tenant_session(tenant_id) as db:
+        second = ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Zoya",
+            opening_balance_paise=0,
+            idempotency_key=key,
+        )
+
+    assert second.id == first_id, "the replay must return the same customer"
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, "the replay must not create a second customer row"
+
+        txn_count = db.execute(
+            select(func.count())
+            .select_from(Txn)
+            .where(Txn.tenant_id == tenant_id, Txn.kind == TxnKind.OPENING)
+        ).scalar_one()
+        assert txn_count == 0, "a zero-balance create must never post a txn"
+
+
+def test_duplicate_create_customer_different_content_raises_conflict_zero_balance(
+    make_shop, settings
+):
+    """The zero-opening-balance counterpart to
+    `test_duplicate_create_customer_idempotency_key_different_content_raises_conflict`.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    with tenant_session(tenant_id) as db:
+        ledger_service.create_customer(
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            actor_device_id=device_id,
+            name="Zoya",
+            opening_balance_paise=0,
+            idempotency_key=key,
+        )
+
+    with pytest.raises(AppError) as exc_info:
+        with tenant_session(tenant_id) as db:
+            ledger_service.create_customer(
+                db,
+                settings,
+                tenant_id=tenant_id,
+                actor_user_id=owner_id,
+                actor_device_id=device_id,
+                name="Zainab",  # different name, same key
+                opening_balance_paise=0,
+                idempotency_key=key,
+            )
+    assert exc_info.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, (
+            "a divergent replay must not have created a second customer"
+        )
+
+
+def test_concurrent_same_idempotency_key_creates_exactly_one_customer_zero_balance(
+    make_shop, settings
+):
+    """The zero-opening-balance counterpart to
+    `test_concurrent_same_idempotency_key_creates_exactly_one_customer`. Mirrors its
+    structure exactly: two threads, two independent sessions and connections, racing
+    the exact same `idempotency_key` and the exact same content, with no opening
+    balance at all -- so, before this fix, no txn and therefore no idempotency
+    enforcement of any kind.
+    """
+    tenant_id, owner_id, _ = make_shop()
+    key = uuid.uuid4()
+
+    with tenant_session(tenant_id) as db:
+        device_id = _make_device(db, tenant_id, owner_id)
+
+    results: dict[str, tuple] = {}
+    barrier = threading.Barrier(2)
+
+    def attempt(name: str) -> None:
+        try:
+            with tenant_session(tenant_id) as db:
+                barrier.wait(timeout=5)
+                result = ledger_service.create_customer(
+                    db,
+                    settings,
+                    tenant_id=tenant_id,
+                    actor_user_id=owner_id,
+                    actor_device_id=device_id,
+                    name="Imran",
+                    opening_balance_paise=0,
+                    idempotency_key=key,
+                )
+            results[name] = ("success", result.id)
+        except AppError as exc:
+            results[name] = ("error", exc.code)
+        except Exception:
+            results[name] = ("unexpected", traceback.format_exc())
+
+    t1 = threading.Thread(target=attempt, args=("A",))
+    t2 = threading.Thread(target=attempt, args=("B",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=30)
+    t2.join(timeout=30)
+
+    outcomes = [results.get("A"), results.get("B")]
+    assert all(outcomes), f"a thread did not complete in time: {outcomes}"
+    unexpected = [o for o in outcomes if o[0] == "unexpected"]
+    assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
+        o[1] for o in unexpected
+    )
+    successes = [o for o in outcomes if o[0] == "success"]
+    errors = [o for o in outcomes if o[0] == "error"]
+    assert successes, f"neither thread created the customer: {outcomes}"
+    assert all(e[1] == ErrorCode.IDEMPOTENCY_CONFLICT for e in errors), (
+        f"the loser must fail cleanly, not with a raw database error: {outcomes}"
+    )
+    customer_ids = {s[1] for s in successes}
+    assert len(customer_ids) == 1, (
+        f"two different customers were created for one idempotency key: {customer_ids}"
+    )
+
+    with tenant_session(tenant_id) as db:
+        customer_count = db.execute(
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.tenant_id == tenant_id)
+        ).scalar_one()
+        assert customer_count == 1, "exactly one customer must exist for one key"
+
+        txn_count = db.execute(
+            select(func.count())
+            .select_from(Txn)
+            .where(Txn.tenant_id == tenant_id, Txn.kind == TxnKind.OPENING)
+        ).scalar_one()
+        assert txn_count == 0, "a zero-balance create must never post a txn"
 
 
 # ------------------------------------------------------------------ idempotency
@@ -281,7 +724,12 @@ def test_duplicate_idempotency_key_same_content_is_a_noop(make_shop, settings):
 
     with tenant_session(tenant_id) as db:
         customer = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Deepa"
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Deepa",
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
         device_id = _make_device(db, tenant_id, owner_id)
@@ -333,7 +781,12 @@ def test_duplicate_idempotency_key_different_content_raises_conflict(make_shop, 
 
     with tenant_session(tenant_id) as db:
         customer = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Kiran"
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Kiran",
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
         device_id = _make_device(db, tenant_id, owner_id)
@@ -400,7 +853,12 @@ def test_concurrent_same_idempotency_key_posts_exactly_one_txn(make_shop, settin
 
     with tenant_session(tenant_id) as db:
         customer = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_id, actor_user_id=owner_id, name="Anita"
+            db,
+            settings,
+            tenant_id=tenant_id,
+            actor_user_id=owner_id,
+            name="Anita",
+            idempotency_key=uuid.uuid4(),
         )
         customer_id = customer.id
         device_id = _make_device(db, tenant_id, owner_id)
@@ -505,7 +963,12 @@ def test_rls_blocks_cross_tenant_access_to_customer_and_txn(make_shop, settings)
     when = utcnow()
     with tenant_session(tenant_a) as db:
         customer_a = ledger_service.create_customer(
-            db, settings, tenant_id=tenant_a, actor_user_id=owner_a, name="A's customer"
+            db,
+            settings,
+            tenant_id=tenant_a,
+            actor_user_id=owner_a,
+            name="A's customer",
+            idempotency_key=uuid.uuid4(),
         )
         result_a = ledger_service.record_udhaar(
             db,

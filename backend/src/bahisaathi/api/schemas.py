@@ -179,6 +179,12 @@ class CreateCustomerIn(Strict):
     phone: str | None = Field(default=None, min_length=10, max_length=20)
     credit_limit_paise: int = 0
     opening_balance_paise: int = 0
+    # Always required, matching RecordUdhaarIn/RecordPaymentIn exactly rather than
+    # inventing a third convention. Used whether or not opening_balance_paise is 0:
+    # ledger/service.create_customer checks it unconditionally, recovering the
+    # customer a replay already created off sync_envelope.customer_id rather than off
+    # a txn that a zero-balance create never posts.
+    idempotency_key: uuid.UUID
 
     @field_validator("credit_limit_paise")
     @classmethod

@@ -26,6 +26,7 @@ class ErrorCode:
     DEVICE_UNKNOWN = "DEVICE_UNKNOWN"
     REAUTH_REQUIRED = "REAUTH_REQUIRED"
     PIN_INVALID = "PIN_INVALID"
+    PIN_LOCKED = "PIN_LOCKED"
     FORBIDDEN = "FORBIDDEN"
     NOT_FOUND = "NOT_FOUND"
     VALIDATION_FAILED = "VALIDATION_FAILED"
@@ -66,6 +67,10 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "आगे बढ़ने के लिए अपना PIN डालें।",
     ),
     ErrorCode.PIN_INVALID: ("That PIN is not correct.", "यह PIN सही नहीं है।"),
+    ErrorCode.PIN_LOCKED: (
+        "Too many wrong PIN attempts. Please wait and try again.",
+        "बहुत बार गलत PIN डाला गया। कुछ देर बाद कोशिश करें।",
+    ),
     ErrorCode.FORBIDDEN: (
         "You do not have permission for this.",
         "आपको इसकी अनुमति नहीं है।",
@@ -94,6 +99,9 @@ _STATUS: dict[str, int] = {
     ErrorCode.DEVICE_UNKNOWN: 401,
     ErrorCode.REAUTH_REQUIRED: 403,
     ErrorCode.PIN_INVALID: 400,
+    # Same precedent as OTP_ATTEMPTS_EXCEEDED: too many attempts, wait before
+    # retrying.
+    ErrorCode.PIN_LOCKED: 429,
     ErrorCode.FORBIDDEN: 403,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.VALIDATION_FAILED: 422,

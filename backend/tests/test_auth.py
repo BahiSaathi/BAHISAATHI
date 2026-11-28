@@ -705,13 +705,14 @@ class TestPin:
                 )
                 is True
             )
-        with tenant_session(tenant_id) as db:
-            assert (
-                auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="654321"
-                )
-                is False
+        # Wrong PIN now raises, exactly like verify_otp's wrong-code branch,
+        # rather than returning False -- see TestPinLockout below for the
+        # attempt-limit-and-lockout behaviour this unlocks.
+        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+            auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="654321"
             )
+        assert exc_info.value.code == ErrorCode.PIN_INVALID
 
     def test_pin_is_not_stored_in_plaintext(self, settings, make_shop):
         tenant_id, owner_id, _ = make_shop()
@@ -728,6 +729,201 @@ class TestPin:
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin=bad)
         assert exc_info.value.code == ErrorCode.VALIDATION_FAILED
+
+
+class TestPinLockout:
+    """Finding F2: PIN verification gets OTP's own attempt-limit-and-lockout shape."""
+
+    def test_wrong_pins_below_threshold_stay_pin_invalid_not_locked(
+        self, settings, make_shop
+    ) -> None:
+        tenant_id, owner_id, _ = make_shop()
+        with tenant_session(tenant_id) as db:
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+
+        for _ in range(settings.pin_max_attempts - 1):
+            with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+                auth_service.verify_pin_for_user(
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                )
+            assert exc_info.value.code == ErrorCode.PIN_INVALID
+
+    def test_nth_wrong_pin_locks_and_blocks_a_subsequently_correct_pin(
+        self, settings, make_shop
+    ) -> None:
+        """The Nth wrong PIN reaches the threshold and locks the account. The very
+        next attempt is refused as locked even though it uses the *correct* PIN --
+        proving the lock actually blocks a login, not just that more wrong guesses
+        keep failing.
+        """
+        tenant_id, owner_id, _ = make_shop()
+        with tenant_session(tenant_id) as db:
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+
+        for _ in range(settings.pin_max_attempts - 1):
+            with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+                auth_service.verify_pin_for_user(
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                )
+            assert exc_info.value.code == ErrorCode.PIN_INVALID
+
+        # The Nth wrong attempt is still reported as an ordinary wrong PIN ...
+        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+            auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+            )
+        assert exc_info.value.code == ErrorCode.PIN_INVALID
+
+        # ... but it already locked the account: the (N+1)th attempt is refused
+        # before the PIN is even compared, correct or not.
+        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+            auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+            )
+        assert exc_info.value.code == ErrorCode.PIN_LOCKED
+        assert exc_info.value.details["retry_after_s"] > 0
+        assert exc_info.value.details["locked_until"]
+
+    def test_correct_pin_after_lockout_window_passes_succeeds_and_resets(
+        self, settings, make_shop, admin_session
+    ) -> None:
+        tenant_id, owner_id, _ = make_shop()
+        with tenant_session(tenant_id) as db:
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+
+        for _ in range(settings.pin_max_attempts):
+            with pytest.raises(AppError), tenant_session(tenant_id) as db:
+                auth_service.verify_pin_for_user(
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                )
+
+        # Confirm it is actually locked before moving the clock.
+        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
+            auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+            )
+        assert exc_info.value.code == ErrorCode.PIN_LOCKED
+
+        # Same pattern test_expired_otp_is_refused already uses: move the
+        # lockout's expiry into the past directly, rather than sleeping for real.
+        admin_session.execute(
+            text(f"UPDATE {_q('app_user')} SET pin_locked_until = :past WHERE id = :id"),
+            {
+                "past": dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1),
+                "id": owner_id,
+            },
+        )
+        admin_session.commit()
+
+        with tenant_session(tenant_id) as db:
+            ok = auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+            )
+        assert ok is True
+
+        stored = admin_session.execute(
+            text(
+                f"SELECT pin_fail_count, pin_locked_until FROM {_q('app_user')} "
+                "WHERE id = :id"
+            ),
+            {"id": owner_id},
+        ).one()
+        assert stored.pin_fail_count == 0
+        assert stored.pin_locked_until is None
+
+    def test_success_before_threshold_resets_fail_count(
+        self, settings, make_shop, admin_session
+    ) -> None:
+        """A successful sign-in must not leave failures from an earlier, separate
+        sign-in sitting in the counter -- they must not accumulate indefinitely
+        across successes.
+        """
+        tenant_id, owner_id, _ = make_shop()
+        with tenant_session(tenant_id) as db:
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+
+        for _ in range(settings.pin_max_attempts - 1):
+            with pytest.raises(AppError), tenant_session(tenant_id) as db:
+                auth_service.verify_pin_for_user(
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                )
+
+        with tenant_session(tenant_id) as db:
+            assert (
+                auth_service.verify_pin_for_user(
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                )
+                is True
+            )
+
+        stored = admin_session.execute(
+            text(f"SELECT pin_fail_count FROM {_q('app_user')} WHERE id = :id"),
+            {"id": owner_id},
+        ).scalar_one()
+        assert stored == 0
+
+    def test_concurrent_wrong_pin_attempts_each_increment_the_counter(
+        self, settings, make_shop, admin_session
+    ) -> None:
+        """The concurrent counterpart to the threshold/lock tests above.
+
+        Two threads, two independent sessions, racing the same wrong PIN for the
+        same user -- mirroring `test_concurrent_otp_verification_only_one_succeeds`'s
+        structure. The row lock `verify_pin_for_user` takes on `AppUser` must
+        serialise them, same as `verify_otp`'s lock on `OtpRequest`: the final
+        count must reflect exactly two increments, not one lost to both threads
+        reading-then-incrementing from the same stale value.
+        """
+        tenant_id, owner_id, _ = make_shop()
+        with tenant_session(tenant_id) as db:
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+
+        results: dict[str, tuple] = {}
+        barrier = threading.Barrier(2)
+
+        def attempt(name: str) -> None:
+            try:
+                with tenant_session(tenant_id) as db:
+                    barrier.wait(timeout=5)
+                    auth_service.verify_pin_for_user(
+                        db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                    )
+                results[name] = ("success",)
+            except AppError as exc:
+                results[name] = ("error", exc.code)
+            except Exception:
+                # Anything other than AppError (a deadlock, a broken barrier, a
+                # connection error) must be surfaced, not lost: a bare `except
+                # AppError` would leave `results[name]` unset and report a
+                # misleading "did not complete in time" for what is actually an
+                # unrelated crash.
+                results[name] = ("unexpected", traceback.format_exc())
+
+        t1 = threading.Thread(target=attempt, args=("A",))
+        t2 = threading.Thread(target=attempt, args=("B",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+
+        outcomes = [results.get("A"), results.get("B")]
+        assert all(outcomes), f"a thread did not complete in time: {outcomes}"
+        unexpected = [o for o in outcomes if o[0] == "unexpected"]
+        assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
+            o[1] for o in unexpected
+        )
+        errors = [o for o in outcomes if o[0] == "error"]
+        assert len(errors) == 2, f"expected both wrong attempts to fail, got {outcomes}"
+        assert all(code == ErrorCode.PIN_INVALID for _, code in errors)
+
+        stored = admin_session.execute(
+            text(f"SELECT pin_fail_count FROM {_q('app_user')} WHERE id = :id"),
+            {"id": owner_id},
+        ).scalar_one()
+        assert stored == 2, (
+            f"expected exactly 2 increments from the row lock serialising the "
+            f"two racing attempts, got {stored}"
+        )
 
 
 class TestSharedDevice:

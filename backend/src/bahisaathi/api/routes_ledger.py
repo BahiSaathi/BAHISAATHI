@@ -3,8 +3,14 @@
 Every mutating route here goes through `bahisaathi.ledger.service`, which is the only
 code allowed to write a `txn`/`ledger_line`/`sale`/`payment` row (CLAUDE.md rule 1).
 None of these actions are owner-only: a HELPER recording a sale or a payment is exactly
-what selling requires, so `current_caller` is the right dependency for all of them, same
-as `require_owner` is reserved for owner-only actions elsewhere.
+what selling requires, so plain role-checking (`require_owner`) is not what gates them.
+
+They are the only routes that write real money into the ledger, though, so a bearer
+token alone must not be enough (`api/deps.py`'s own contract). `create_customer`,
+`record_udhaar` and `record_payment` all take `verify_request_assertion` rather than
+`current_caller` for exactly that reason -- it wraps `current_caller` and additionally
+requires a hardware-signed assertion over the exact request, same as `/v1/auth/pin/set`.
+The read-only routes below them keep plain `current_caller`: they write nothing.
 """
 
 from __future__ import annotations
@@ -16,7 +22,12 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query
 
 from bahisaathi.api import schemas as s
-from bahisaathi.api.deps import Caller, current_caller, get_settings_dep
+from bahisaathi.api.deps import (
+    Caller,
+    current_caller,
+    get_settings_dep,
+    verify_request_assertion,
+)
 from bahisaathi.config import Settings
 from bahisaathi.ledger import service as ledger_service
 
@@ -39,7 +50,7 @@ def _customer_out(customer: dict) -> s.CustomerOut:
 @router.post("/customers", response_model=s.CustomerOut, status_code=201)
 def create_customer(
     payload: s.CreateCustomerIn,
-    caller: Caller = Depends(current_caller),
+    caller: Caller = Depends(verify_request_assertion),
     settings: Settings = Depends(get_settings_dep),
 ) -> s.CustomerOut:
     customer = ledger_service.create_customer(
@@ -47,10 +58,12 @@ def create_customer(
         settings,
         tenant_id=caller.tenant_id,
         actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
         name=payload.name,
         phone=payload.phone,
         credit_limit_paise=payload.credit_limit_paise,
         opening_balance_paise=payload.opening_balance_paise,
+        idempotency_key=payload.idempotency_key,
     )
     return _customer_out(
         ledger_service.get_customer(
@@ -102,7 +115,7 @@ def get_customer_ledger(
 def record_udhaar(
     customer_id: uuid.UUID,
     payload: s.RecordUdhaarIn,
-    caller: Caller = Depends(current_caller),
+    caller: Caller = Depends(verify_request_assertion),
 ) -> s.RecordUdhaarOut:
     result = ledger_service.record_udhaar(
         caller.session,
@@ -127,7 +140,7 @@ def record_udhaar(
 def record_payment(
     customer_id: uuid.UUID,
     payload: s.RecordPaymentIn,
-    caller: Caller = Depends(current_caller),
+    caller: Caller = Depends(verify_request_assertion),
 ) -> s.RecordPaymentOut:
     result = ledger_service.record_payment(
         caller.session,

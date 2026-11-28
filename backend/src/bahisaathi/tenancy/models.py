@@ -107,6 +107,7 @@ class AppUser(Base):
         ForeignKeyConstraint(["tenant_id"], ["shop.id"], name="fk_app_user_shop"),
         CheckConstraint("role IN ('OWNER','HELPER')", name="ck_app_user_role"),
         CheckConstraint("status IN ('ACTIVE','REMOVED')", name="ck_app_user_status"),
+        CheckConstraint("pin_fail_count >= 0", name="ck_app_user_pin_fail_count_nonneg"),
         # Exactly one active owner per shop, enforced by the database rather than by
         # whichever code path happens to create a user.
         Index(
@@ -125,6 +126,12 @@ class AppUser(Base):
     phone_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
     phone_bidx: Mapped[bytes | None] = mapped_column(LargeBinary)
     pin_hash: Mapped[str | None] = mapped_column(String(255))
+    # Finding F2: consecutive wrong PINs since the last success or the last
+    # lockout expiring. Mirrors OtpRequest.attempts/max_attempts.
+    pin_fail_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=text("0")
+    )
+    pin_locked_until: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'ACTIVE'")
     )

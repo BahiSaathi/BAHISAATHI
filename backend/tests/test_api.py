@@ -83,6 +83,44 @@ class TestErrorEnvelope:
         )
         assert response.status_code == 422
 
+    def test_a_pydantic_422_uses_the_same_envelope_as_every_other_error(
+        self, client, otp_sender
+    ):
+        """One error shape, including for malformed fields.
+
+        FastAPI's default 422 body is `{"detail": [...]}`, which a client parsing the
+        documented `{"error": {...}}` envelope cannot read -- so the float rejection
+        that guards rule 2 was reporting in a shape the app would choke on.
+        """
+        response = client.post(
+            "/v1/auth/otp/request", json={"phone": "9876500001", "surprise": 1}
+        )
+        assert response.status_code == 422
+        body = response.json()
+        assert "detail" not in body, "FastAPI's raw shape leaked through"
+        error = body["error"]
+        assert error["code"] == "VALIDATION_FAILED"
+        assert error["message_hi"]
+        assert "surprise" in [f["field"] for f in error["details"]["fields"]]
+
+    def test_a_rejected_value_is_not_echoed_back(self, client, otp_sender):
+        """The 422 body names the bad field but never repeats what was sent.
+
+        It renders to the user and lands in client logs, so echoing the input would
+        put a wrong OTP code or PIN there.
+        """
+        response = client.post(
+            "/v1/auth/otp/verify",
+            json={
+                "request_id": "01a221de-0000-7000-8000-000000000000",
+                "code": "sup3rsecret",  # too long: 4-8 chars
+                "phone": "9876500001",
+                "device_public_key_b64": "",
+            },
+        )
+        assert response.status_code == 422
+        assert "sup3rsecret" not in response.text
+
 
 class TestOtpEndpoint:
     def test_response_is_honest_about_sms_delivery(self, client, otp_sender):
@@ -340,7 +378,12 @@ class TestReauthWindow:
         assert response.json()["ok"] is True
         assert response.json()["access_token"]
 
-    def test_wrong_pin_returns_ok_false_without_a_token(self, client, otp_sender):
+    def test_wrong_pin_is_refused_without_a_token(self, client, otp_sender):
+        """Finding F2: wrong-PIN failure now raises `PIN_INVALID`, exactly like a
+        wrong OTP code does, instead of returning `ok: false` with a 200 -- the
+        attempt counter behind the new lockout needs a raised error to persist
+        through (see `verify_pin_for_user` and `TestPinLockout` in test_auth.py).
+        """
         session, private = _onboard(client, otp_sender, "9876655555", "Wrong PIN Kirana")
         body = json.dumps({"pin": "123456"}, separators=(",", ":")).encode()
         client.post(
@@ -359,11 +402,8 @@ class TestReauthWindow:
             json={"pin": "999999"},
             headers={"Authorization": f"Bearer {session['access_token']}"},
         )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is False
-        # No token on failure: a wrong PIN must not open the re-auth window.
-        assert body["access_token"] is None
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "PIN_INVALID"
 
 
 class TestMoneyIsNeverAJsonFloat:
@@ -419,10 +459,11 @@ class TestMoneyIsNeverAJsonFloat:
 
     @pytest.mark.parametrize("field", ["credit_limit_paise", "opening_balance_paise"])
     def test_float_money_is_rejected_on_create_customer(self, field):
+        base = {"name": "Suresh", "idempotency_key": str(uuid.uuid4())}
         with pytest.raises(ValidationError) as exc_info:
-            schemas.CreateCustomerIn(**{"name": "Suresh", field: 500.0})
+            schemas.CreateCustomerIn(**{**base, field: 500.0})
         assert field in str(exc_info.value)
-        assert schemas.CreateCustomerIn(**{"name": "Suresh", field: 500}).model_dump()[
+        assert schemas.CreateCustomerIn(**{**base, field: 500}).model_dump()[
             field
         ] == 500
 
@@ -453,16 +494,33 @@ class TestMoneyIsNeverAJsonFloat:
 
     def test_non_money_fields_are_untouched(self):
         """The wildcard validator must not start rejecting legitimate values."""
-        parsed = schemas.CreateCustomerIn(name="Suresh", phone="9876612345")
+        parsed = schemas.CreateCustomerIn(
+            name="Suresh", phone="9876612345", idempotency_key=uuid.uuid4()
+        )
         assert parsed.name == "Suresh"
         assert parsed.credit_limit_paise == 0
 
     def test_a_float_amount_is_a_422_through_the_real_endpoint(
         self, client, otp_sender
     ):
-        session, _ = _onboard(client, otp_sender, "9876666666", "Float Kirana")
+        session, private = _onboard(client, otp_sender, "9876666666", "Float Kirana")
         auth = {"Authorization": f"Bearer {session['access_token']}"}
-        created = client.post("/v1/customers", json={"name": "Suresh"}, headers=auth)
+
+        create_body = json.dumps(
+            {"name": "Suresh", "idempotency_key": str(uuid.uuid4())},
+            separators=(",", ":"),
+        ).encode()
+        created = client.post(
+            "/v1/customers",
+            content=create_body,
+            headers={
+                **auth,
+                "Content-Type": "application/json",
+                **_assertion_headers(
+                    private, method="POST", path="/v1/customers", body=create_body
+                ),
+            },
+        )
         assert created.status_code == 201, created.text
         customer_id = created.json()["id"]
 
@@ -477,12 +535,17 @@ class TestMoneyIsNeverAJsonFloat:
                 "idempotency_key": str(uuid.uuid4()),
             },
             separators=(",", ":"),
-        )
-        assert "500.0" in body
+        ).encode()
+        assert b"500.0" in body
+        udhaar_path = f"/v1/customers/{customer_id}/udhaar"
         rejected = client.post(
-            f"/v1/customers/{customer_id}/udhaar",
+            udhaar_path,
             content=body,
-            headers={**auth, "Content-Type": "application/json"},
+            headers={
+                **auth,
+                "Content-Type": "application/json",
+                **_assertion_headers(private, method="POST", path=udhaar_path, body=body),
+            },
         )
         assert rejected.status_code == 422, rejected.text
 
@@ -491,16 +554,26 @@ class TestMoneyIsNeverAJsonFloat:
         assert fetched.json()["balance_paise"] == 0
 
         # And the integer form of the same amount still works.
-        accepted = client.post(
-            f"/v1/customers/{customer_id}/udhaar",
-            json={
+        accepted_body = json.dumps(
+            {
                 "amount_paise": 500,
                 "note": "milk",
                 "occurred_at": "2026-11-28T10:00:00+05:30",
                 "business_date": "2026-11-28",
                 "idempotency_key": str(uuid.uuid4()),
             },
-            headers=auth,
+            separators=(",", ":"),
+        ).encode()
+        accepted = client.post(
+            udhaar_path,
+            content=accepted_body,
+            headers={
+                **auth,
+                "Content-Type": "application/json",
+                **_assertion_headers(
+                    private, method="POST", path=udhaar_path, body=accepted_body
+                ),
+            },
         )
         assert accepted.status_code == 201, accepted.text
         assert accepted.json()["new_balance_paise"] == 500
