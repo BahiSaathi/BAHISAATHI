@@ -1,23 +1,53 @@
 # BahiSaathi — Progress
 
-Updated: 27 November 2026
+Updated: 28 November 2026
 
 ## Current state
 
-**Milestone 0 approved. Milestone 2 backend complete.** The Flutter toolchain is now
-installed and working, and the app is scaffolded — the blocker recorded for Milestone 2
-no longer reproduces, see "Resolved: the Flutter toolchain" below.
+**Milestone 0 approved. Milestone 2 complete and its gate genuinely verified. Milestone 3's
+ledger slice built and verified against real PostgreSQL.**
 
-**Caution:** the Milestone 2 suite has *not* been re-run in the current environment. It
-could not run at all until commit `1993782`, and now needs a database credential the
-owner must supply. Treat "153 passed" as a historical claim, not a verified one.
+**The database blocker recorded here since Milestone 2 is resolved.** It never needed the
+owner's PostgreSQL password: a single throwaway `postgres:17` container on port 54322 with
+known credentials satisfies `is_local_host()`, and the full Supabase stack was unnecessary
+because this project is backend-only by design (no PostgREST, no Supabase Auth). Recipe:
+
+```bash
+docker run -d --name bahi-pg -e POSTGRES_PASSWORD=postgres -p 54322:5432 postgres:17
+# then the env vars in CLAUDE.md's "Offline vs. database tests" section, pointed at 54322
+```
+
+**The 90 database-marked tests had never executed in any environment, ever.** They have now
+run. Result: **238 passed, 1 skipped** (the one skip is a Hypothesis precondition, not a
+database skip). Two things that had been silently fake turned up in the process:
+
+- `tests/test_isolation.py` wrote `:schema::regnamespace`. SQLAlchemy's `text()` scanner
+  will not bind `:name` when `::` follows it, so the literal string reached PostgreSQL and
+  both RLS-coverage tests died on a syntax error *before any assertion ran* — the pin on
+  CLAUDE.md rule 8 had never verified anything. Fixed with `CAST(:schema AS regnamespace)`.
+  All 15 isolation tests now pass, covering the five new ledger tables as well.
+- `tests/conftest.py` shelled out to a bare `alembic` resolved from PATH, which on this
+  machine is a different interpreter without `psycopg`, so every database test errored at
+  fixture setup. Now `sys.executable -m alembic`.
+
+**And one genuine product bug that only a real database could have surfaced:** no
+`ledger_service` write path could post a transaction at all. `ledger/models.py` declares no
+`relationship()`, so SQLAlchemy's unit of work had no dependency edge between `Txn` and
+`LedgerLine` and ordered the inserts by mapper sort key — alphabetically, lines before the
+txn — violating the immediate composite FK. Only the *balance* trigger is deferred; the FK
+is not. Fixed with an `_add_txn()` helper that flushes the txn before its lines. Every
+"udhaar recorded" claim before this point was compile-time only.
+
+**Android:** SDK installed (API 36, build-tools 36.1.0, `C:\Android`), licenses accepted,
+and `flutter build apk --debug` succeeds. **Still not run on a device or emulator**, so no
+claim is made about the app working in a user's hands.
 
 | # | Milestone | Status | Gate |
 |---|---|---|---|
 | 0 | Architecture, data model, API contracts, permissions, risks | **Approved** | Owner approved the plan |
 | 1 | Voice feasibility on owner-provided recordings | **Blocked** — needs recordings (D10) and the device spec (D9) | Report comparing accuracy, speed, cost, offline |
-| 2 | App, backend, database, owner sign-in, device binding, shop isolation | **Backend done, gate met. App scaffolded, toolchain working** | One shop cannot read or change another's data |
-| 3 | Khata, manual entry, offline writes and sync, audit log | **In progress** — narrowed ledger slice built (customers, udhaar, payments, dashboard); app side (dashboard, customer list/ledger, add customer, record udhaar/payment) built against the same written contract and passes `flutter analyze` + `flutter test`, **not yet run against the real server** (no Android SDK, no integration harness here — see note below); sync push/pull not started | Replayed sync creates one entry; offline entries survive restart |
+| 2 | App, backend, database, owner sign-in, device binding, shop isolation | **Complete. Gate verified against real PostgreSQL** — 15/15 isolation tests pass, including the two that had never actually executed | One shop cannot read or change another's data |
+| 3 | Khata, manual entry, offline writes and sync, audit log | **In progress** — narrowed ledger slice (customers, udhaar, payments, dashboard) built and **verified against real PostgreSQL**: 238 passed, 1 skipped, including the deferred balance trigger, concurrent-idempotency, and cross-tenant RLS on the new tables. App side built and passing `flutter analyze` + 42 `flutter test`, **never yet run against the live server or on a device**. Sync push/pull not started | Replayed sync creates one entry; offline entries survive restart |
 | 4 | Voice for credit sale, payment received, balance check | Not started | ≥90% of test commands fully correct; nothing saved without confirmation |
 | 5 | Owner controls, helpers, roles, voice profiles, remaining khata voice | Not started | Every forbidden role and voice action refused in tests |
 | 6 | Billing and inventory | Not started | Totals correct to the paisa; stock matches movements |
@@ -208,10 +238,11 @@ commit `1993782`:
 `make lint` passes across the backend and all 154 tests collect (18 + 43 + 14 + 47 + 32),
 matching the recorded 153 passed + 1 skipped.
 
-**The suite itself has not been run.** PostgreSQL 18 on this machine uses
-`scram-sha-256` and no credential is available, so running it needs a libpq
-`pgpass.conf` the owner must create. The recorded `153 passed` is therefore
-**unverified in this environment** and is not claimed as passing.
+**Superseded on 28 November 2026.** This section recorded that the suite had never run,
+because PostgreSQL 18 on this machine uses `scram-sha-256` with no available credential.
+That turned out not to be the blocker it appeared: a throwaway `postgres:17` container on
+port 54322 sidesteps it entirely, and the suite now runs at **238 passed, 1 skipped**. The
+local PostgreSQL 18 install remains unused and untouched. See "Current state" above.
 
 ## Milestone 3 report — ledger (slice), 28 November 2026
 
@@ -321,15 +352,13 @@ routes, which did not exist yet when this started) — field names now match
 ## Next session, start here
 
 1. Read `CLAUDE.md`, then this file, then `docs/DECISIONS.md`.
-2. **Create a libpq `pgpass.conf`** (`%APPDATA%\postgresql\pgpass.conf`, one line
-   `127.0.0.1:5432:*:postgres:<password>`) or put a password in
-   `BAHI_TEST_DATABASE_URL`. Without it nothing can be run: the session-scoped fixture
-   builds the database before *any* test, including the pure arithmetic ones. This is
-   now also what blocks `test_ledger.py` specifically (see the Milestone 3 ledger
-   report above) — the same gap, still open.
-3. Then `cd backend && mingw32-make test-integration`. Until that has actually run
-   against a real database, no claim about `test_ledger.py`, `test_isolation.py` or
-   `test_auth.py` passing is verified.
+2. **Start the database container** — this replaces the `pgpass.conf` request that stood
+   here unanswered since Milestone 2, which turned out never to be necessary:
+   `docker run -d --name bahi-pg -e POSTGRES_PASSWORD=postgres -p 54322:5432 postgres:17`.
+   The local PostgreSQL 18 on 5432 is still unusable (scram-sha-256, no credential) and
+   is simply left alone. Its `psql.exe` client is on PATH and is all the bootstrap needs.
+3. Then `cd backend && mingw32-make test-integration` with the env vars from CLAUDE.md
+   pointed at port 54322. Last run: **238 passed, 1 skipped**.
 4. Owner decisions taken on 27 November 2026, which supersede the docs where they
    conflict:
    - **Payment allocation is manual, not FIFO.** This supersedes D-016. Allocations are
