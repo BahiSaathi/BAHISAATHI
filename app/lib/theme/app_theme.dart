@@ -42,6 +42,23 @@ abstract final class BahiColors {
 
   static const Color surface = Color(0xFFFAFAF8);
   static const Color surfaceDark = Color(0xFF121412);
+
+  // Neutrals for the card-on-canvas layout. None of these carries money
+  // meaning, so they never compete with moneyIn / moneyOut.
+
+  /// The warm page background every tab and pushed screen sits on.
+  static const Color canvas = Color(0xFFF5F2EC);
+
+  /// Cards, sheets and fields — always on top of [canvas].
+  static const Color card = Colors.white;
+  static const Color cardBorder = Color(0xFFE8E3DA);
+
+  /// Primary text, and the quieter secondary text under it.
+  static const Color ink = Color(0xFF26231F);
+  static const Color muted = Color(0xFF7A746B);
+
+  /// The brand at low strength: tonal buttons, chips, icon tiles.
+  static const Color brandTint = Color(0xFFE3F0F0);
 }
 
 /// The app's one theme. Light only for now — the shops this is built for work
@@ -57,7 +74,7 @@ ThemeData buildBahiTheme() {
   final base = ThemeData(
     useMaterial3: true,
     colorScheme: colorScheme,
-    scaffoldBackgroundColor: BahiColors.surface,
+    scaffoldBackgroundColor: BahiColors.canvas,
   );
 
   return base.copyWith(
@@ -118,8 +135,48 @@ ThemeData buildBahiTheme() {
     appBarTheme: const AppBarTheme(
       centerTitle: false,
       elevation: 0,
-      backgroundColor: BahiColors.surface,
-      foregroundColor: Colors.black87,
+      scrolledUnderElevation: 0,
+      backgroundColor: BahiColors.canvas,
+      foregroundColor: BahiColors.ink,
+      titleTextStyle: TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        color: BahiColors.ink,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: BahiColors.card,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: BahiColors.cardBorder),
+      ),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: BahiColors.canvas,
+      showDragHandle: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+    ),
+    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: BahiColors.canvas,
+      indicatorColor: BahiColors.brandTint,
+      surfaceTintColor: Colors.transparent,
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (states) => TextStyle(
+          fontSize: 13,
+          fontWeight: states.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          color: states.contains(WidgetState.selected) ? BahiColors.brand : BahiColors.muted,
+        ),
+      ),
+      iconTheme: WidgetStateProperty.resolveWith(
+        (states) => IconThemeData(
+          color: states.contains(WidgetState.selected) ? BahiColors.brand : BahiColors.muted,
+        ),
+      ),
     ),
   );
 }

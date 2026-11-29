@@ -1,70 +1,304 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/api_client.dart';
+import '../core/business_date.dart';
+import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
-import '../widgets/bahi_back_app_bar.dart';
+import '../widgets/ui_kit.dart';
+import 'daybook_screen.dart' show activityLabel, longDate;
 
-/// A list of every Sale created this session (filters [RecentActivityStore]
-/// to `kind == 'SALE'`), matching the reference app's Sale Report screen.
-/// Session-local for this UI-only phase — a real report backed by the
-/// server's sale history is future work.
-class SaleReportScreen extends StatelessWidget {
-  const SaleReportScreen({super.key, required this.activityStore, required this.onBack});
+const _shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-  final RecentActivityStore activityStore;
-  final VoidCallback onBack;
+String _shortDate(DateTime t) => '${t.day} ${_shortMonths[t.month - 1]}, ${t.year % 100}';
+
+/// One bill in a list, as the reference cards it: party, number, date, type
+/// chip, Total and Balance, then share / PDF / more.
+class BillCard extends StatelessWidget {
+  const BillCard({super.key, required this.entry, this.onOpen});
+
+  final ActivityEntry entry;
+
+  /// Opens the invoice. Null for bill types that have no invoice view.
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
-    final sales = activityStore.entries.where((e) => e.kind == 'SALE').toList();
-    final totalPaise = sales.fold(0, (sum, e) => sum + e.amountPaise);
-
-    return Scaffold(
-      appBar: BahiBackAppBar(title: 'Sale Report', onBack: onBack),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(BahiSpacing.lg),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('${sales.length} sales', style: Theme.of(context).textTheme.titleLarge),
-                Text(
-                  '₹${formatPaiseAsRupees(totalPaise)}',
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: BahiColors.moneyIn),
-                ),
-              ],
-            ),
+    final e = entry;
+    Widget column(String label, String value) => Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(fontSize: 15, color: BahiColors.muted)),
+              const SizedBox(height: 4),
+              Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            ],
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: sales.isEmpty
-                ? Center(
-                    child: Text(
-                      'Is session mein abhi koi sale nahi hui.',
-                      style: Theme.of(context).textTheme.bodyLarge,
+        );
+
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onOpen,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(BahiSpacing.md + 4, BahiSpacing.md + 2, BahiSpacing.sm, BahiSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          e.partyName,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          children: [
+                            BahiChip(activityLabel(e)),
+                            if (!e.postedToLedger) const BahiChip('LOCAL', color: BahiColors.muted),
+                          ],
+                        ),
+                      ],
                     ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(BahiSpacing.md),
-                    itemCount: sales.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: BahiSpacing.sm),
-                    itemBuilder: (context, index) {
-                      final entry = sales[index];
-                      return Card(
-                        child: ListTile(
-                          title: Text(entry.partyName),
-                          subtitle: Text(entry.note ?? entry.businessDate),
-                          trailing: Text(
-                            '₹${formatPaiseAsRupees(entry.amountPaise)}',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: BahiSpacing.sm),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (e.invoiceNo != null)
+                          Text('#${e.invoiceNo}', style: const TextStyle(fontSize: 16, color: BahiColors.muted)),
+                        const SizedBox(height: 4),
+                        Text(_shortDate(e.createdAt), style: const TextStyle(fontSize: 16, color: BahiColors.muted)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: BahiSpacing.md),
+              Row(
+                children: [
+                  column('Total', '₹${formatPaiseAsRupees(e.amountPaise)}'),
+                  column('Balance', '₹${formatPaiseAsRupees(e.kind == 'SALE' ? e.balancePaise : 0)}'),
+                  IconButton(
+                    tooltip: 'Share',
+                    icon: const Icon(Icons.share_outlined, color: BahiColors.muted),
+                    onPressed: () => showComingSoon(context, 'Bill share karna'),
+                  ),
+                  if (onOpen != null)
+                    Material(
+                      color: const Color(0xFFD93025),
+                      borderRadius: BorderRadius.circular(10),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: onOpen,
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          child: Text(
+                            'Pdf',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16),
                           ),
                         ),
-                      );
+                      ),
+                    ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Aur',
+                    onSelected: (action) {
+                      if (action == 'open') onOpen?.call();
+                      if (action == 'share') showComingSoon(context, 'Bill share karna');
                     },
+                    itemBuilder: (_) => [
+                      if (onOpen != null) const PopupMenuItem(value: 'open', child: Text('Invoice dekhein')),
+                      const PopupMenuItem(value: 'share', child: Text('Share karein')),
+                    ],
                   ),
+                ],
+              ),
+            ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Every sale on the server, newest first, with party search and a date
+/// filter — the reference's Sale Report, read from `GET /v1/sales`.
+///
+/// Includes udhaar recorded without an itemised bill: those are sales too
+/// (D-043), they just have no lines to print, so they open no invoice.
+class SaleReportScreen extends StatefulWidget {
+  const SaleReportScreen({
+    super.key,
+    required this.ledgerRepository,
+    required this.accessToken,
+    required this.onOpenSale,
+    required this.onBack,
+  });
+
+  final LedgerRepository ledgerRepository;
+  final String accessToken;
+
+  /// Opens the invoice for a sale with lines, by its txn id.
+  final void Function(String txnId) onOpenSale;
+  final VoidCallback onBack;
+
+  @override
+  State<SaleReportScreen> createState() => _SaleReportScreenState();
+}
+
+/// The most the report asks for in one go (the server caps at 500).
+const _reportLimit = 500;
+
+class _SaleReportScreenState extends State<SaleReportScreen> {
+  String _query = '';
+  DateTime? _date;
+  late Future<List<SaleRecord>> _sales = _load();
+
+  Future<List<SaleRecord>> _load() {
+    final day = _date == null ? null : formatBusinessDate(_date!);
+    return widget.ledgerRepository.listSales(
+      widget.accessToken,
+      from: day,
+      to: day,
+      limit: _reportLimit,
+    );
+  }
+
+  void _reload() => setState(() => _sales = _load());
+
+  Future<void> _pickDate() async {
+    final today = istCalendarToday();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date ?? today,
+      firstDate: DateTime.utc(2024),
+      lastDate: today,
+    );
+    if (picked == null) return;
+    _date = DateTime.utc(picked.year, picked.month, picked.day);
+    _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<SaleRecord>>(
+      future: _sales,
+      builder: (context, snapshot) => _scaffold(context, snapshot),
+    );
+  }
+
+  Widget _scaffold(BuildContext context, AsyncSnapshot<List<SaleRecord>> snapshot) {
+    final q = _query.trim().toLowerCase();
+    final loaded = snapshot.data ?? const <SaleRecord>[];
+    final sales = [
+      for (final s in loaded)
+        if (q.isEmpty || (s.customerName ?? 'cash sale').toLowerCase().contains(q)) s,
+    ];
+    final totalPaise = sales.fold(0, (sum, s) => sum + s.totalPaise);
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), tooltip: 'Back', onPressed: widget.onBack),
+        title: const Text('Sale Report'),
+        actions: [
+          IconButton(
+            tooltip: 'PDF',
+            icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD93025)),
+            onPressed: () => showComingSoon(context, 'PDF export'),
+          ),
+          IconButton(
+            tooltip: 'Excel',
+            icon: const Icon(Icons.table_chart_rounded, color: Color(0xFF1E7145)),
+            onPressed: () => showComingSoon(context, 'Excel export'),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(BahiSpacing.md),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: BahiSearchField(hint: 'Search for parties', onChanged: (v) => setState(() => _query = v)),
+              ),
+              const SizedBox(width: BahiSpacing.sm),
+              BahiCircleButton(
+                icon: Icons.calendar_month_outlined,
+                tooltip: 'Date chunein',
+                onPressed: _pickDate,
+              ),
+            ],
+          ),
+          if (_date != null) ...[
+            const SizedBox(height: BahiSpacing.sm),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: InputChip(
+                label: Text(longDate(_date!)),
+                onDeleted: () {
+                  _date = null;
+                  _reload();
+                },
+              ),
+            ),
+          ],
+          const SizedBox(height: BahiSpacing.sm),
+          if (snapshot.connectionState != ConnectionState.done)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: BahiSpacing.xl),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (snapshot.hasError)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: BahiSpacing.lg),
+              child: Column(
+                children: [
+                  const Text(
+                    'Sales load nahi hui.',
+                    style: TextStyle(fontSize: 17, color: BahiColors.moneyOut, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: BahiSpacing.sm),
+                  OutlinedButton(onPressed: _reload, child: const Text('Dobara koshish karein')),
+                ],
+              ),
+            )
+          else ...[
+          if (sales.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: BahiSpacing.sm),
+              child: Text(
+                '${sales.length} sale${sales.length == 1 ? '' : 's'}  ·  ₹${formatPaiseAsRupees(totalPaise)}'
+                '${loaded.length >= _reportLimit ? '  (sabse naye $_reportLimit)' : ''}',
+                style: const TextStyle(fontSize: 16, color: BahiColors.muted, fontWeight: FontWeight.w600),
+              ),
+            ),
+          if (sales.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: BahiSpacing.xl),
+              child: Text(
+                'Koi sale nahi mili.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16, color: BahiColors.muted),
+              ),
+            )
+          else
+            for (final s in sales) ...[
+              BillCard(
+                entry: ActivityEntry.fromSale(s),
+                onOpen: s.hasLines ? () => widget.onOpenSale(s.txnId) : null,
+              ),
+              const SizedBox(height: BahiSpacing.sm + 4),
+            ],
+          ],
         ],
       ),
     );

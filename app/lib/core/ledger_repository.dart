@@ -129,6 +129,57 @@ class LedgerRepository {
     );
   }
 
+  /// Records one itemised bill. Same caller-owned idempotency-key and
+  /// frozen-`occurredAt` contract as [recordUdhaar]: the server hashes the
+  /// customer, every line, the discount, both received amounts, the note,
+  /// `occurred_at` and `business_date`, so a retry must resend all of them
+  /// unchanged with the same key.
+  Future<SaleRecord> createSale({
+    required String accessToken,
+    String? customerId,
+    required List<SaleLineInput> lines,
+    int discountPaise = 0,
+    int cashPaise = 0,
+    int digitalPaise = 0,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createSale(
+      accessToken: accessToken,
+      customerId: customerId,
+      lines: lines,
+      discountPaise: discountPaise,
+      cashPaise: cashPaise,
+      digitalPaise: digitalPaise,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<List<SaleRecord>> listSales(
+    String accessToken, {
+    String? from,
+    String? to,
+    String? customerId,
+    int? limit,
+  }) =>
+      _api.listSales(
+        accessToken,
+        from: from,
+        to: to,
+        customerId: customerId,
+        limit: limit,
+      );
+
+  Future<SaleRecord> getSale(String accessToken, String txnId) =>
+      _api.getSale(accessToken, txnId);
+
   Future<DashboardSummary> dashboardSummary(
     String accessToken,
     String businessDate,

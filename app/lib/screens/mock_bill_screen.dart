@@ -4,32 +4,28 @@ import '../core/business_date.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
-import '../widgets/bahi_back_app_bar.dart';
+import '../widgets/create_bill_sheet.dart';
+import '../widgets/ui_kit.dart';
 
-/// A generic form for every "Create New Bill" tile that is **not** Sale or
-/// Payment In. Those two touch the real backend ledger
-/// (`new_sale_screen.dart`, the existing `RecordPaymentScreen`); everything
-/// else here — Sale Order, Sale Return, Purchase, Purchase Order, Purchase
-/// Return, Quotation, Payment Out, Expense, Delivery Challan — is not a real
-/// debt or a real cash movement against a customer's account, so it is
-/// deliberately never wired to `recordUdhaar`/`recordPayment`. It is, rather
-/// than a dead placeholder, a fully working form that records into the
-/// session-local [RecentActivityStore] for Daybook/Sale Report to show,
-/// matching the owner's choice to make every tile interactive in this phase.
+/// The form behind every "Create New Bill" tile that is **not** Sale or
+/// Payment In — Sale Return, Delivery Challan, Estimate, Sale Order,
+/// Purchase Invoice, Payment Out, Purchase Return, Purchase Order, Expense.
+///
+/// None of these is a debt or a payment on a customer's account, so none
+/// may touch `recordUdhaar` / `recordPayment`, and no backend exists for
+/// them yet. The form is real and records into the session-local
+/// [RecentActivityStore] (Daybook, Bills), and it says plainly that the bill
+/// is not in the khata.
 class MockBillScreen extends StatefulWidget {
   const MockBillScreen({
     super.key,
-    required this.kind,
-    required this.title,
-    required this.partyLabel,
+    required this.billType,
     required this.activityStore,
     required this.onSaved,
     required this.onBack,
   });
 
-  final String kind;
-  final String title;
-  final String partyLabel;
+  final BillType billType;
   final RecentActivityStore activityStore;
   final VoidCallback onSaved;
   final VoidCallback onBack;
@@ -39,107 +35,97 @@ class MockBillScreen extends StatefulWidget {
 }
 
 class _MockBillScreenState extends State<MockBillScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _partyController = TextEditingController();
-  final _amountController = TextEditingController();
-  final _noteController = TextEditingController();
-  bool _submitting = false;
+  final _party = TextEditingController();
+  final _amount = TextEditingController();
+  final _note = TextEditingController();
+  String? _error;
 
   @override
   void dispose() {
-    _partyController.dispose();
-    _amountController.dispose();
-    _noteController.dispose();
+    _party.dispose();
+    _amount.dispose();
+    _note.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    setState(() => _submitting = true);
-
-    final amountPaise = parseRupeesToPaise(_amountController.text.trim());
-    final note = _noteController.text.trim();
-
-    // Not a real network call — this bill type has no backend. A tiny,
-    // honest delay stands in for "saving" so the button's spinner means
-    // something rather than flashing instantly.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-
+  void _save() {
+    final party = _party.text.trim();
+    int? amount;
+    try {
+      amount = parseRupeesToPaise(_amount.text.trim());
+    } on MoneyError {
+      amount = null;
+    }
+    if (party.isEmpty) {
+      setState(() => _error = '${widget.billType.partyLabel} likhein');
+      return;
+    }
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Sahi rashi likhein, jaise 500 ya 500.50');
+      return;
+    }
+    final note = _note.text.trim();
     widget.activityStore.add(ActivityEntry(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
-      kind: widget.kind,
-      partyName: _partyController.text.trim(),
-      amountPaise: amountPaise,
+      kind: widget.billType.kind,
+      partyName: party,
+      amountPaise: amount,
       note: note.isEmpty ? null : note,
       businessDate: businessDateNowIst(),
       createdAt: DateTime.now(),
       postedToLedger: false,
     ));
-
-    if (mounted) {
-      setState(() => _submitting = false);
-      widget.onSaved();
-    }
+    widget.onSaved();
   }
 
   @override
   Widget build(BuildContext context) {
+    const gap = SizedBox(height: BahiSpacing.sm + 4);
     return Scaffold(
-      appBar: BahiBackAppBar(title: widget.title, onBack: widget.onBack),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(BahiSpacing.lg),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextFormField(
-                controller: _partyController,
-                decoration: InputDecoration(labelText: widget.partyLabel),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? '${widget.partyLabel} likhein' : null,
-              ),
-              const SizedBox(height: BahiSpacing.md),
-              TextFormField(
-                controller: _amountController,
-                decoration: const InputDecoration(labelText: 'Rashi (₹)'),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                validator: (v) {
-                  final text = (v ?? '').trim();
-                  if (text.isEmpty) return 'Rashi likhein';
-                  try {
-                    final paise = parseRupeesToPaise(text);
-                    if (paise <= 0) return 'Rashi 0 se zyada honi chahiye';
-                  } on MoneyError {
-                    return 'Sahi rashi likhein, jaise 500 ya 500.50';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: BahiSpacing.md),
-              TextFormField(
-                controller: _noteController,
-                decoration: const InputDecoration(labelText: 'Note (optional)'),
-              ),
-              const SizedBox(height: BahiSpacing.md),
-              Text(
-                'Yeh bill type abhi sirf is session mein dikhega — real khate '
-                'mein nahi jayega.',
-                style: const TextStyle(fontSize: 13, color: Colors.black54),
-              ),
-              const SizedBox(height: BahiSpacing.lg),
-              ElevatedButton(
-                onPressed: _submitting ? null : _save,
-                child: _submitting
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Save'),
-              ),
-            ],
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          tooltip: 'Back',
+          onPressed: widget.onBack,
+        ),
+        title: Text(widget.billType.label),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(BahiSpacing.md),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(BahiSpacing.md),
+            decoration: BoxDecoration(
+              color: BahiColors.attention.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Text(
+              'Yeh bill abhi sirf is device par, is session ke liye rehta hai — khate mein '
+              'nahi jata, aur app band karne par hat jayega.',
+              style: TextStyle(fontSize: 14, color: BahiColors.ink),
+            ),
           ),
+          const SizedBox(height: BahiSpacing.md),
+          BahiLabeledField(label: widget.billType.partyLabel, controller: _party),
+          gap,
+          BahiLabeledField(
+            label: 'Rashi (₹)',
+            controller: _amount,
+            hint: '0.00',
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          ),
+          gap,
+          BahiLabeledField(label: 'Note', controller: _note, hint: 'Optional', maxLines: 3),
+          if (_error != null) ...[
+            const SizedBox(height: BahiSpacing.md),
+            Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16)),
+          ],
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(BahiSpacing.md),
+          child: BahiPill(label: 'Save', icon: Icons.check_rounded, style: BahiPillStyle.filled, expand: true, onPressed: _save),
         ),
       ),
     );

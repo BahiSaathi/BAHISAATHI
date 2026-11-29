@@ -1,11 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../theme/app_theme.dart';
+import '../widgets/ui_kit.dart';
 
-/// The brief loading screen between the voice-recording shell and the
-/// manual entry form it honestly falls back to. The fixed delay is purely
-/// cosmetic — there is nothing being processed, since no speech-to-text
-/// backend exists.
+/// The short wait between the voice screen and the bill form. Nothing is
+/// being transcribed (there is no speech-to-text yet), so the copy says what
+/// is actually happening — the form is opening — and the delay is kept short.
 class BillProcessingScreen extends StatefulWidget {
   const BillProcessingScreen({super.key, required this.onFinished});
 
@@ -26,17 +25,9 @@ class _BillProcessingScreenState extends State<BillProcessingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(color: BahiColors.brand),
-            SizedBox(height: BahiSpacing.lg),
-            Text('Bill taiyaar kar rahe hain...', style: TextStyle(fontSize: 16)),
-          ],
-        ),
-      ),
+    return const BahiLoadingView(
+      title: 'Bill ka form khul raha hai…',
+      subtitle: 'Bas kuch second',
     );
   }
 }

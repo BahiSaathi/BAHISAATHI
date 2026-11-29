@@ -6,13 +6,39 @@ import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
-import '../widgets/bahi_back_app_bar.dart';
-import '../widgets/bahi_stat_card.dart';
+import '../widgets/ui_kit.dart';
 
-/// Today's summary: the three real stat cards from the existing
-/// `GET /v1/dashboard/summary` call (unchanged backend, just restyled),
-/// plus this session's locally-recorded bill entries for the same business
-/// date below — matching the reference app's Daybook layout.
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+String longDate(DateTime d) => '${_weekdays[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]} ${d.year}';
+
+/// Human label for an entry's bill type, as the reference tags them.
+String activityLabel(ActivityEntry e) {
+  if (e.isCashSale) return 'CASH SALE';
+  return switch (e.kind) {
+    'SALE' => 'SALE',
+    'PAYMENT_IN' => 'PAYMENT IN',
+    'PAYMENT_OUT' => 'PAYMENT OUT',
+    'SALE_RETURN' => 'SALE RETURN',
+    'SALE_ORDER' => 'SALE ORDER',
+    'ESTIMATE' => 'ESTIMATE',
+    'DELIVERY_CHALLAN' => 'DELIVERY CHALLAN',
+    'PURCHASE' => 'PURCHASE',
+    'PURCHASE_ORDER' => 'PURCHASE ORDER',
+    'PURCHASE_RETURN' => 'PURCHASE RETURN',
+    'EXPENSE' => 'EXPENSE',
+    _ => e.kind,
+  };
+}
+
+/// One day's book, as the reference: a date strip, the day's real totals
+/// from `GET /v1/dashboard/summary`, then the entries made on that date.
+///
+/// The totals and the day's sales are the server's (`GET /v1/sales` for
+/// that business date). Payments still come from this session's records
+/// until a server list of a day's transactions exists (F2), and the screen
+/// says so rather than implying the list is complete.
 class DaybookScreen extends StatefulWidget {
   const DaybookScreen({
     super.key,
@@ -32,88 +58,306 @@ class DaybookScreen extends StatefulWidget {
 }
 
 class _DaybookScreenState extends State<DaybookScreen> {
-  late final Future<DashboardSummary> _summary;
-  late final String _businessDate;
+  late final DateTime _today = istCalendarToday();
+  late DateTime _date = _today;
+  late Future<DashboardSummary> _summary = _load();
+  late Future<List<SaleRecord>> _sales = _loadSales();
 
-  @override
-  void initState() {
-    super.initState();
-    _businessDate = businessDateNowIst();
-    _summary = widget.ledgerRepository.dashboardSummary(widget.accessToken, _businessDate);
+  Future<DashboardSummary> _load() =>
+      widget.ledgerRepository.dashboardSummary(widget.accessToken, formatBusinessDate(_date));
+
+  Future<List<SaleRecord>> _loadSales() {
+    final day = formatBusinessDate(_date);
+    return widget.ledgerRepository.listSales(widget.accessToken, from: day, to: day, limit: 500);
+  }
+
+  void _setDate(DateTime date) {
+    if (date.isAfter(_today)) return;
+    setState(() {
+      _date = date;
+      _summary = _load();
+      _sales = _loadSales();
+    });
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime.utc(2024),
+      lastDate: _today,
+    );
+    if (picked != null) _setDate(DateTime.utc(picked.year, picked.month, picked.day));
   }
 
   @override
   Widget build(BuildContext context) {
-    final entries = widget.activityStore.forBusinessDate(_businessDate);
+    final isToday = _date == _today;
+    // Only what has no server list yet; sales come from `_sales` below.
+    final localEntries =
+        widget.activityStore.forBusinessDate(formatBusinessDate(_date)).where((e) => e.kind != 'SALE');
+
     return Scaffold(
-      appBar: BahiBackAppBar(title: 'Daybook — $_businessDate', onBack: widget.onBack),
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back), tooltip: 'Back', onPressed: widget.onBack),
+        title: const Text('Daybook'),
+        actions: [
+          IconButton(
+            tooltip: 'PDF',
+            icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD93025)),
+            onPressed: () => showComingSoon(context, 'PDF export'),
+          ),
+          IconButton(
+            tooltip: 'Excel',
+            icon: const Icon(Icons.table_chart_rounded, color: Color(0xFF1E7145)),
+            onPressed: () => showComingSoon(context, 'Excel export'),
+          ),
+        ],
+      ),
       body: ListView(
-        padding: const EdgeInsets.all(BahiSpacing.lg),
+        padding: const EdgeInsets.all(BahiSpacing.md),
         children: [
+          Row(
+            children: [
+              _NavBox(
+                icon: Icons.chevron_left,
+                tooltip: 'Pichhla din',
+                onTap: () => _setDate(_date.subtract(const Duration(days: 1))),
+              ),
+              Expanded(
+                child: Column(
+                  children: [
+                    Text(
+                      switch (_today.difference(_date).inDays) {
+                        0 => 'Today',
+                        1 => 'Yesterday',
+                        final n => '$n days ago',
+                      },
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                    ),
+                    Text(longDate(_date), style: const TextStyle(fontSize: 16, color: BahiColors.muted)),
+                  ],
+                ),
+              ),
+              _NavBox(
+                icon: Icons.chevron_right,
+                tooltip: 'Agla din',
+                onTap: isToday ? null : () => _setDate(_date.add(const Duration(days: 1))),
+              ),
+              const SizedBox(width: BahiSpacing.sm),
+              _NavBox(icon: Icons.calendar_month_rounded, tooltip: 'Date chunein', filled: true, onTap: _pickDate),
+            ],
+          ),
+          const SizedBox(height: BahiSpacing.md),
           FutureBuilder<DashboardSummary>(
             future: _summary,
             builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const SizedBox(height: 88, child: Center(child: CircularProgressIndicator()));
-              }
               if (snapshot.hasError) {
                 return Text(
-                  'Aaj ka hisaab nahi mil paya.\n${snapshot.error}',
-                  style: const TextStyle(color: BahiColors.moneyOut, fontSize: 14),
+                  'Is din ka hisaab nahi mil paya.\n${snapshot.error}',
+                  style: const TextStyle(color: BahiColors.moneyOut),
                 );
               }
-              final summary = snapshot.data!;
+              final s = snapshot.data;
+              String value(int Function(DashboardSummary) f) => s == null ? '…' : '₹${formatPaiseAsRupees(f(s))}';
               return Row(
                 children: [
-                  Expanded(
-                    child: BahiStatCard(label: 'Total', paise: summary.totalPaise, color: BahiColors.brand),
-                  ),
+                  Expanded(child: _StatTile('Sales', value((d) => d.totalPaise), BahiColors.ink)),
                   const SizedBox(width: BahiSpacing.sm),
-                  Expanded(
-                    child: BahiStatCard(
-                      label: 'Money In',
-                      paise: summary.moneyInPaise,
-                      color: BahiColors.moneyIn,
-                    ),
-                  ),
+                  Expanded(child: _StatTile('Money In', value((d) => d.moneyInPaise), BahiColors.moneyIn)),
                   const SizedBox(width: BahiSpacing.sm),
-                  Expanded(
-                    child: BahiStatCard(
-                      label: 'Money Out',
-                      paise: summary.moneyOutPaise,
-                      color: BahiColors.moneyOut,
+                  Expanded(child: _StatTile('Money Out', value((d) => d.moneyOutPaise), BahiColors.moneyOut)),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: BahiSpacing.md),
+          FutureBuilder<List<SaleRecord>>(
+            future: _sales,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: BahiSpacing.lg),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final entries = [
+                for (final s in snapshot.data ?? const <SaleRecord>[]) ActivityEntry.fromSale(s),
+                ...localEntries,
+              ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (snapshot.hasError)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: BahiSpacing.md),
+                      child: Text(
+                        'Is din ki sales load nahi hui.',
+                        style: TextStyle(color: BahiColors.moneyOut),
+                      ),
                     ),
+                  if (entries.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: BahiSpacing.xl),
+                      child: Text(
+                        'Is din ki koi entry nahi mili.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, color: BahiColors.muted),
+                      ),
+                    )
+                  else
+                    for (final e in entries) ...[
+                      _EntryCard(entry: e),
+                      const SizedBox(height: BahiSpacing.sm + 4),
+                    ],
+                  const Text(
+                    'Totals aur sales server se hain. Payments ki list abhi sirf is session ki hai.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: BahiColors.muted),
                   ),
                 ],
               );
             },
           ),
-          const SizedBox(height: BahiSpacing.lg),
-          Text('Aaj ki entries', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: BahiSpacing.sm),
-          if (entries.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: BahiSpacing.md),
-              child: Text(
-                'Is session mein aaj koi bill nahi bana.',
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-            )
-          else
-            for (final entry in entries) ...[
-              Card(
-                child: ListTile(
-                  title: Text('${entry.kind} — ${entry.partyName}'),
-                  subtitle: Text(entry.note ?? ''),
-                  trailing: Text(
-                    '₹${formatPaiseAsRupees(entry.amountPaise)}',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavBox extends StatelessWidget {
+  const _NavBox({required this.icon, required this.tooltip, required this.onTap, this.filled = false});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: filled ? BahiColors.brand : BahiColors.cardBorder.withValues(alpha: enabled ? 0.9 : 0.45),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: SizedBox(
+            width: 56,
+            height: 56,
+            child: Icon(
+              icon,
+              size: 28,
+              color: filled ? Colors.white : (enabled ? BahiColors.ink : BahiColors.muted.withValues(alpha: 0.5)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  const _StatTile(this.label, this.value, this.color);
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(BahiSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 15, color: BahiColors.muted)),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: color)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EntryCard extends StatelessWidget {
+  const _EntryCard({required this.entry});
+  final ActivityEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = entry;
+    final moneyIn = switch (e.kind) {
+      'SALE' => e.receivedPaise,
+      'PAYMENT_IN' => e.amountPaise,
+      _ => null,
+    };
+    final moneyOut = switch (e.kind) {
+      'PAYMENT_OUT' || 'EXPENSE' || 'PURCHASE' => e.amountPaise,
+      _ => null,
+    };
+    Widget column(String label, String value, {Color? color, CrossAxisAlignment align = CrossAxisAlignment.start}) =>
+        Expanded(
+          child: Column(
+            crossAxisAlignment: align,
+            children: [
+              Text(label, style: const TextStyle(fontSize: 15, color: BahiColors.muted)),
+              const SizedBox(height: 4),
+              Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: color)),
+            ],
+          ),
+        );
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(BahiSpacing.md + 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                BahiChip(
+                  activityLabel(e),
+                  color: moneyOut != null ? BahiColors.moneyOut : BahiColors.moneyIn,
+                ),
+                const SizedBox(width: BahiSpacing.sm),
+                Expanded(
+                  child: Text(
+                    e.partyName,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, color: BahiColors.muted),
                   ),
                 ),
-              ),
-              const SizedBox(height: BahiSpacing.sm),
-            ],
-        ],
+                if (!e.postedToLedger) const BahiChip('LOCAL', color: BahiColors.muted),
+              ],
+            ),
+            const SizedBox(height: BahiSpacing.md),
+            Row(
+              children: [
+                column('Total', '₹${formatPaiseAsRupees(e.amountPaise)}'),
+                column(
+                  'Money In',
+                  moneyIn == null ? '---' : '₹${formatPaiseAsRupees(moneyIn)}',
+                  color: moneyIn == null ? null : BahiColors.moneyIn,
+                  align: CrossAxisAlignment.center,
+                ),
+                column(
+                  'Money Out',
+                  moneyOut == null ? '---' : '₹${formatPaiseAsRupees(moneyOut)}',
+                  color: moneyOut == null ? null : BahiColors.moneyOut,
+                  align: CrossAxisAlignment.end,
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

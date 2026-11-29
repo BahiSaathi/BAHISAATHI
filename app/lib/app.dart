@@ -8,6 +8,7 @@ import 'screens/shop_setup_screen.dart';
 import 'screens/welcome_screen.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_shell.dart';
+import 'widgets/ui_kit.dart';
 
 /// The whole app, today: Welcome, Shop Setup, Login, and the bottom-nav
 /// shell (Home/Parties/Bills/Items/More) that everything else lives inside
@@ -117,7 +118,10 @@ class _RootNavigatorState extends State<_RootNavigator> {
   Widget build(BuildContext context) {
     switch (_screen) {
       case _Screen.resuming:
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const BahiLoadingView(
+          title: 'Getting your business details…',
+          subtitle: 'This takes just a few seconds',
+        );
 
       case _Screen.welcome:
         return WelcomeScreen(

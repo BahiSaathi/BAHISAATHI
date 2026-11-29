@@ -20,3 +20,22 @@ String businessDateInIst(DateTime at) {
 
 /// [businessDateInIst] for right now.
 String businessDateNowIst() => businessDateInIst(DateTime.now());
+
+/// Today's IST calendar date as a midnight-UTC `DateTime`. Calendar maths on
+/// it (adding or subtracting whole days) is exact, because UTC has no DST.
+DateTime istCalendarToday() {
+  final ist = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+  return DateTime.utc(ist.year, ist.month, ist.day);
+}
+
+/// `YYYY-MM-DD` for a calendar date from [istCalendarToday] arithmetic.
+String formatBusinessDate(DateTime calendarDate) =>
+    '${calendarDate.year.toString().padLeft(4, '0')}-'
+    '${calendarDate.month.toString().padLeft(2, '0')}-'
+    '${calendarDate.day.toString().padLeft(2, '0')}';
+
+/// The last [days] business dates, today first.
+List<String> businessDatesBackIst(int days) {
+  final today = istCalendarToday();
+  return [for (var i = 0; i < days; i++) formatBusinessDate(today.subtract(Duration(days: i)))];
+}

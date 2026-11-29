@@ -2,147 +2,129 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/business_date.dart';
+import '../core/items_store.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
+import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
-import '../widgets/bahi_back_app_bar.dart';
-import '../widgets/bahi_error_block.dart';
-import '../widgets/bahi_preview_card.dart';
-import '../widgets/bahi_spinner_button.dart';
-import 'add_customer_screen.dart';
-import 'customer_list_screen.dart';
+import '../widgets/ui_kit.dart';
 
-enum _Step { entry, preview }
+/// Description of the line an "Additional charge" becomes. The server has no
+/// separate charge field, so a charge is sent as a real line: stored,
+/// printed on the invoice and counted in the bill total, never lost.
+const kAdditionalChargeLine = 'Additional charge';
 
-enum _Method { cash, digital }
-
-class _LineItem {
-  _LineItem({String? description, int qty = 1, int ratePaise = 0})
-      : descriptionController = TextEditingController(text: description),
-        qtyController = TextEditingController(text: qty.toString()),
-        rateController =
-            TextEditingController(text: ratePaise == 0 ? '' : formatPaiseAsRupees(ratePaise));
-
-  final TextEditingController descriptionController;
-  final TextEditingController qtyController;
-  final TextEditingController rateController;
-
-  String get description => descriptionController.text.trim();
-
-  int get qty {
-    final parsed = int.tryParse(qtyController.text.trim());
-    return (parsed == null || parsed < 0) ? 0 : parsed;
-  }
-
-  int get ratePaise {
-    final text = rateController.text.trim();
-    if (text.isEmpty) return 0;
-    try {
-      return parseRupeesToPaise(text);
-    } on MoneyError {
-      return 0;
-    }
-  }
-
-  int get lineTotalPaise => qty * ratePaise;
-
-  bool get isValid => description.isNotEmpty && qty > 0;
-
-  void dispose() {
-    descriptionController.dispose();
-    qtyController.dispose();
-    rateController.dispose();
-  }
-}
-
-/// One frozen New Sale attempt. Unlike the single-call writes elsewhere,
-/// this freezes **two** idempotency keys — the Save button here can post up
-/// to two real transactions (the sale, then the payment received against
-/// it) — so a retry after a lost response must resend only whichever call
-/// never confirmed, each with its own stable key.
+/// One frozen New Sale attempt: everything `POST /v1/sales` will hash into
+/// its `content_hash`, plus the one idempotency key for this attempt. A
+/// retry after a lost response resends exactly this, so the server replays
+/// the stored sale instead of recording a second one.
 class _PendingSale {
   _PendingSale({
     required this.customerId,
     required this.customerName,
-    required this.lineSummaries,
+    required this.lines,
+    required this.discountPaise,
+    required this.chargePaise,
     required this.totalPaise,
     required this.receivedPaise,
     required this.method,
     required this.note,
     required this.occurredAt,
     required this.businessDate,
-    required this.udhaarIdempotencyKey,
-    required this.paymentIdempotencyKey,
+    required this.idempotencyKey,
   });
 
   final String customerId;
   final String customerName;
-  final List<String> lineSummaries;
+  final List<SaleLine> lines;
+  final int discountPaise;
+  final int chargePaise;
+
+  /// A preview only, computed with the server's own rounding rule. The
+  /// server recomputes it and its figure is what gets shown after saving.
   final int totalPaise;
   final int receivedPaise;
   final String method;
   final String? note;
   final DateTime occurredAt;
   final String businessDate;
-  final String udhaarIdempotencyKey;
-  final String paymentIdempotencyKey;
+  final String idempotencyKey;
 
   int get balanceDuePaise => totalPaise - receivedPaise;
 
-  bool matches({
-    required String customerId,
-    required List<String> lineSummaries,
-    required int totalPaise,
-    required int receivedPaise,
-    required String method,
-    required String? note,
-  }) =>
-      this.customerId == customerId &&
-      this.lineSummaries.length == lineSummaries.length &&
-      this.lineSummaries.asMap().entries.every((e) => lineSummaries[e.key] == e.value) &&
-      this.totalPaise == totalPaise &&
-      this.receivedPaise == receivedPaise &&
-      this.method == method &&
-      this.note == note;
+  int get cashPaise => method == 'CASH' ? receivedPaise : 0;
+
+  int get digitalPaise => method == 'DIGITAL' ? receivedPaise : 0;
+
+  /// The lines exactly as sent, the charge included as its own line.
+  List<SaleLineInput> get wireLines => [
+        for (final l in lines) l.toInput(),
+        if (chargePaise > 0)
+          SaleLine(name: kAdditionalChargeLine, qtyMilli: kMilliPerUnit, unit: '', ratePaise: chargePaise)
+              .toInput(),
+      ];
+
+  /// Same attempt iff every field the server hashes is the same. Comparing
+  /// the total alone is not enough: "₹100 off plus a ₹100 charge" and
+  /// "neither" have the same total but a different body, and reusing the
+  /// key for them would be a 409, not a replay.
+  bool matches(_PendingSale other) =>
+      customerId == other.customerId &&
+      lines.length == other.lines.length &&
+      [
+        for (var i = 0; i < lines.length; i++)
+          lines[i].name == other.lines[i].name &&
+              lines[i].qtyMilli == other.lines[i].qtyMilli &&
+              lines[i].unit == other.lines[i].unit &&
+              lines[i].ratePaise == other.lines[i].ratePaise,
+      ].every((same) => same) &&
+      discountPaise == other.discountPaise &&
+      chargePaise == other.chargePaise &&
+      receivedPaise == other.receivedPaise &&
+      method == other.method &&
+      note == other.note;
 }
 
-/// The "New Sale" multi-item bill form, matching the reference app's manual
-/// entry screen. No Items/product backend exists, so each line is a
-/// free-text description + integer qty + rate — the same convention the
-/// ledger's own `note` field already uses server-side.
+/// New Sale, laid out as the reference's manual bill form.
 ///
-/// Save composes two of the app's existing real money primitives rather
-/// than inventing a new backend call: it always posts the sale
-/// (`recordUdhaar(total)`), then — only if something was received — posts
-/// the payment too (`recordPayment(received)`). A fully-paid cash sale nets
-/// to a zero balance change, but both ledger sides are genuinely written, so
-/// the customer's ledger and the balance-due shown here always agree.
+/// Save posts ONE `POST /v1/sales` (owner decision D-043): one SALE
+/// transaction with its lines, a discount, and a split settlement — the
+/// received part as cash or digital, the rest as udhaar on the party's
+/// khata. The server computes every amount and allocates the bill number;
+/// what this screen shows before saving is a preview using the server's own
+/// rounding rule. Nothing is written until the read-back sheet is confirmed
+/// (CLAUDE.md rule 5).
+///
+/// Quantities are integer milli-units (`1.5 kg` = 1500), sent as the decimal
+/// string `"1.500"` — never a double.
 class NewSaleScreen extends StatefulWidget {
   const NewSaleScreen({
     super.key,
     required this.ledgerRepository,
     required this.accessToken,
-    required this.activityStore,
+    required this.itemsStore,
     required this.onSaved,
     required this.onBack,
+    this.onDataChanged,
     this.voiceFallbackNote = false,
   });
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
-  final RecentActivityStore activityStore;
+  final ItemsStore itemsStore;
 
-  /// Called after both real writes (the sale, and the payment if any was
-  /// received) have confirmed — carries what was just saved so the caller
-  /// can show the invoice preview without re-fetching it.
-  final void Function(String customerName, List<String> lineSummaries, int totalPaise) onSaved;
+  /// Called once the server has confirmed the sale, with the sale exactly as
+  /// the server stored it (bill number, amounts and lines all the server's).
+  final void Function(ActivityEntry entry) onSaved;
   final VoidCallback onBack;
 
-  /// True when reached via the voice-recording screen's "Done" — there is
-  /// no real transcription, so this shows an honest note that the fields
-  /// below are empty and need typing, rather than silently looking like a
-  /// bill that failed to fill in.
+  /// Something server-side changed (a customer was created) even though no
+  /// sale has been saved yet — lets lists elsewhere refresh.
+  final VoidCallback? onDataChanged;
+
+  /// True when reached from the voice screen's Done: nothing was
+  /// transcribed, so the form says plainly that it is empty on purpose.
   final bool voiceFallbackNote;
 
   @override
@@ -150,30 +132,43 @@ class NewSaleScreen extends StatefulWidget {
 }
 
 class _NewSaleScreenState extends State<NewSaleScreen> {
-  String? _customerId;
-  String? _customerName;
-
-  final List<_LineItem> _lines = [_LineItem()];
+  final _partyController = TextEditingController();
+  final _partyFocus = FocusNode();
+  final _phoneController = TextEditingController();
   final _discountController = TextEditingController();
   final _chargeController = TextEditingController();
   final _receivedController = TextEditingController();
   final _noteController = TextEditingController();
 
-  _Method _method = _Method.cash;
-  _Step _step = _Step.entry;
-  _PendingSale? _pending;
-  bool _udhaarPosted = false;
-  bool _paymentPosted = false;
+  late final Future<List<CustomerSummary>> _customers =
+      widget.ledgerRepository.listCustomers(widget.accessToken);
 
-  bool _submitting = false;
-  String? _errorMessageHi;
-  String? _errorMessageEn;
+  CustomerSummary? _party;
+  bool _showPhone = false;
+  bool _showDiscount = false;
+  bool _showCharge = false;
+  bool _receivedAll = false;
+  String _method = 'CASH';
+  final List<SaleLine> _lines = [];
+
+  bool _creatingParty = false;
+  String? _newPartyKeyFor;
+  String? _newPartyKey;
+  String? _formError;
+
+  _PendingSale? _pending;
+
+  @override
+  void initState() {
+    super.initState();
+    _partyFocus.addListener(() => setState(() {}));
+  }
 
   @override
   void dispose() {
-    for (final line in _lines) {
-      line.dispose();
-    }
+    _partyController.dispose();
+    _partyFocus.dispose();
+    _phoneController.dispose();
     _discountController.dispose();
     _chargeController.dispose();
     _receivedController.dispose();
@@ -181,197 +176,939 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
     super.dispose();
   }
 
-  int get _lineTotalPaise => _lines.fold(0, (sum, l) => sum + l.lineTotalPaise);
+  // ------------------------------------------------------------- amounts
 
-  int _parsedAmount(TextEditingController controller) {
+  int? _amountOf(TextEditingController controller) {
     final text = controller.text.trim();
     if (text.isEmpty) return 0;
     try {
       return parseRupeesToPaise(text);
     } on MoneyError {
-      return 0;
+      return null;
     }
   }
 
-  int get _totalPaise {
-    final raw = _lineTotalPaise - _parsedAmount(_discountController) + _parsedAmount(_chargeController);
-    return raw < 0 ? 0 : raw;
+  int get _subtotalPaise => _lines.fold(0, (sum, l) => sum + l.amountPaise);
+
+  int? get _totalPaise {
+    final discount = _showDiscount ? _amountOf(_discountController) : 0;
+    final charge = _showCharge ? _amountOf(_chargeController) : 0;
+    if (discount == null || charge == null) return null;
+    return _subtotalPaise - discount + charge;
   }
 
-  Future<void> _pickParty() async {
-    final selected = await Navigator.of(context).push<CustomerSummary>(
-      MaterialPageRoute(
-        builder: (_) => CustomerListScreen(
-          ledgerRepository: widget.ledgerRepository,
-          accessToken: widget.accessToken,
-          title: 'Party chunein',
-          onSelectCustomer: (customer) => Navigator.pop(context, customer),
-          onAddCustomer: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => AddCustomerScreen(
-                ledgerRepository: widget.ledgerRepository,
-                accessToken: widget.accessToken,
-                onSaved: () => Navigator.pop(context),
-                onBack: () => Navigator.pop(context),
+  int? get _receivedPaise {
+    if (_receivedAll) return _totalPaise;
+    return _amountOf(_receivedController);
+  }
+
+  // --------------------------------------------------------------- party
+
+  void _selectParty(CustomerSummary customer) {
+    setState(() {
+      _party = customer;
+      _partyController.text = customer.name;
+      _formError = null;
+    });
+    _partyFocus.unfocus();
+  }
+
+  /// Creating a customer is a real write, so it only happens when the
+  /// shopkeeper explicitly picks "add as new customer" — never as a side
+  /// effect of typing. The key is reused for an identical retry, exactly
+  /// like `AddCustomerScreen`.
+  Future<void> _createParty(String name) async {
+    final phone = _phoneController.text.replaceAll(RegExp(r'\D'), '');
+    final identity = '$name|$phone';
+    if (_newPartyKeyFor != identity) {
+      _newPartyKeyFor = identity;
+      _newPartyKey = newIdempotencyKey();
+    }
+    setState(() {
+      _creatingParty = true;
+      _formError = null;
+    });
+    try {
+      final result = await widget.ledgerRepository.createCustomer(
+        accessToken: widget.accessToken,
+        name: name,
+        phone: phone.isEmpty ? null : phone,
+        idempotencyKey: _newPartyKey!,
+      );
+      widget.onDataChanged?.call();
+      _selectParty(CustomerSummary(
+        id: result.customerId,
+        name: name,
+        phone: phone.isEmpty ? null : phone,
+        balancePaise: 0,
+      ));
+    } on ApiException catch (e) {
+      setState(() => _formError = e.messageHi);
+    } catch (e) {
+      setState(() => _formError = 'Customer nahi ban paya. Dobara koshish karein.');
+    } finally {
+      if (mounted) setState(() => _creatingParty = false);
+    }
+  }
+
+  // --------------------------------------------------------------- items
+
+  Future<void> _editLine({int? index}) async {
+    final line = await showModalBottomSheet<SaleLine?>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _LineEditorSheet(
+        itemsStore: widget.itemsStore,
+        initial: index == null ? null : _lines[index],
+      ),
+    );
+    if (line == null || !mounted) return;
+    setState(() {
+      if (index == null) {
+        _lines.add(line);
+      } else {
+        _lines[index] = line;
+      }
+      if (_receivedAll) _syncReceivedAll();
+      _formError = null;
+    });
+  }
+
+  void _syncReceivedAll() {
+    final total = _totalPaise;
+    _receivedController.text = total == null || total <= 0 ? '' : formatPaiseAsRupees(total);
+  }
+
+  // ---------------------------------------------------------------- save
+
+  void _onSavePressed() {
+    final party = _party;
+    final total = _totalPaise;
+    final received = _receivedPaise;
+    String? error;
+    if (party == null) {
+      error = 'Party chunein — list se, ya naya customer jodein';
+    } else if (_lines.isEmpty) {
+      error = 'Kam se kam ek item jodein';
+    } else if (total == null || received == null) {
+      error = 'Sahi rashi likhein, jaise 500 ya 500.50';
+    } else if (total <= 0) {
+      error = 'Total 0 se zyada hona chahiye — discount total se zyada hai';
+    } else if (received > total) {
+      error = 'Received rashi total se zyada nahi ho sakti';
+    }
+    if (error != null) {
+      setState(() => _formError = error);
+      return;
+    }
+
+    final noteText = _noteController.text.trim();
+    final draft = _PendingSale(
+      customerId: party!.id,
+      customerName: party.name,
+      lines: List.unmodifiable(_lines),
+      discountPaise: _showDiscount ? (_amountOf(_discountController) ?? 0) : 0,
+      chargePaise: _showCharge ? (_amountOf(_chargeController) ?? 0) : 0,
+      totalPaise: total!,
+      receivedPaise: received!,
+      method: _method,
+      note: noteText.isEmpty ? null : noteText,
+      occurredAt: DateTime.now(),
+      businessDate: businessDateNowIst(),
+      idempotencyKey: newIdempotencyKey(),
+    );
+
+    // Reuse the frozen attempt — key, clock reading and all — when nothing
+    // material changed since the last try; an earlier attempt may have
+    // committed with only its response lost.
+    final existing = _pending;
+    if (existing != null && existing.matches(draft)) {
+      _confirm(existing);
+    } else {
+      _pending = draft;
+      _confirm(draft);
+    }
+    setState(() => _formError = null);
+  }
+
+  Future<void> _confirm(_PendingSale pending) async {
+    final saved = await showModalBottomSheet<ActivityEntry>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      builder: (_) => _ConfirmSaleSheet(pending: pending, onConfirm: () => _post(pending)),
+    );
+    if (saved != null && mounted) widget.onSaved(saved);
+  }
+
+  /// Returns the sale as the server stored it, or throws [_SaveError] for
+  /// the sheet to show.
+  Future<ActivityEntry> _post(_PendingSale pending) async {
+    final SaleRecord sale;
+    try {
+      sale = await widget.ledgerRepository.createSale(
+        accessToken: widget.accessToken,
+        customerId: pending.customerId,
+        lines: pending.wireLines,
+        discountPaise: pending.discountPaise,
+        cashPaise: pending.cashPaise,
+        digitalPaise: pending.digitalPaise,
+        note: pending.note,
+        occurredAt: pending.occurredAt,
+        businessDate: pending.businessDate,
+        idempotencyKey: pending.idempotencyKey,
+      );
+    } on ApiException catch (e) {
+      throw _SaveError(
+        e.code == 'IDEMPOTENCY_CONFLICT'
+            ? 'Yeh entry pehle se alag jaankari ke saath save hai. Dobara koshish karein.'
+            : e.messageHi,
+        e.messageEn,
+      );
+    } on ApiProtocolException catch (e) {
+      throw _SaveError('Server se baat nahi ho payi.', '$e');
+    } catch (e) {
+      throw _SaveError(
+        'Network se baat nahi ho payi. Dobara Save dabayein — agar bill save ho chuka hai '
+        'to dobara nahi banega.',
+        '$e',
+      );
+    }
+
+    // The local Items list is a session convenience (no inventory backend
+    // yet); it only follows a sale the server has confirmed.
+    widget.itemsStore.recordSale(pending.lines);
+    return ActivityEntry.fromSale(sale);
+  }
+
+  // ------------------------------------------------------------------ UI
+
+  @override
+  Widget build(BuildContext context) {
+    final today = DateTime.now();
+    final total = _totalPaise;
+    final received = _receivedPaise;
+    final balance = (total != null && received != null) ? total - received : null;
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), tooltip: 'Back', onPressed: widget.onBack),
+        title: const Text('New Sale'),
+        actions: [
+          // The server allocates the bill number when the sale is saved; a
+          // number guessed here could be wrong (another device, a retry).
+          const _HeaderPill(icon: Icons.tag_rounded, label: 'Auto'),
+          const SizedBox(width: BahiSpacing.sm),
+          _HeaderPill(
+            label: '${today.day.toString().padLeft(2, '0')}/${today.month.toString().padLeft(2, '0')}/${today.year}',
+          ),
+          const SizedBox(width: BahiSpacing.md),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: BahiSpacing.xl),
+        children: [
+          if (widget.voiceFallbackNote) _voiceNote(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.md, BahiSpacing.md, 0),
+            child: _partySection(),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(BahiSpacing.md),
+            child: _itemsCard(),
+          ),
+          _totalsSection(total, balance),
+          const SizedBox(height: BahiSpacing.md),
+          _paymentTypeRow(),
+          Padding(
+            padding: const EdgeInsets.all(BahiSpacing.md),
+            child: TextField(
+              controller: _noteController,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(labelText: 'Note', hintText: 'Optional'),
+            ),
+          ),
+        ],
+      ),
+      // The validation message sits right above Save rather than at the end
+      // of a long form, where it would be off-screen exactly when needed.
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            child: _formError == null
+                ? const SizedBox(width: double.infinity)
+                : Container(
+                    width: double.infinity,
+                    color: BahiColors.moneyOut.withValues(alpha: 0.08),
+                    padding: const EdgeInsets.symmetric(horizontal: BahiSpacing.md, vertical: 10),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline, color: BahiColors.moneyOut, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(_formError!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          BahiBottomActions(
+            secondary: OutlinedButton.icon(
+              onPressed: () => showComingSoon(context, 'Aawaz se bill bharna'),
+              icon: const Icon(Icons.mic_none_rounded),
+              label: const Text('Voice'),
+            ),
+            primary: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+              onPressed: _creatingParty ? null : _onSavePressed,
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('Save'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceNote() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 0),
+      padding: const EdgeInsets.all(BahiSpacing.md),
+      decoration: BoxDecoration(
+        color: BahiColors.attention.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: const Text(
+        'Aawaz se bill abhi nahi bharta — yeh form khaali hai. Neeche details khud bharein.',
+        style: TextStyle(fontSize: 15, color: BahiColors.ink),
+      ),
+    );
+  }
+
+  Widget _partySection() {
+    final query = _partyController.text.trim();
+    final showSuggestions = _partyFocus.hasFocus && _party == null && query.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _partyController,
+          focusNode: _partyFocus,
+          textCapitalization: TextCapitalization.words,
+          onChanged: (_) => setState(() => _party = null),
+          decoration: InputDecoration(
+            labelText: 'Party name *',
+            suffixIcon: _creatingParty
+                ? const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : (_party != null ? const Icon(Icons.check_circle, color: BahiColors.brand) : null),
+          ),
+        ),
+        if (showSuggestions) _suggestions(query),
+        if (_showPhone && _party == null) ...[
+          const SizedBox(height: BahiSpacing.sm),
+          TextField(
+            controller: _phoneController,
+            keyboardType: TextInputType.phone,
+            maxLength: 10,
+            decoration: const InputDecoration(labelText: 'Phone (naye customer ke liye)', counterText: ''),
+          ),
+        ],
+        const SizedBox(height: BahiSpacing.sm),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (_party != null)
+              Expanded(
+                child: Text(
+                  _party!.balancePaise == 0
+                      ? 'Purana balance: ₹0'
+                      : 'Purana balance: ₹${formatPaiseAsRupees(_party!.balancePaise.abs())}'
+                          '${_party!.balancePaise > 0 ? ' (aapko milega)' : ' (aapko dena hoga)'}',
+                  style: const TextStyle(fontSize: 14, color: BahiColors.muted),
+                ),
+              ),
+            if (_party == null && !_showPhone)
+              BahiPill(
+                label: '+ Phone',
+                style: BahiPillStyle.outlined,
+                dense: true,
+                onPressed: () => setState(() => _showPhone = true),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _suggestions(String query) {
+    return FutureBuilder<List<CustomerSummary>>(
+      future: _customers,
+      builder: (context, snapshot) {
+        final lower = query.toLowerCase();
+        final matches = snapshot.hasData
+            ? snapshot.data!.where((c) => c.name.toLowerCase().contains(lower)).take(5).toList()
+            : const <CustomerSummary>[];
+        final exact = matches.any((c) => c.name.toLowerCase() == lower);
+        return Card(
+          margin: const EdgeInsets.only(top: 6),
+          child: Column(
+            children: [
+              if (snapshot.connectionState != ConnectionState.done)
+                const Padding(padding: EdgeInsets.all(12), child: LinearProgressIndicator()),
+              if (snapshot.hasError)
+                const ListTile(
+                  dense: true,
+                  title: Text('Customers load nahi hue', style: TextStyle(color: BahiColors.moneyOut)),
+                ),
+              for (final c in matches)
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: BahiColors.brandTint,
+                    child: Text(
+                      c.name.isEmpty ? '?' : c.name.characters.first.toUpperCase(),
+                      style: const TextStyle(color: BahiColors.brand),
+                    ),
+                  ),
+                  title: Text(c.name),
+                  subtitle: c.phone != null ? Text(c.phone!) : null,
+                  onTap: () => _selectParty(c),
+                ),
+              if (!exact)
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: BahiColors.brand,
+                    child: Icon(Icons.person_add_alt_1, color: Colors.white, size: 20),
+                  ),
+                  title: Text('Naya customer jodein: "$query"'),
+                  subtitle: const Text('Khate mein naya customer banega'),
+                  onTap: _creatingParty ? null : () => _createParty(query),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _itemsCard() {
+    return Card(
+      child: Column(
+        children: [
+          for (var i = 0; i < _lines.length; i++) ...[
+            _lineRow(i),
+            const Divider(height: 1, color: BahiColors.cardBorder),
+          ],
+          InkWell(
+            onTap: () => _editLine(),
+            borderRadius: BorderRadius.circular(18),
+            child: const SizedBox(
+              height: 60,
+              child: Center(
+                child: Text(
+                  '+ Add item',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: BahiColors.brand),
+                ),
               ),
             ),
           ),
-          onBack: () => Navigator.pop(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _lineRow(int index) {
+    final line = _lines[index];
+    final isNew = widget.itemsStore.findByName(line.name) == null;
+    return Dismissible(
+      key: ObjectKey(line),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: BahiSpacing.lg),
+        color: BahiColors.moneyOut.withValues(alpha: 0.12),
+        child: const Icon(Icons.delete_outline, color: BahiColors.moneyOut),
+      ),
+      onDismissed: (_) => setState(() {
+        _lines.removeAt(index);
+        if (_receivedAll) _syncReceivedAll();
+      }),
+      child: InkWell(
+        onTap: () => _editLine(index: index),
+        child: Padding(
+          padding: const EdgeInsets.all(BahiSpacing.md),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(line.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        if (isNew) const BahiChip('New item', dot: true),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${line.qtyLabel} × ₹${formatPaiseAsRupees(line.ratePaise)}',
+                      style: const TextStyle(fontSize: 16, color: BahiColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '₹${formatPaiseAsRupees(line.amountPaise)}',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const Text('Tax (0%)', style: TextStyle(fontSize: 14, color: BahiColors.muted)),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
-    if (selected != null) {
-      setState(() {
-        _customerId = selected.id;
-        _customerName = selected.name;
-      });
-    }
   }
 
-  void _addLine() => setState(() => _lines.add(_LineItem()));
-
-  void _removeLine(int index) {
-    setState(() {
-      _lines[index].dispose();
-      _lines.removeAt(index);
-    });
+  Widget _totalsSection(int? total, int? balance) {
+    return Container(
+      color: BahiColors.brandTint.withValues(alpha: 0.55),
+      padding: const EdgeInsets.all(BahiSpacing.md),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (!_showDiscount)
+                BahiPill(
+                  label: '+ Discount',
+                  style: BahiPillStyle.outlined,
+                  dense: true,
+                  onPressed: () => setState(() => _showDiscount = true),
+                ),
+              const SizedBox(width: BahiSpacing.sm),
+              if (!_showCharge)
+                BahiPill(
+                  label: '+ Additional charge',
+                  style: BahiPillStyle.outlined,
+                  dense: true,
+                  onPressed: () => setState(() => _showCharge = true),
+                ),
+            ],
+          ),
+          if (_showDiscount)
+            _amountRow('Discount', _discountController, onRemove: () {
+              _discountController.clear();
+              setState(() => _showDiscount = false);
+            }),
+          if (_showCharge)
+            _amountRow('Additional charge', _chargeController, onRemove: () {
+              _chargeController.clear();
+              setState(() => _showCharge = false);
+            }),
+          const SizedBox(height: BahiSpacing.sm),
+          _valueRow('Total amount', total == null ? '—' : formatPaiseAsRupees(total), bold: true),
+          Row(
+            children: [
+              Checkbox(
+                value: _receivedAll,
+                onChanged: (v) => setState(() {
+                  _receivedAll = v ?? false;
+                  if (_receivedAll) {
+                    _syncReceivedAll();
+                  } else {
+                    _receivedController.clear();
+                  }
+                }),
+              ),
+              const Expanded(child: Text('Received', style: TextStyle(fontSize: 18))),
+              SizedBox(
+                width: 150,
+                child: TextField(
+                  controller: _receivedController,
+                  enabled: !_receivedAll,
+                  textAlign: TextAlign.end,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  decoration: _underlineDecoration(),
+                ),
+              ),
+            ],
+          ),
+          _valueRow(
+            'Balance due',
+            balance == null ? '—' : formatPaiseAsRupees(balance),
+            bold: true,
+            color: BahiColors.brand,
+          ),
+        ],
+      ),
+    );
   }
 
-  void _goToPreview() {
-    final customerId = _customerId;
-    final customerName = _customerName;
-    if (customerId == null || customerName == null) {
-      setState(() {
-        _errorMessageHi = 'Party chunein';
-        _errorMessageEn = null;
-      });
-      return;
-    }
-    final validLines = _lines.where((l) => l.isValid).toList();
-    if (validLines.isEmpty) {
-      setState(() {
-        _errorMessageHi = 'Kam se kam ek item likhein (naam aur quantity)';
-        _errorMessageEn = null;
-      });
-      return;
-    }
-    final total = _totalPaise;
-    final received = _parsedAmount(_receivedController);
-    if (received > total) {
-      setState(() {
-        _errorMessageHi = 'Received rashi total se zyada nahi ho sakti';
-        _errorMessageEn = null;
-      });
-      return;
-    }
+  InputDecoration _underlineDecoration() => const InputDecoration(
+        prefixText: '₹  ',
+        filled: false,
+        isDense: true,
+        contentPadding: EdgeInsets.symmetric(vertical: 8),
+        border: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.muted)),
+        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.cardBorder)),
+        focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.brand, width: 2)),
+      );
 
-    final lineSummaries = [for (final l in validLines) '${l.qty}x ${l.description}'];
-    final method = _method == _Method.cash ? 'CASH' : 'DIGITAL';
-    final noteText = _noteController.text.trim();
-    final note = noteText.isEmpty ? null : noteText;
+  Widget _amountRow(String label, TextEditingController controller, {required VoidCallback onRemove}) {
+    return Padding(
+      padding: const EdgeInsets.only(top: BahiSpacing.sm),
+      child: Row(
+        children: [
+          IconButton(icon: const Icon(Icons.close, size: 20), tooltip: 'Hatayein', onPressed: onRemove),
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 18))),
+          SizedBox(
+            width: 150,
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              textAlign: TextAlign.end,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {
+                if (_receivedAll) _syncReceivedAll();
+              }),
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              decoration: _underlineDecoration(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-    final existing = _pending;
-    final reused = existing != null &&
-        existing.matches(
-          customerId: customerId,
-          lineSummaries: lineSummaries,
-          totalPaise: total,
-          receivedPaise: received,
-          method: method,
-          note: note,
-        );
+  Widget _valueRow(String label, String value, {bool bold = false, Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: BahiSpacing.sm),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 18, fontWeight: bold ? FontWeight.w700 : FontWeight.w400, color: color),
+            ),
+          ),
+          SizedBox(
+            width: 150,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Text('₹', style: TextStyle(fontSize: 18, color: BahiColors.muted)),
+                    Expanded(
+                      child: Text(
+                        value,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const BahiDashedLine(color: BahiColors.muted),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-    final pending = reused
-        ? existing
-        : _PendingSale(
-            customerId: customerId,
-            customerName: customerName,
-            lineSummaries: lineSummaries,
-            totalPaise: total,
-            receivedPaise: received,
-            method: method,
-            note: note,
-            occurredAt: DateTime.now(),
-            businessDate: businessDateNowIst(),
-            udhaarIdempotencyKey: newIdempotencyKey(),
-            paymentIdempotencyKey: newIdempotencyKey(),
-          );
+  Widget _paymentTypeRow() {
+    return Container(
+      color: BahiColors.card,
+      padding: const EdgeInsets.symmetric(horizontal: BahiSpacing.md, vertical: 4),
+      child: Row(
+        children: [
+          const Expanded(child: Text('Payment type', style: TextStyle(fontSize: 18, color: BahiColors.muted))),
+          PopupMenuButton<String>(
+            initialValue: _method,
+            onSelected: (m) => setState(() => _method = m),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'CASH', child: Text('Cash')),
+              PopupMenuItem(value: 'DIGITAL', child: Text('Digital / UPI')),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Row(
+                children: [
+                  Text(
+                    _method == 'CASH' ? 'Cash' : 'Digital / UPI',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const Icon(Icons.arrow_drop_down),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
+class _HeaderPill extends StatelessWidget {
+  const _HeaderPill({this.icon, required this.label});
+  final IconData? icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: BahiColors.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: BahiColors.cardBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[Icon(icon, size: 16, color: BahiColors.muted), const SizedBox(width: 4)],
+          Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Add / edit one bill line: name (with suggestions from the Items list),
+/// quantity (up to 3 decimals, held as milli-units), unit, rate.
+class _LineEditorSheet extends StatefulWidget {
+  const _LineEditorSheet({required this.itemsStore, this.initial});
+
+  final ItemsStore itemsStore;
+  final SaleLine? initial;
+
+  @override
+  State<_LineEditorSheet> createState() => _LineEditorSheetState();
+}
+
+class _LineEditorSheetState extends State<_LineEditorSheet> {
+  late final _name = TextEditingController(text: widget.initial?.name);
+  late final _qty = TextEditingController(
+    text: widget.initial == null ? '1' : widget.initial!.qtyText,
+  );
+  late final _rate = TextEditingController(
+    text: widget.initial == null ? '' : formatPaiseAsRupees(widget.initial!.ratePaise),
+  );
+  late String _unit = widget.initial?.unit ?? '';
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _qty.dispose();
+    _rate.dispose();
+    super.dispose();
+  }
+
+  void _pickItem(String name) {
+    final item = widget.itemsStore.findByName(name);
     setState(() {
-      _pending = pending;
-      if (!reused) {
-        _udhaarPosted = false;
-        _paymentPosted = false;
+      _name.text = name;
+      if (item != null) {
+        _unit = item.unit;
+        _rate.text = formatPaiseAsRupees(item.salePricePaise);
       }
-      _errorMessageHi = null;
-      _errorMessageEn = null;
-      _step = _Step.preview;
     });
   }
 
-  Future<void> _save() async {
-    final pending = _pending!;
-    final itemsNote = pending.lineSummaries.join(', ');
-    final note = pending.note != null ? '$itemsNote — ${pending.note}' : itemsNote;
+  int? _qtyMilli() {
+    try {
+      return parseQuantityToMilli(_qty.text.trim());
+    } on QuantityError {
+      return null;
+    }
+  }
 
+  int? _ratePaise() {
+    try {
+      return parseRupeesToPaise(_rate.text.trim());
+    } on MoneyError {
+      return null;
+    }
+  }
+
+  /// The line amount, or null if qty × rate is out of range.
+  int? _amount(int qtyMilli, int rate) {
+    try {
+      return lineAmountPaise(qtyMilli, rate);
+    } on QuantityError {
+      return null;
+    }
+  }
+
+  void _submit() {
+    final name = _name.text.trim();
+    final qty = _qtyMilli();
+    final rate = _ratePaise();
+    if (name.isEmpty) {
+      setState(() => _error = 'Item ka naam likhein');
+    } else if (name.length > 200) {
+      setState(() => _error = 'Item ka naam 200 akshar se chhota rakhein');
+    } else if (qty == null || qty <= 0) {
+      setState(() => _error = 'Quantity sahi likhein, jaise 2 ya 1.5 (3 decimal tak)');
+    } else if (rate == null || rate <= 0) {
+      setState(() => _error = 'Sahi rate likhein, jaise 110 ya 110.50');
+    } else if (_amount(qty, rate) == null) {
+      setState(() => _error = 'Quantity × rate bahut bada hai');
+    } else {
+      Navigator.pop(context, SaleLine(name: name, qtyMilli: qty, unit: _unit, ratePaise: rate));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _name.text.trim().toLowerCase();
+    final suggestions = query.isEmpty
+        ? const <String>[]
+        : widget.itemsStore.items
+            .where((i) => i.name.toLowerCase().contains(query) && i.name.toLowerCase() != query)
+            .map((i) => i.name)
+            .take(4)
+            .toList();
+    final qty = _qtyMilli();
+    final rate = _ratePaise();
+    final amount = (qty == null || rate == null || qty < 0 || rate < 0) ? null : _amount(qty, rate);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.initial == null ? 'Item jodein' : 'Item badlein',
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: BahiSpacing.md),
+            TextField(
+              controller: _name,
+              autofocus: widget.initial == null,
+              textCapitalization: TextCapitalization.words,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Item ka naam'),
+            ),
+            if (suggestions.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final s in suggestions) ActionChip(label: Text(s), onPressed: () => _pickItem(s)),
+                ],
+              ),
+            const SizedBox(height: BahiSpacing.md),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _qty,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(labelText: 'Quantity'),
+                  ),
+                ),
+                const SizedBox(width: BahiSpacing.sm),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _unit,
+                    decoration: const InputDecoration(labelText: 'Unit'),
+                    items: [
+                      for (final u in kUnitOptions) DropdownMenuItem(value: u, child: Text(unitDisplayName(u))),
+                    ],
+                    onChanged: (u) => setState(() => _unit = u ?? ''),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: BahiSpacing.md),
+            TextField(
+              controller: _rate,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(labelText: _unit.isEmpty ? 'Rate (₹)' : 'Rate (₹ per $_unit)'),
+            ),
+            const SizedBox(height: BahiSpacing.md),
+            Text(
+              amount == null ? 'Amount: —' : 'Amount: ₹${formatPaiseAsRupees(amount)}',
+              textAlign: TextAlign.end,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: BahiSpacing.sm),
+              Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+            ],
+            const SizedBox(height: BahiSpacing.md),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+              onPressed: _submit,
+              child: Text(widget.initial == null ? 'Item jodein' : 'Update karein'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SaveError implements Exception {
+  const _SaveError(this.messageHi, this.messageEn);
+  final String messageHi;
+  final String? messageEn;
+}
+
+/// The read-back (CLAUDE.md rule 5): exactly what will be written, then
+/// Confirm. The sheet cannot be swiped away mid-save.
+class _ConfirmSaleSheet extends StatefulWidget {
+  const _ConfirmSaleSheet({required this.pending, required this.onConfirm});
+
+  final _PendingSale pending;
+  final Future<ActivityEntry> Function() onConfirm;
+
+  @override
+  State<_ConfirmSaleSheet> createState() => _ConfirmSaleSheetState();
+}
+
+class _ConfirmSaleSheetState extends State<_ConfirmSaleSheet> {
+  bool _submitting = false;
+  String? _errorHi;
+  String? _errorEn;
+
+  Future<void> _confirm() async {
     setState(() {
       _submitting = true;
-      _errorMessageHi = null;
-      _errorMessageEn = null;
+      _errorHi = null;
+      _errorEn = null;
     });
     try {
-      if (!_udhaarPosted) {
-        await widget.ledgerRepository.recordUdhaar(
-          accessToken: widget.accessToken,
-          customerId: pending.customerId,
-          amountPaise: pending.totalPaise,
-          note: note,
-          occurredAt: pending.occurredAt,
-          businessDate: pending.businessDate,
-          idempotencyKey: pending.udhaarIdempotencyKey,
-        );
-        if (mounted) setState(() => _udhaarPosted = true);
+      final entry = await widget.onConfirm();
+      if (mounted) Navigator.pop(context, entry);
+    } on _SaveError catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorHi = e.messageHi;
+          _errorEn = e.messageEn;
+        });
       }
-      if (pending.receivedPaise > 0 && !_paymentPosted) {
-        await widget.ledgerRepository.recordPayment(
-          accessToken: widget.accessToken,
-          customerId: pending.customerId,
-          amountPaise: pending.receivedPaise,
-          method: pending.method,
-          note: note,
-          occurredAt: pending.occurredAt,
-          businessDate: pending.businessDate,
-          idempotencyKey: pending.paymentIdempotencyKey,
-        );
-        if (mounted) setState(() => _paymentPosted = true);
-      }
-
-      widget.activityStore.add(ActivityEntry(
-        id: pending.udhaarIdempotencyKey,
-        kind: 'SALE',
-        partyName: pending.customerName,
-        amountPaise: pending.totalPaise,
-        note: note,
-        businessDate: pending.businessDate,
-        createdAt: pending.occurredAt,
-        postedToLedger: true,
-      ));
-      widget.onSaved(pending.customerName, pending.lineSummaries, pending.totalPaise);
-    } on ApiException catch (e) {
-      setState(() {
-        _errorMessageHi = e.code == 'IDEMPOTENCY_CONFLICT'
-            ? 'Yeh entry pehle se alag jaankari ke saath save hai. Dobara koshish karein.'
-            : e.messageHi;
-        _errorMessageEn = e.messageEn;
-      });
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessageHi = 'Server se baat nahi ho payi. ($e)');
-    } catch (e) {
-      setState(() {
-        _errorMessageHi = 'Network se baat nahi ho payi. Dobara Save dabayein — '
-            'jo part save ho gaya hai woh dobara nahi jayega.';
-        _errorMessageEn = '$e';
-      });
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -379,176 +1116,97 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: BahiBackAppBar(
-        title: 'New Sale',
-        onBack: _step == _Step.preview ? () => setState(() => _step = _Step.entry) : widget.onBack,
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(BahiSpacing.lg),
+    final p = widget.pending;
+    Widget row(String label, String value, {bool bold = false, Color? color}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              Expanded(child: Text(label, style: TextStyle(fontSize: 17, fontWeight: bold ? FontWeight.w700 : null))),
+              Text(
+                value,
+                style: TextStyle(fontSize: 17, fontWeight: bold ? FontWeight.w700 : FontWeight.w600, color: color),
+              ),
+            ],
+          ),
+        );
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: _step == _Step.entry ? _entryStep() : _previewStep(),
+          children: [
+            const Text('Yeh save hoga', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text('${p.customerName} ke khate mein', style: const TextStyle(fontSize: 16, color: BahiColors.muted)),
+            const SizedBox(height: BahiSpacing.md),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(BahiSpacing.md),
+                child: Column(
+                  children: [
+                    for (final l in p.lines)
+                      row('${l.name}  ·  ${l.qtyLabel} × ₹${formatPaiseAsRupees(l.ratePaise)}',
+                          '₹${formatPaiseAsRupees(l.amountPaise)}'),
+                    if (p.discountPaise > 0) row('Discount', '− ₹${formatPaiseAsRupees(p.discountPaise)}'),
+                    if (p.chargePaise > 0) row('Additional charge', '+ ₹${formatPaiseAsRupees(p.chargePaise)}'),
+                    const Divider(color: BahiColors.cardBorder),
+                    row('Total', '₹${formatPaiseAsRupees(p.totalPaise)}', bold: true),
+                    if (p.receivedPaise > 0)
+                      row(
+                        'Received (${p.method == 'CASH' ? 'Cash' : 'Digital'})',
+                        '₹${formatPaiseAsRupees(p.receivedPaise)}',
+                        color: BahiColors.moneyIn,
+                      ),
+                    row(
+                      p.balanceDuePaise > 0 ? 'Udhaar (khate mein jayega)' : 'Balance due',
+                      '₹${formatPaiseAsRupees(p.balanceDuePaise)}',
+                      bold: true,
+                      color: BahiColors.brand,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: BahiSpacing.sm),
+            const Text(
+              'Khate ki entry pakki hoti hai — baad mein galti ho to nayi entry se sudhaari jaati hai.',
+              style: TextStyle(fontSize: 13, color: BahiColors.muted),
+            ),
+            if (_errorHi != null) ...[
+              const SizedBox(height: BahiSpacing.md),
+              Text(_errorHi!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16)),
+              if (_errorEn != null)
+                Text(_errorEn!, style: const TextStyle(color: BahiColors.muted, fontSize: 13)),
+            ],
+            const SizedBox(height: BahiSpacing.lg),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _submitting ? null : () => Navigator.pop(context),
+                    child: const Text('Badlein'),
+                  ),
+                ),
+                const SizedBox(width: BahiSpacing.md),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+                    onPressed: _submitting ? null : _confirm,
+                    child: _submitting
+                        ? const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Text('Confirm & Save'),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
-  }
-
-  List<Widget> _entryStep() {
-    return [
-      if (widget.voiceFallbackNote)
-        Padding(
-          padding: const EdgeInsets.only(bottom: BahiSpacing.md),
-          child: Container(
-            padding: const EdgeInsets.all(BahiSpacing.md),
-            decoration: BoxDecoration(
-              color: BahiColors.attention.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Text(
-              'Voice se bill nahi bana — abhi awaaz se likhna available nahi hai. '
-              'Neeche fields khud bharein.',
-              style: TextStyle(fontSize: 14, color: BahiColors.attention),
-            ),
-          ),
-        ),
-      Text('Party', style: Theme.of(context).textTheme.titleLarge),
-      const SizedBox(height: BahiSpacing.sm),
-      OutlinedButton(
-        onPressed: _pickParty,
-        child: Text(_customerName ?? 'Party chunein'),
-      ),
-      const SizedBox(height: BahiSpacing.lg),
-      Text('Items', style: Theme.of(context).textTheme.titleLarge),
-      const SizedBox(height: BahiSpacing.sm),
-      for (var i = 0; i < _lines.length; i++) _lineItemRow(i),
-      TextButton.icon(
-        onPressed: _addLine,
-        icon: const Icon(Icons.add),
-        label: const Text('Item jodein'),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _discountController,
-        decoration: const InputDecoration(labelText: 'Discount (₹, optional)'),
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        onChanged: (_) => setState(() {}),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _chargeController,
-        decoration: const InputDecoration(labelText: 'Additional charge (₹, optional)'),
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        onChanged: (_) => setState(() {}),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      Text(
-        'Total: ₹${formatPaiseAsRupees(_totalPaise)}',
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _receivedController,
-        decoration: const InputDecoration(labelText: 'Received (₹, optional)'),
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        onChanged: (_) => setState(() {}),
-      ),
-      const SizedBox(height: BahiSpacing.sm),
-      Text(
-        'Balance due: ₹${formatPaiseAsRupees((_totalPaise - _parsedAmount(_receivedController)).clamp(0, _totalPaise))}',
-        style: const TextStyle(fontSize: 16, color: Colors.black54),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      SegmentedButton<_Method>(
-        segments: const [
-          ButtonSegment(value: _Method.cash, label: Text('Cash')),
-          ButtonSegment(value: _Method.digital, label: Text('Digital')),
-        ],
-        selected: {_method},
-        onSelectionChanged: (selection) => setState(() => _method = selection.first),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _noteController,
-        decoration: const InputDecoration(labelText: 'Note (optional)'),
-      ),
-      if (_errorMessageHi != null) BahiErrorBlock(messageHi: _errorMessageHi!, messageEn: _errorMessageEn),
-      const SizedBox(height: BahiSpacing.lg),
-      ElevatedButton(onPressed: _goToPreview, child: const Text('Aage Dekhein')),
-    ];
-  }
-
-  Widget _lineItemRow(int index) {
-    final line = _lines[index];
-    return Padding(
-      padding: const EdgeInsets.only(bottom: BahiSpacing.sm),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 3,
-            child: TextField(
-              controller: line.descriptionController,
-              decoration: const InputDecoration(labelText: 'Item'),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-          const SizedBox(width: BahiSpacing.sm),
-          Expanded(
-            child: TextField(
-              controller: line.qtyController,
-              decoration: const InputDecoration(labelText: 'Qty'),
-              keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-          const SizedBox(width: BahiSpacing.sm),
-          Expanded(
-            flex: 2,
-            child: TextField(
-              controller: line.rateController,
-              decoration: const InputDecoration(labelText: 'Rate (₹)'),
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-          if (_lines.length > 1)
-            IconButton(
-              icon: const Icon(Icons.close),
-              tooltip: 'Hatayein',
-              onPressed: () => _removeLine(index),
-            ),
-        ],
-      ),
-    );
-  }
-
-  List<Widget> _previewStep() {
-    final pending = _pending!;
-    return [
-      BahiPreviewCard(
-        lines: [
-          Text(
-            '₹${formatPaiseAsRupees(pending.totalPaise)} ki sale ${pending.customerName} ke '
-            'naam par likhi jayegi.',
-            style: const TextStyle(fontSize: 18),
-          ),
-          Text(pending.lineSummaries.join(', '), style: const TextStyle(fontSize: 16, color: Colors.black54)),
-          if (pending.receivedPaise > 0)
-            Text(
-              '₹${formatPaiseAsRupees(pending.receivedPaise)} (${pending.method == 'CASH' ? 'Cash' : 'Digital'}) '
-              'abhi mila hua record hoga.',
-              style: const TextStyle(fontSize: 16),
-            ),
-          Text(
-            'Balance due: ₹${formatPaiseAsRupees(pending.balanceDuePaise)}',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-        ],
-      ),
-      if (_errorMessageHi != null) BahiErrorBlock(messageHi: _errorMessageHi!, messageEn: _errorMessageEn),
-      const SizedBox(height: BahiSpacing.lg),
-      BahiSpinnerButton(label: 'Save', submitting: _submitting, onPressed: _save),
-    ];
   }
 }

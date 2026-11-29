@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/api_client.dart';
 import '../core/auth_repository.dart';
+import '../core/business_profile_store.dart';
 import '../core/items_store.dart';
 import '../core/ledger_repository.dart';
 import '../core/recent_activity_store.dart';
@@ -11,10 +13,11 @@ import '../screens/bills_tab.dart';
 import '../screens/business_details_screen.dart';
 import '../screens/customer_ledger_screen.dart';
 import '../screens/customer_list_screen.dart';
-import '../screens/daybook_screen.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/daybook_screen.dart';
 import '../screens/invoice_preview_screen.dart';
 import '../screens/items_screen.dart';
+import '../screens/mock_bill_screen.dart';
 import '../screens/more_tab.dart';
 import '../screens/new_sale_screen.dart';
 import '../screens/parties_tab.dart';
@@ -23,19 +26,16 @@ import '../screens/record_udhaar_screen.dart';
 import '../screens/sale_report_screen.dart';
 import '../screens/voice_bill_intro_screen.dart';
 import '../screens/voice_recording_screen.dart';
+import 'create_bill_sheet.dart';
+import 'ui_kit.dart';
 
 /// The app's persistent chrome after sign-in: a bottom [NavigationBar] with
-/// 5 destinations (Home/Parties/Bills/Items/More) over an [IndexedStack] of
-/// their tab bodies — switching tabs never re-triggers a network fetch,
-/// since each tab's `FutureBuilder`-backed state stays alive underneath.
+/// Home / Parties / Bills / Items / More over an [IndexedStack] of their tab
+/// bodies, so switching tabs is instant and never re-fetches.
 ///
-/// Every screen that used to be its own top-level `_Screen` enum value in
-/// `app.dart` (Add Customer, Customer Ledger, Record Udhaar, Record
-/// Payment, and the new screens this redesign adds) now pushes onto a
-/// nested [Navigator] owned by this widget, so the bottom nav disappears
-/// for those screens automatically — their own `Scaffold` has no
-/// `bottomNavigationBar` — with a real slide transition instead of a
-/// `setState` swap.
+/// Every other screen pushes onto a nested [Navigator] owned here, so the
+/// bottom bar steps aside for it with a real slide transition, and back
+/// behaves as a stack.
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -56,209 +56,401 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
-  int _tabIndex = 0;
 
-  // Session-local stores for the screens that have no backend yet. Held
-  // here, one level above the tabs, so switching tabs never loses what was
-  // added — these intentionally do not survive an app restart (no new
-  // storage package in this UI-only phase).
-  final RecentActivityStore _activityStore = RecentActivityStore();
-  final ItemsStore _itemsStore = ItemsStore();
-  final SupplierStore _supplierStore = SupplierStore();
+  /// The selected tab. A notifier rather than a `setState` field because the
+  /// shell root is the nested Navigator's first route, and a route caches the
+  /// page it built — only a listener inside that page sees the change.
+  final ValueNotifier<int> _tab = ValueNotifier(0);
 
-  void _push(Widget screen) =>
-      _navKey.currentState!.push(MaterialPageRoute(builder: (_) => screen));
+  // Session-local stores for what has no backend yet. Held above the tabs so
+  // switching tabs never loses anything; deliberately not persisted (no new
+  // storage package in this UI-first phase).
+  final RecentActivityStore _activity = RecentActivityStore();
+  final ItemsStore _items = ItemsStore();
+  final SupplierStore _suppliers = SupplierStore();
+  final BusinessProfileStore _profile = BusinessProfileStore();
 
-  void _pushReplacement(Widget screen) =>
-      _navKey.currentState!.pushReplacement(MaterialPageRoute(builder: (_) => screen));
+  /// Bumped after anything is written to the server, so Home and Parties
+  /// re-fetch instead of showing a stale balance.
+  final ValueNotifier<int> _dataVersion = ValueNotifier(0);
 
-  void _pop() => _navKey.currentState!.pop();
+  bool _tutorialSeen = false;
 
-  void _popToRoot() => _navKey.currentState!.popUntil((route) => route.isFirst);
-
-  void _openCustomerLedger(String customerId, String customerName) {
-    _push(CustomerLedgerScreen(
-      ledgerRepository: widget.ledgerRepository,
-      accessToken: widget.accessToken,
-      customerId: customerId,
-      customerName: customerName,
-      onBack: _pop,
-      onRecordUdhaar: (balancePaise) => _push(RecordUdhaarScreen(
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        customerId: customerId,
-        customerName: customerName,
-        currentBalancePaise: balancePaise,
-        onSaved: _popToRoot,
-        onBack: _pop,
-      )),
-      onRecordPayment: (balancePaise) => _push(RecordPaymentScreen(
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        customerId: customerId,
-        customerName: customerName,
-        currentBalancePaise: balancePaise,
-        onSaved: _popToRoot,
-        onBack: _pop,
-      )),
-    ));
+  @override
+  void dispose() {
+    _tab.dispose();
+    _dataVersion.dispose();
+    _activity.dispose();
+    _items.dispose();
+    _suppliers.dispose();
+    _profile.dispose();
+    super.dispose();
   }
 
-  void _openAddCustomer() {
+  NavigatorState get _nav => _navKey.currentState!;
+
+  void _push(Widget screen) => _nav.push(MaterialPageRoute(builder: (_) => screen));
+
+  void _replace(Widget screen) => _nav.pushReplacement(MaterialPageRoute(builder: (_) => screen));
+
+  void _pop() => _nav.pop();
+
+  void _popToRoot() => _nav.popUntil((route) => route.isFirst);
+
+  void _changed() => _dataVersion.value++;
+
+  // ------------------------------------------------------------ customers
+
+  void _openAddParty({PartyKind kind = PartyKind.customer}) {
     _push(AddCustomerScreen(
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
-      onSaved: _popToRoot,
+      supplierStore: _suppliers,
+      startAsSupplier: kind == PartyKind.supplier,
+      onSaved: () {
+        _changed();
+        _pop();
+      },
       onBack: _pop,
     ));
   }
 
-  void _openNewSale({bool voiceFallbackNote = false}) {
-    _pushReplacementOrPush(
-      NewSaleScreen(
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        activityStore: _activityStore,
-        voiceFallbackNote: voiceFallbackNote,
-        onSaved: (customerName, lineSummaries, totalPaise) {
-          _pop();
-          _push(InvoicePreviewScreen(
-            customerName: customerName,
-            lineSummaries: lineSummaries,
-            totalPaise: totalPaise,
-            onDone: _popToRoot,
-          ));
-        },
-        onBack: _pop,
-      ),
-      replace: voiceFallbackNote,
+  /// Payments have no server list yet (F2), so the Daybook and Bills show
+  /// this session's from here. Udhaar needs no such copy: it is a SALE on the
+  /// server and `GET /v1/sales` lists it.
+  void _recordPaymentLocally(String customerName, int amountPaise, String method, String? note, String businessDate) {
+    _activity.add(ActivityEntry(
+      id: 'payment-${DateTime.now().microsecondsSinceEpoch}',
+      kind: 'PAYMENT_IN',
+      partyName: customerName,
+      amountPaise: amountPaise,
+      receivedPaise: amountPaise,
+      method: method,
+      note: note,
+      businessDate: businessDate,
+      createdAt: DateTime.now(),
+      postedToLedger: true,
+    ));
+  }
+
+  Widget _udhaarScreen(CustomerSummary customer, int balancePaise, {required VoidCallback onSaved}) {
+    return RecordUdhaarScreen(
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      customerId: customer.id,
+      customerName: customer.name,
+      currentBalancePaise: balancePaise,
+      onSaved: () {
+        _changed();
+        onSaved();
+      },
+      onBack: _pop,
     );
   }
 
-  void _pushReplacementOrPush(Widget screen, {required bool replace}) {
-    if (replace) {
-      _pushReplacement(screen);
-    } else {
-      _push(screen);
-    }
-  }
-
-  void _openVoiceBillFlow() {
-    _push(VoiceBillIntroScreen(
-      onBack: _pop,
-      onStart: () => _pushReplacement(VoiceRecordingScreen(
-        onCancel: _popToRoot,
-        onType: () => _openNewSale(),
-        onDone: () => _pushReplacement(BillProcessingScreen(
-          onFinished: () => _openNewSale(voiceFallbackNote: true),
-        )),
-      )),
-    ));
-  }
-
-  void _openDaybook() {
-    _push(DaybookScreen(
+  Widget _paymentScreen(CustomerSummary customer, int balancePaise, {required VoidCallback onSaved}) {
+    return RecordPaymentScreen(
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
-      activityStore: _activityStore,
+      customerId: customer.id,
+      customerName: customer.name,
+      currentBalancePaise: balancePaise,
+      onRecorded: (amount, method, note, date) => _recordPaymentLocally(customer.name, amount, method, note, date),
+      onSaved: () {
+        _changed();
+        onSaved();
+      },
       onBack: _pop,
-    ));
+    );
   }
 
-  void _openSaleReport() {
-    _push(SaleReportScreen(activityStore: _activityStore, onBack: _pop));
-  }
-
-  void _openBusinessDetails() {
-    _push(BusinessDetailsScreen(
-      authRepository: widget.authRepository,
+  void _openCustomerLedger(CustomerSummary customer) {
+    _push(CustomerLedgerScreen(
+      ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
+      customerId: customer.id,
+      customerName: customer.name,
+      onBack: _pop,
+      // Saving returns to a freshly rebuilt ledger rather than the stale one
+      // underneath it: replace the ledger route with a new one.
+      onRecordUdhaar: (balance) => _push(_udhaarScreen(customer, balance, onSaved: () {
+        _popToRoot();
+        _openCustomerLedger(customer);
+      })),
+      onRecordPayment: (balance) => _push(_paymentScreen(customer, balance, onSaved: () {
+        _popToRoot();
+        _openCustomerLedger(customer);
+      })),
+    ));
+  }
+
+  /// Pick a customer first, then record udhaar or a payment for them.
+  void _pickCustomerThen({required String title, required bool payment}) {
+    _push(CustomerListScreen(
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      title: title,
+      onSelectCustomer: (customer) => _push(
+        payment
+            ? _paymentScreen(customer, customer.balancePaise, onSaved: _popToRoot)
+            : _udhaarScreen(customer, customer.balancePaise, onSaved: _popToRoot),
+      ),
+      onAddCustomer: _openAddParty,
       onBack: _pop,
     ));
   }
+
+  // ---------------------------------------------------------------- sales
+
+  Widget _newSale({bool voiceFallbackNote = false}) {
+    return NewSaleScreen(
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      itemsStore: _items,
+      voiceFallbackNote: voiceFallbackNote,
+      onDataChanged: _changed,
+      onSaved: (entry) {
+        _changed();
+        _replace(_invoice(entry));
+      },
+      onBack: _pop,
+    );
+  }
+
+  Widget _invoice(ActivityEntry entry) {
+    return InvoicePreviewScreen(
+      entry: entry,
+      profile: _profile,
+      onDone: _pop,
+      onNewSale: () => _replace(_newSale()),
+    );
+  }
+
+  /// A sale from a list: the list carries no lines, so fetch the full sale
+  /// from the server before showing its invoice.
+  void _openSale(String txnId) => _push(_SaleInvoiceRoute(
+        load: () => widget.ledgerRepository.getSale(widget.accessToken, txnId),
+        builder: (sale) => _invoice(ActivityEntry.fromSale(sale)),
+        onBack: _pop,
+      ));
+
+  void _openVoice() {
+    _push(VoiceRecordingScreen(
+      onCancel: _pop,
+      onType: () => _replace(_newSale()),
+      onDone: () => _replace(BillProcessingScreen(
+        onFinished: () => _replace(_newSale(voiceFallbackNote: true)),
+      )),
+      onWatchDemo: () => showBillTutorialSheet(
+        context,
+        onStartVoice: () {},
+        onType: () => _replace(_newSale()),
+      ),
+    ));
+  }
+
+  /// "Add New Sale": the tutorial sheet the first time in a session, then
+  /// straight to the voice screen, as in the reference.
+  void _addNewSale() {
+    if (_tutorialSeen) {
+      _openVoice();
+      return;
+    }
+    _tutorialSeen = true;
+    _showTutorial();
+  }
+
+  void _showTutorial() {
+    showBillTutorialSheet(context, onStartVoice: _openVoice, onType: () => _push(_newSale()));
+  }
+
+  Future<void> _createBill() async {
+    final kind = await showCreateBillSheet(context);
+    if (kind == null || !mounted) return;
+    if (kind == kScanBillsChoice) {
+      showComingSoon(context, 'Bill scan karke record karna');
+      return;
+    }
+    if (kind == 'SALE') {
+      _push(_newSale());
+      return;
+    }
+    if (kind == 'PAYMENT_IN') {
+      _pickCustomerThen(title: 'Payment kis se mila?', payment: true);
+      return;
+    }
+    final type = billTypeFor(kind);
+    if (type == null) return;
+    _push(MockBillScreen(
+      billType: type,
+      activityStore: _activity,
+      onSaved: _pop,
+      onBack: _pop,
+    ));
+  }
+
+  // ---------------------------------------------------------------- other
+
+  void _openDaybook() => _push(DaybookScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        activityStore: _activity,
+        onBack: _pop,
+      ));
+
+  void _openSaleReport() => _push(SaleReportScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        onOpenSale: _openSale,
+        onBack: _pop,
+      ));
 
   Future<void> _signOut() async {
     await widget.authRepository.signOut();
     widget.onSignOut();
   }
 
+  // ------------------------------------------------------------------ UI
+
   @override
   Widget build(BuildContext context) {
     return Navigator(
       key: _navKey,
-      onGenerateRoute: (settings) => MaterialPageRoute(
-        settings: settings,
-        builder: (_) => _buildShellRoot(context),
-      ),
+      onGenerateRoute: (settings) => MaterialPageRoute(settings: settings, builder: (_) => _shellRoot()),
     );
   }
 
-  Widget _buildShellRoot(BuildContext context) {
+  Widget _shellRoot() {
     final tabs = [
       DashboardScreen(
         authRepository: widget.authRepository,
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
-        onAddCustomer: _openAddCustomer,
-        onRecordUdhaarNoCustomerSelected: () => _push(CustomerListScreen(
-          ledgerRepository: widget.ledgerRepository,
-          accessToken: widget.accessToken,
-          title: 'Udhaar ke liye customer chunein',
-          onSelectCustomer: (customer) => _push(RecordUdhaarScreen(
-            ledgerRepository: widget.ledgerRepository,
-            accessToken: widget.accessToken,
-            customerId: customer.id,
-            customerName: customer.name,
-            currentBalancePaise: customer.balancePaise,
-            onSaved: _popToRoot,
-            onBack: _pop,
-          )),
-          onAddCustomer: _openAddCustomer,
-          onBack: _pop,
-        )),
-        onViewAllCustomers: () => _push(CustomerListScreen(
-          ledgerRepository: widget.ledgerRepository,
-          accessToken: widget.accessToken,
-          title: 'Customers',
-          onSelectCustomer: (customer) => _openCustomerLedger(customer.id, customer.name),
-          onAddCustomer: _openAddCustomer,
-          onBack: _pop,
-        )),
-        onSelectCustomer: (customer) => _openCustomerLedger(customer.id, customer.name),
-        onNewSale: () => _openNewSale(),
-        onVoiceBill: _openVoiceBillFlow,
+        dataVersion: _dataVersion,
+        onShopLoaded: _profile.seedName,
+        onAddCustomer: _openAddParty,
+        onRecordUdhaarNoCustomerSelected: () =>
+            _pickCustomerThen(title: 'Udhaar ke liye customer chunein', payment: false),
+        onViewAllCustomers: () => _tab.value = 1,
+        onSelectCustomer: _openCustomerLedger,
+        onAddNewSale: _addNewSale,
         onDaybook: _openDaybook,
+        onSaleReport: _openSaleReport,
+        onPaymentIn: () => _pickCustomerThen(title: 'Payment kis se mila?', payment: true),
+        onItems: () => _tab.value = 3,
+        onHelp: _showTutorial,
       ),
       PartiesTab(
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
-        supplierStore: _supplierStore,
-        onSelectCustomer: (customer) => _openCustomerLedger(customer.id, customer.name),
-        onAddCustomer: _openAddCustomer,
+        supplierStore: _suppliers,
+        dataVersion: _dataVersion,
+        onSelectCustomer: _openCustomerLedger,
+        onAddParty: (kind) => _openAddParty(kind: kind),
+        onAddNewSale: _addNewSale,
       ),
       BillsTab(
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
-        activityStore: _activityStore,
+        dataVersion: _dataVersion,
+        activityStore: _activity,
+        onCreateBill: _createBill,
+        onOpenSale: _openSale,
         onSaleReport: _openSaleReport,
       ),
-      ItemsScreen(itemsStore: _itemsStore),
-      MoreTab(onBusinessDetails: _openBusinessDetails, onSignOut: _signOut),
+      ItemsScreen(itemsStore: _items),
+      MoreTab(
+        profile: _profile,
+        onBusinessDetails: () => showBusinessDetailsSheet(context, _profile),
+        onDaybook: _openDaybook,
+        onSaleReport: _openSaleReport,
+        onHelp: _showTutorial,
+        onSignOut: _signOut,
+      ),
     ];
 
-    return Scaffold(
-      body: IndexedStack(index: _tabIndex, children: tabs),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (index) => setState(() => _tabIndex = index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.people_outline), selectedIcon: Icon(Icons.people), label: 'Parties'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Bills'),
-          NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Items'),
-          NavigationDestination(icon: Icon(Icons.more_horiz), selectedIcon: Icon(Icons.more_horiz), label: 'More'),
-        ],
+    return ValueListenableBuilder<int>(
+      valueListenable: _tab,
+      builder: (context, tab, _) => Scaffold(
+        body: IndexedStack(index: tab, children: tabs),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: tab,
+          onDestinationSelected: (index) => _tab.value = index,
+          destinations: _destinations,
+        ),
       ),
     );
   }
 }
+
+/// Loads one sale, then hands it to [builder]; a real loading state and a
+/// real error with retry in between — never a blank or a stale invoice.
+class _SaleInvoiceRoute extends StatefulWidget {
+  const _SaleInvoiceRoute({required this.load, required this.builder, required this.onBack});
+
+  final Future<SaleRecord> Function() load;
+  final Widget Function(SaleRecord sale) builder;
+  final VoidCallback onBack;
+
+  @override
+  State<_SaleInvoiceRoute> createState() => _SaleInvoiceRouteState();
+}
+
+class _SaleInvoiceRouteState extends State<_SaleInvoiceRoute> {
+  late Future<SaleRecord> _sale = widget.load();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<SaleRecord>(
+      future: _sale,
+      builder: (context, snapshot) {
+        if (snapshot.hasData) return widget.builder(snapshot.data!);
+        return Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_ios_new_rounded),
+              tooltip: 'Back',
+              onPressed: widget.onBack,
+            ),
+            title: const Text('Invoice'),
+          ),
+          body: Center(
+            child: snapshot.hasError
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Bill load nahi hua.', style: TextStyle(fontSize: 17)),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () => setState(() => _sale = widget.load()),
+                        child: const Text('Dobara koshish karein'),
+                      ),
+                    ],
+                  )
+                : const CircularProgressIndicator(),
+          ),
+        );
+      },
+    );
+  }
+}
+
+const _destinations = [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
+          NavigationDestination(
+            icon: Icon(Icons.people_outline_rounded),
+            selectedIcon: Icon(Icons.people_rounded),
+            label: 'Parties',
+          ),
+          NavigationDestination(icon: Icon(Icons.swap_vert_rounded), label: 'Bills'),
+          NavigationDestination(
+            icon: Icon(Icons.view_in_ar_outlined),
+            selectedIcon: Icon(Icons.view_in_ar_rounded),
+            label: 'Items',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.grid_view_outlined),
+            selectedIcon: Icon(Icons.grid_view_rounded),
+            label: 'More',
+          ),
+];

@@ -282,6 +282,142 @@ class DashboardSummary {
       );
 }
 
+/// One line the device proposes for `POST /v1/sales` (`SaleLineIn`).
+///
+/// There is deliberately no line total here: the server computes every
+/// amount from `qtyBase` and `unitPricePaise` (half-up at the line) and
+/// never accepts a total from the client.
+class SaleLineInput {
+  const SaleLineInput({
+    required this.description,
+    required this.qtyBase,
+    this.unit,
+    required this.unitPricePaise,
+  });
+
+  final String description;
+
+  /// A decimal *string* with at most three decimals, e.g. `"1.500"` — never a
+  /// JSON number, which most clients decode to a float (docs/API.md).
+  final String qtyBase;
+  final String? unit;
+  final int unitPricePaise;
+
+  Map<String, dynamic> toJson() => {
+        'description': description,
+        'qty_base': qtyBase,
+        'unit': unit,
+        'unit_price_paise': unitPricePaise,
+      };
+}
+
+/// `SaleLineOut` — a stored line, with the total the server computed.
+class SaleLineRecord {
+  const SaleLineRecord({
+    required this.seq,
+    required this.description,
+    required this.qtyBase,
+    required this.unit,
+    required this.unitPricePaise,
+    required this.lineTotalPaise,
+  });
+
+  final int seq;
+  final String description;
+  final String qtyBase;
+  final String? unit;
+  final int unitPricePaise;
+  final int lineTotalPaise;
+
+  factory SaleLineRecord.fromJson(Map<String, dynamic> json) => SaleLineRecord(
+        seq: json['seq'] as int,
+        description: json['description'] as String,
+        qtyBase: json['qty_base'] as String,
+        unit: json['unit'] as String?,
+        unitPricePaise: json['unit_price_paise'] as int,
+        lineTotalPaise: json['line_total_paise'] as int,
+      );
+}
+
+/// `SaleSummaryOut` (from `GET /v1/sales`) and `SaleOut` (from
+/// `POST /v1/sales` and `GET /v1/sales/{id}`), in one type: `lines` is empty
+/// and `customerBalancePaise` null for a summary.
+///
+/// `billNumber` is null and `hasLines` false for udhaar recorded before
+/// itemised bills existed — those are real sales too, just without lines.
+class SaleRecord {
+  const SaleRecord({
+    required this.txnId,
+    required this.billNumber,
+    required this.customerId,
+    required this.customerName,
+    required this.totalPaise,
+    required this.discountPaise,
+    required this.cashPaise,
+    required this.digitalPaise,
+    required this.creditPaise,
+    required this.settlement,
+    required this.hasLines,
+    required this.note,
+    required this.occurredAt,
+    required this.businessDate,
+    required this.recordedAt,
+    this.lines = const [],
+    this.customerBalancePaise,
+  });
+
+  final String txnId;
+  final String? billNumber;
+  final String? customerId;
+  final String? customerName;
+  final int totalPaise;
+  final int discountPaise;
+  final int cashPaise;
+  final int digitalPaise;
+  final int creditPaise;
+
+  /// `CASH`, `DIGITAL`, `CREDIT` or `SPLIT`.
+  final String settlement;
+  final bool hasLines;
+  final String? note;
+  final String occurredAt;
+
+  /// `YYYY-MM-DD`, as the device computed it in Asia/Kolkata.
+  final String businessDate;
+  final String recordedAt;
+  final List<SaleLineRecord> lines;
+  final int? customerBalancePaise;
+
+  /// Money actually received for this bill (cash + digital).
+  int get receivedPaise => cashPaise + digitalPaise;
+
+  /// Sum of line totals before discount.
+  int get subtotalPaise => totalPaise + discountPaise;
+
+  factory SaleRecord.fromJson(Map<String, dynamic> json) => SaleRecord(
+        txnId: json['txn_id'] as String,
+        billNumber: json['bill_number'] as String?,
+        customerId: json['customer_id'] as String?,
+        customerName: json['customer_name'] as String?,
+        totalPaise: json['total_paise'] as int,
+        discountPaise: json['discount_paise'] as int,
+        cashPaise: json['cash_paise'] as int,
+        digitalPaise: json['digital_paise'] as int,
+        creditPaise: json['credit_paise'] as int,
+        settlement: json['settlement'] as String,
+        hasLines: json['has_lines'] as bool,
+        note: json['note'] as String?,
+        occurredAt: json['occurred_at'] as String,
+        businessDate: json['business_date'] as String,
+        recordedAt: json['recorded_at'] as String,
+        lines: ((json['lines'] as List?) ?? const [])
+            .cast<Map<String, dynamic>>()
+            .map(SaleLineRecord.fromJson)
+            .toList(),
+        customerBalancePaise: json['customer_balance_paise'] as int?,
+      );
+}
+
 class BahiApiClient {
   BahiApiClient({http.Client? client, String? baseUrl})
       : _client = client ?? http.Client(),
@@ -520,6 +656,74 @@ class BahiApiClient {
     return RecordTxnResult.fromJson(body);
   }
 
+  /// `POST /v1/sales` — one itemised bill as ONE server transaction with a
+  /// split settlement (D-043). Device-signed, like every money write.
+  ///
+  /// The server computes line totals, subtotal, total and the udhaar part
+  /// (`total − cash − digital`); the device only proposes quantities, prices,
+  /// a discount and how much was received. Same idempotency contract as
+  /// [recordUdhaar]: a retry must resend the identical body with the same key.
+  Future<SaleRecord> createSale({
+    required String accessToken,
+    String? customerId,
+    required List<SaleLineInput> lines,
+    int discountPaise = 0,
+    int cashPaise = 0,
+    int digitalPaise = 0,
+    String? note,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/sales',
+      {
+        'customer_id': customerId,
+        'lines': [for (final line in lines) line.toJson()],
+        'discount_paise': discountPaise,
+        'cash_paise': cashPaise,
+        'digital_paise': digitalPaise,
+        'note': note,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return SaleRecord.fromJson(body);
+  }
+
+  /// `GET /v1/sales` — newest first, optionally limited to a business-date
+  /// range (inclusive) and/or one customer.
+  Future<List<SaleRecord>> listSales(
+    String accessToken, {
+    String? from,
+    String? to,
+    String? customerId,
+    int? limit,
+  }) async {
+    final query = <String, String>{
+      'from': ?from,
+      'to': ?to,
+      'customer_id': ?customerId,
+      'limit': ?limit?.toString(),
+    };
+    final path = query.isEmpty
+        ? '/v1/sales'
+        : '/v1/sales?${Uri(queryParameters: query).query}';
+    final list = await _getJsonList(path, accessToken: accessToken);
+    return list.map(SaleRecord.fromJson).toList();
+  }
+
+  /// `GET /v1/sales/{txnId}` — one bill with its lines.
+  Future<SaleRecord> getSale(String accessToken, String txnId) async {
+    final body = await _getJson('/v1/sales/$txnId', accessToken: accessToken);
+    return SaleRecord.fromJson(body);
+  }
+
   /// `GET /v1/dashboard/summary?business_date=...` — always passed
   /// explicitly from the device's own local date, per CLAUDE.md's
   /// `business_date` rule; this method never defaults it server-side.
@@ -550,7 +754,7 @@ class BahiApiClient {
   /// `deviceKeyPair`, when given, signs exactly the bytes sent below — not a
   /// re-encoding of `payload` computed anywhere else, which could in
   /// principle disagree in field order or whitespace. Only
-  /// `createCustomer`/`recordUdhaar`/`recordPayment` pass one; every other
+  /// `createCustomer`/`recordUdhaar`/`recordPayment`/`createSale` pass one; every other
   /// caller leaves it `null` and sends no device-assertion headers at all,
   /// matching exactly which endpoints the server actually requires them on.
   Future<Map<String, dynamic>> _postJson(
