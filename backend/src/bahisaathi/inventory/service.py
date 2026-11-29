@@ -32,8 +32,15 @@ from bahisaathi.core.ids import uuid7
 from bahisaathi.core.money import MoneyError, ensure_paise
 from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
-from bahisaathi.inventory.models import UNITS, Product, StockMovement, StockReason
-from bahisaathi.ledger.models import Txn, TxnKind, TxnSource
+from bahisaathi.inventory import costing
+from bahisaathi.inventory.models import (
+    UNITS,
+    Product,
+    ProductCostState,
+    StockMovement,
+    StockReason,
+)
+from bahisaathi.ledger.models import AccountKind, LedgerLine, Txn, TxnKind, TxnSource
 
 # Shared with the ledger so every write path has one idempotency mechanism.
 from bahisaathi.ledger.service import _add_txn, _check_idempotency, _record_envelope
@@ -266,6 +273,17 @@ def create_product(
         raise AppError(
             ErrorCode.VALIDATION_FAILED, details={"field": "name", "reason": "duplicate"}
         ) from exc
+    # Opening stock has no purchase behind it, so no known cost (D-050): it is uncosted.
+    session.add(
+        ProductCostState(
+            tenant_id=tenant_id,
+            product_id=product_id,
+            costed_qty=Decimal(0),
+            costed_total_paise=0,
+            uncosted_qty=opening,
+        )
+    )
+    session.flush()
 
     txn_id = None
     if opening > 0:
@@ -529,6 +547,10 @@ def adjust_stock(
         )
 
     _lock_product_stock(session, tenant_id, product_id)
+    # Also the row every sale of this item locks, so a count cannot interleave with one.
+    state = costing.lock_states(session, tenant_id=tenant_id, product_ids=[product_id])[
+        product_id
+    ]
     if reason == StockReason.DAMAGE:
         delta = -amount
     else:
@@ -558,6 +580,28 @@ def adjust_stock(
         reason=reason,
     )
     session.add(movement)
+    # Value it (F4, D-050): units lost leave the weighted-average pool at its cost --
+    # uncosted units first, so a loss of pre-F4 stock posts nothing; units found have no
+    # known cost and join the uncosted stock.
+    value = 0
+    if delta < 0:
+        value = costing.issue(state, -delta).cogs_paise
+        if value:
+            for seq, (account, amount) in enumerate(
+                ((AccountKind.STOCK_ADJUSTMENT, value), (AccountKind.INVENTORY, -value)),
+                start=1,
+            ):
+                session.add(
+                    LedgerLine(
+                        tenant_id=tenant_id,
+                        txn_id=txn_id,
+                        seq=seq,
+                        account_kind=account,
+                        amount_paise=amount,
+                    )
+                )
+    else:
+        costing.receive_uncosted(state, delta)
     session.flush()
 
     audit.record(
@@ -571,6 +615,7 @@ def adjust_stock(
         detail={
             "reason": reason,
             "qty_change": str(delta),
+            "value_paise": value,
             "counted_qty": (hashed_qty if reason == StockReason.CORRECTION else None),
         },
     )

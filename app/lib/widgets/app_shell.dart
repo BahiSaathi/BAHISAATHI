@@ -4,8 +4,8 @@ import '../core/api_client.dart';
 import '../core/auth_repository.dart';
 import '../core/business_profile_store.dart';
 import '../core/ledger_repository.dart';
+import '../core/money.dart';
 import '../core/recent_activity_store.dart';
-import '../core/supplier_store.dart';
 import '../screens/add_customer_screen.dart';
 import '../screens/bill_processing_screen.dart';
 import '../screens/bills_tab.dart';
@@ -20,6 +20,8 @@ import '../screens/mock_bill_screen.dart';
 import '../screens/more_tab.dart';
 import '../screens/new_sale_screen.dart';
 import '../screens/parties_tab.dart';
+import '../screens/payment_out_screen.dart';
+import '../screens/purchase_screen.dart';
 import '../screens/record_payment_screen.dart';
 import '../screens/record_udhaar_screen.dart';
 import '../screens/sale_report_screen.dart';
@@ -65,7 +67,6 @@ class _AppShellState extends State<AppShell> {
   // switching tabs never loses anything; deliberately not persisted (no new
   // storage package in this UI-first phase).
   final RecentActivityStore _activity = RecentActivityStore();
-  final SupplierStore _suppliers = SupplierStore();
   final BusinessProfileStore _profile = BusinessProfileStore();
 
   /// Bumped after anything is written to the server, so Home and Parties
@@ -92,7 +93,6 @@ class _AppShellState extends State<AppShell> {
     _dataVersion.dispose();
     _activity.dispose();
     _isOwner.dispose();
-    _suppliers.dispose();
     _profile.dispose();
     super.dispose();
   }
@@ -115,7 +115,7 @@ class _AppShellState extends State<AppShell> {
     _push(AddCustomerScreen(
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
-      supplierStore: _suppliers,
+      allowSupplier: true,
       startAsSupplier: kind == PartyKind.supplier,
       onSaved: () {
         _changed();
@@ -269,6 +269,15 @@ class _AppShellState extends State<AppShell> {
       _pickCustomerThen(title: 'Payment kis se mila?', payment: true);
       return;
     }
+    // F4: purchases and Payment Out are real, server-backed screens.
+    if (kind == 'PURCHASE') {
+      _openPurchase();
+      return;
+    }
+    if (kind == 'PAYMENT_OUT') {
+      _openPaymentOut();
+      return;
+    }
     final type = billTypeFor(kind);
     if (type == null) return;
     _push(MockBillScreen(
@@ -278,6 +287,30 @@ class _AppShellState extends State<AppShell> {
       onBack: _pop,
     ));
   }
+
+  // ------------------------------------------------- purchases (F4)
+
+  void _saved(String message) {
+    _changed();
+    _pop();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _openPurchase() => _push(PurchaseScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        onSaved: (p) => _saved('Kharid save hui: ₹${formatPaiseAsRupees(p.totalPaise)}'),
+        onBack: _pop,
+      ));
+
+  void _openPaymentOut([SupplierRecord? supplier]) => _push(PaymentOutScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        isOwner: _isOwner.value,
+        supplier: supplier,
+        onSaved: () => _saved('Supplier ko payment save hua'),
+        onBack: _pop,
+      ));
 
   // ---------------------------------------------------------------- other
 
@@ -343,9 +376,9 @@ class _AppShellState extends State<AppShell> {
       PartiesTab(
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
-        supplierStore: _suppliers,
         dataVersion: _dataVersion,
         onSelectCustomer: _openCustomerLedger,
+        onSelectSupplier: _openPaymentOut,
         onAddParty: (kind) => _openAddParty(kind: kind),
         onAddNewSale: _addNewSale,
       ),

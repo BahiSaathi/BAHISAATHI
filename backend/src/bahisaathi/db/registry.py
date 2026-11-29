@@ -13,6 +13,7 @@ from bahisaathi.auth import models as auth_models
 from bahisaathi.db.base import Base
 from bahisaathi.inventory import models as inventory_models
 from bahisaathi.ledger import models as ledger_models
+from bahisaathi.purchasing import models as purchasing_models
 from bahisaathi.sync import models as sync_models
 from bahisaathi.tenancy import models as tenancy_models
 
@@ -25,4 +26,5 @@ ALL_MODEL_MODULES = (
     sync_models,
     ledger_models,
     inventory_models,
+    purchasing_models,
 )

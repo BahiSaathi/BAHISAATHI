@@ -6,6 +6,42 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F4 Suppliers and purchases — 29 November 2026
+
+### D-050 Suppliers, purchases and weighted-average costing — **Accepted** (owner's decisions on four points)
+- **Pre-F4 stock is uncosted and sold first** (owner). Stock received before F4 (F3 opening
+  stock, counts) was never posted to INVENTORY; nothing is posted for it retroactively and
+  no cost is invented for it, including from the F3 "reference only" purchase price. Each
+  item's cost state tracks `uncosted_qty` separately from its weighted-average pool; issues
+  take uncosted units first. A sale line that draws on any uncosted unit keeps
+  `cost_basis = UNKNOWN` (excluded from profit coverage); COGS is posted only for units
+  drawn from the costed pool, so INVENTORY always equals the pool's value. Weighted-average
+  costing starts with each item's first F4 purchase. Historical sales are never touched.
+- **Purchase lines are items only** (owner). Each line is a stock receipt with its real unit
+  cost; non-stock spending is an Expense (F5).
+- **Payment Out to settle supplier dues is owner-only** (owner), server-enforced; helpers may
+  still pay on delivery as part of recording a purchase ("Record purchase / stock received").
+- **Both roles add suppliers and see supplier dues** (owner), like customers; helper scoping
+  of reads stays with F7.
+- Accounting follows DATA_MODEL's chart of accounts: purchase `+INVENTORY / -CASH -DIGITAL
+  -AP(supplier)`; sale of a costed item adds `+COGS / -INVENTORY` inside the SALE txn; damage
+  and counts valued at weighted average post `STOCK_ADJUSTMENT / INVENTORY` (nothing when the
+  cost is unknown); supplier opening dues `-AP / +OWNER_EQUITY`; Payment Out `+AP / -CASH or
+  -DIGITAL`. Supplier parties get their own `ledger_line.supplier_id` (FK to `supplier`),
+  constrained so AP lines and only AP lines carry it.
+- **F1 is not recalculated.** COGS only adds lines to new SALE txns; the SALES, DISCOUNT,
+  CASH, DIGITAL and AR lines of a sale, the dashboard, the Daybook and customer balances are
+  unchanged — proven by regression tests before F4 is called done.
+- Implementation choices (mine, recorded rather than asked — they follow from the above):
+  Payment Out has its own `supplier_payment` table, so the customer `payment` table and its
+  CHECKs are untouched. There is **no "last known cost" fallback** (DATA_MODEL suggests one):
+  it would post COGS for units no INVENTORY value backs, breaking the conservation that
+  INVENTORY = SUM of every item's pool. A purchase that arrives while stock is negative first
+  fills the units already sold; their real cost is recognised as COGS in the purchase txn
+  (the earlier sale is never rewritten). Cost-state rows are locked FOR UPDATE in sorted
+  product order, so two counters selling the same items cannot lose an update or deadlock.
+  New items' opening stock and counts that find more are uncosted (no purchase behind them).
+
 ## F3 Items and stock — 29 November 2026
 
 ### D-049 Items and stock on the server: quantities now, costing in F4 — **Accepted** (owner's decisions on four points)

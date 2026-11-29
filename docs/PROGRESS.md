@@ -9,17 +9,64 @@ Updated: 29 November 2026
 | F1 Sales (one SALE txn, split settlement, lines, bill numbers) | **Done, approved, on hosted** | `4edf488` backend, `5a82608` app |
 | Android system back fix (D-047) | **Done** | `54dd019` |
 | F2 Server-backed Daybook (D-048) | **Done, approved** | `b66cdfb` |
-| F3 Items / stock on the server (D-049) | **Done, approved** | `feat(items): server-backed items and stock` |
-| F4 Suppliers / purchases | **Next — planning** | — |
+| F3 Items / stock on the server (D-049) | **Done, approved, on hosted (`0007`)** | `3bc334c` |
+| F4 Suppliers / purchases (D-050) | **Done, approved** | `feat(purchasing): suppliers, purchases and weighted-average costing` |
 | F5 Expenses (owner-only) | Not started | — |
 | F6 Business details on the server | Not started | — |
 | F7 PIN / owner gating (incl. helper scoping of reads) | Not started | — |
 | F8 Remaining bill types (now LOCAL-only) | Not started | — |
 
+## Latest: F4 "Suppliers and purchases" — APPROVED and committed
+
+Verified: backend **409 passed, 1 skipped** (+28 `tests/test_purchasing.py`, +9 offline
+`tests/test_costing.py` incl. a 5,000-step randomised invariant check; all 372 earlier tests
+pass unchanged with costing on — the F1 regression plan). Mutation checks: no cost-row lock,
+no owner check, no catch-up COGS, pool-before-uncosted — each fails tests (the lock test was
+first too weak: same-device sales were serialised by the bill-number lock; it now uses two
+devices and fails 3/3 without the lock). Flutter **120/120** (+7 `purchasing_test.dart`).
+Dev DB `0007 → 0008 → 0007 → 0008`; the seed made F3's 8 kg uncosted. Emulator: supplier with
+₹200 dues (read-back) → purchase 10 kg @ ₹90, ₹300 cash, ₹600 owed (read-back) → Payment Out
+₹200 UPI → sale of 9 kg (A-3): 8 uncosted first, 1 kg from the pool → line UNKNOWN, COGS ₹90.
+DB: INVENTORY ₹810 = pool ₹810, stock 9 = costed 9 + uncosted 0, dues ₹600, every txn balances.
+
+The plan as built:
+
+Migration `0008` (local first; hosted only with the owner's authorisation, same protocol):
+- `supplier` (mutable, like `customer`, no credit limit); `ledger_line.supplier_id` + CHECK
+  (AP ⇔ supplier_id); account kinds + `AP`, `INVENTORY`, `COGS`, `STOCK_ADJUSTMENT`; txn kinds
+  + `PURCHASE`, `PAYMENT_OUT`; `payment` CHECKs widened to SUPPLIER/OUT with a supplier FK.
+- `purchase` (1:1 with a PURCHASE txn: supplier, total, cash/digital/credit, bill no.) and
+  `purchase_line` (item, qty, unit cost, line total; append-only; lines-sum trigger like
+  `sale_lines_sum`).
+- `product_cost_state` (tenant, product, costed_qty, costed_total_paise, uncosted_qty,
+  last_known_wac_micros), seeded at migration with each item's current stock as `uncosted_qty`.
+Service and API:
+- `POST/GET /v1/suppliers`, `GET /v1/suppliers/{id}` (+ ledger), supplier opening dues.
+- `POST /v1/purchases` (signed, idempotent, atomic: txn + purchase + lines + PURCHASE stock
+  movements + cost-state receipts + ledger), `GET /v1/purchases[/{id}]`.
+- `POST /v1/suppliers/{id}/payments` — Payment Out, owner-only.
+- Sales and stock adjustments: lock the item's cost-state row, issue uncosted-first then from
+  the weighted-average pool (half-up, cost derived from the live ratio as DATA_MODEL
+  specifies), post COGS / STOCK_ADJUSTMENT lines; `sale_line.cogs_paise`/`cost_basis` set.
+- Daybook (`/v1/transactions`) gains PURCHASE and PAYMENT_OUT entries (money out).
+App: Suppliers tab on the server (the device-only `SupplierStore` goes), Purchase bill form
+(items only, read-back), Payment Out (owner only), Daybook/Bills show purchases.
+Tests (beyond the usual): weighted-average arithmetic incl. drift and stock-out, uncosted-
+first issue, concurrency on cost state, conservation (INVENTORY balance = Σ costed_total),
+F1 regression (sale lines/dashboard/daybook/balances unchanged), RLS/IDOR/permissions/grants.
+
 ## F3 "Items and stock" — APPROVED and committed
 
-Migration `0007_items_stock` (local test and dev DBs only — **not applied to hosted**; that
-needs the owner's go-ahead, with the same pre-flight and backup protocol as `0006`).
+Migration `0007_items_stock` — **applied to hosted 29 Nov 2026** with the owner's
+authorisation, after a read-only pre-flight (project ref, revision `0006_sales`, existing txn
+kinds inside the widened CHECK, zero `sale_line.product_id` for the new FK, no colliding
+objects) and a `pg_dump` backup
+(`C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0007_20261129-171450.sql`, sha256
+`62553344…cb641`) restored into a scratch DB with 0 errors and matching row counts. Only
+`alembic upgrade 0007_items_stock` was run. Post-check: RLS forced with tenant policies,
+grants (product SELECT/INSERT/UPDATE, stock_movement SELECT/INSERT), all 11 constraints, the
+partial unique index, existing deferred triggers intact, non-test shops' rows unchanged.
+Hosted smoke **21/21** (tenants `SMOKE TEST F3 A/B` and a helper in A; rows remain).
 `product` + append-only `stock_movement`; stock = SUM(movements). Endpoints: `POST/GET
 /v1/products`, `GET/PATCH /v1/products/{id}`, `POST /v1/products/{id}/stock-adjustments`,
 `GET /v1/products/{id}/movements`; sale lines may carry `product_id`. Owner decisions in

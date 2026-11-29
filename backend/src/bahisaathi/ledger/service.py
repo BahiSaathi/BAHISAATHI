@@ -32,6 +32,7 @@ from bahisaathi.core.ids import uuid7
 from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise
 from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
+from bahisaathi.inventory import costing
 from bahisaathi.inventory.models import Product, StockMovement, StockReason
 from bahisaathi.ledger.models import (
     AccountKind,
@@ -49,6 +50,7 @@ from bahisaathi.ledger.models import (
     TxnKind,
     TxnSource,
 )
+from bahisaathi.purchasing.models import Purchase, Supplier, SupplierPayment
 from bahisaathi.sync.models import EnvelopeResult, SyncEnvelope
 from bahisaathi.tenancy.models import Device
 
@@ -490,6 +492,7 @@ def _record_envelope(
     txn_id: uuid.UUID | None,
     customer_id: uuid.UUID | None = None,
     product_id: uuid.UUID | None = None,
+    supplier_id: uuid.UUID | None = None,
 ) -> None:
     """Record that this key has been handled. The last line of defence, not the first.
 
@@ -518,6 +521,7 @@ def _record_envelope(
             txn_id=txn_id,
             customer_id=customer_id,
             product_id=product_id,
+            supplier_id=supplier_id,
         )
     )
     try:
@@ -1101,6 +1105,32 @@ def create_sale(
     )
     # `sale` must exist before its lines (non-deferrable FK), same reason as _add_txn.
     session.flush()
+
+    # Cost each item-linked line at weighted average (F4, D-050) -- before its row is
+    # written, because sale_line is append-only. Uncosted units go first; a line that
+    # draws on any of them keeps cost UNKNOWN (out of profit coverage), and COGS is posted
+    # only for units drawn from the costed pool, so INVENTORY always equals the pool.
+    states = costing.lock_states(
+        session,
+        tenant_id=tenant_id,
+        product_ids=[ln["product_id"] for ln in normalised if ln["product_id"] is not None],
+    )
+    total_cogs = 0
+    for line in normalised:
+        line["cogs_paise"] = None
+        line["cost_basis"] = CostBasis.UNKNOWN
+        if line["product_id"] is None:
+            continue
+        issued = costing.issue(states[line["product_id"]], line["qty_base"])
+        total_cogs += issued.cogs_paise
+        if issued.fully_costed:
+            line["cogs_paise"] = issued.cogs_paise
+            line["cost_basis"] = CostBasis.WAC
+        elif issued.cogs_paise:
+            # Partly from the pool: its real cost is posted, but the line is not
+            # fully costed, so it stays out of profit coverage.
+            line["cogs_paise"] = issued.cogs_paise
+
     for seq, line in enumerate(normalised, start=1):
         session.add(
             SaleLine(
@@ -1113,8 +1143,8 @@ def create_sale(
                 unit=line["unit"],
                 unit_price_paise=line["unit_price_paise"],
                 line_total_paise=line["line_total_paise"],
-                # Costing is F4's (D-049): cost stays UNKNOWN, never zero.
-                cost_basis=CostBasis.UNKNOWN,
+                cogs_paise=line["cogs_paise"],
+                cost_basis=line["cost_basis"],
             )
         )
     # An item sold leaves stock in the same transaction as the sale -- all or nothing.
@@ -1142,6 +1172,10 @@ def create_sale(
     if discount:
         postings.append((AccountKind.DISCOUNT, None, discount))
     postings.append((AccountKind.SALES, None, -subtotal))
+    # Appended after the F1 lines, which keep exactly their order and amounts (D-050).
+    if total_cogs:
+        postings.append((AccountKind.COGS, None, total_cogs))
+        postings.append((AccountKind.INVENTORY, None, -total_cogs))
     for seq, (account_kind, party_id, amount) in enumerate(postings, start=1):
         session.add(
             LedgerLine(
@@ -1335,45 +1369,87 @@ def list_transactions(
             select(Payment).where(Payment.tenant_id == tenant_id, Payment.txn_id.in_(ids))
         ).scalars()
     }
+    purchases = {
+        p.txn_id: p
+        for p in session.execute(
+            select(Purchase).where(Purchase.tenant_id == tenant_id, Purchase.txn_id.in_(ids))
+        ).scalars()
+    }
+    payments_out = {
+        p.txn_id: p
+        for p in session.execute(
+            select(SupplierPayment).where(
+                SupplierPayment.tenant_id == tenant_id, SupplierPayment.txn_id.in_(ids)
+            )
+        ).scalars()
+    }
 
-    def party_of(txn: Txn) -> uuid.UUID | None:
+    def party_of(txn: Txn) -> tuple[str, uuid.UUID] | None:
+        """('CUSTOMER' | 'SUPPLIER', id) for the entry's party, if it has one."""
         if txn.id in sales:
-            return sales[txn.id].customer_id
+            sale_customer = sales[txn.id].customer_id
+            return ("CUSTOMER", sale_customer) if sale_customer else None
         if txn.id in payments:
-            return payments[txn.id].party_id
-        ar = [ln.party_id for ln in lines[txn.id] if ln.account_kind == AccountKind.AR]
-        return ar[0] if ar else None
+            return ("CUSTOMER", payments[txn.id].party_id)
+        if txn.id in purchases:
+            supplier = purchases[txn.id].supplier_id
+            return ("SUPPLIER", supplier) if supplier else None
+        if txn.id in payments_out:
+            return ("SUPPLIER", payments_out[txn.id].supplier_id)
+        for ln in lines[txn.id]:
+            if ln.account_kind == AccountKind.AR:
+                return ("CUSTOMER", ln.party_id)
+            if ln.account_kind == AccountKind.AP:
+                return ("SUPPLIER", ln.supplier_id)
+        return None
 
-    party_ids = {p for p in (party_of(t) for t in txns) if p is not None}
-    names = (
-        dict(
+    parties = {t.id: party_of(t) for t in txns}
+    customer_ids = {p[1] for p in parties.values() if p and p[0] == "CUSTOMER"}
+    supplier_ids = {p[1] for p in parties.values() if p and p[0] == "SUPPLIER"}
+    names: dict[uuid.UUID, str] = {}
+    if customer_ids:
+        names.update(
             session.execute(
                 select(Customer.id, Customer.name).where(
-                    Customer.tenant_id == tenant_id, Customer.id.in_(party_ids)
+                    Customer.tenant_id == tenant_id, Customer.id.in_(customer_ids)
                 )
             ).all()
         )
-        if party_ids
-        else {}
-    )
+    if supplier_ids:
+        names.update(
+            session.execute(
+                select(Supplier.id, Supplier.name).where(
+                    Supplier.tenant_id == tenant_id, Supplier.id.in_(supplier_ids)
+                )
+            ).all()
+        )
 
     entries: list[dict[str, Any]] = []
     for txn in txns:
         own = lines[txn.id]
         money = [ln.amount_paise for ln in own if ln.account_kind in _MONEY_ACCOUNTS]
         udhaar = sum(ln.amount_paise for ln in own if ln.account_kind == AccountKind.AR)
+        # What the shop owes suppliers: AP is a credit (negative), so dues = -AP.
+        dues = -sum(ln.amount_paise for ln in own if ln.account_kind == AccountKind.AP)
         sale = sales.get(txn.id)
         payment = payments.get(txn.id)
+        purchase = purchases.get(txn.id)
+        payment_out = payments_out.get(txn.id)
         if sale is not None:
             total = sale.total_paise
         elif payment is not None:
             total = payment.amount_paise
+        elif purchase is not None:
+            total = purchase.total_paise
+        elif payment_out is not None:
+            total = payment_out.amount_paise
         elif txn.kind == TxnKind.OPENING:
-            total = udhaar
+            total = udhaar if udhaar else dues
         else:
             # A kind with no extension row yet (e.g. a future REVERSAL): its debit side.
             total = sum(ln.amount_paise for ln in own if ln.amount_paise > 0)
-        party_id = party_of(txn)
+        party = parties[txn.id]
+        party_id = party[1] if party else None
         entries.append(
             {
                 "txn_id": txn.id,
@@ -1383,14 +1459,21 @@ def list_transactions(
                 "recorded_at": txn.recorded_at,
                 "party_id": party_id,
                 "party_name": names.get(party_id) if party_id else None,
+                "party_kind": party[0] if party else None,
                 "bill_number": sale.bill_number if sale else None,
                 "has_lines": bool(sale and sale.has_lines),
                 "settlement": sale.settlement if sale else None,
-                "method": payment.method if payment else None,
+                "method": (
+                    payment.method
+                    if payment
+                    else (payment_out.method if payment_out else None)
+                ),
                 "total_paise": total,
                 "money_in_paise": sum(a for a in money if a > 0),
                 "money_out_paise": sum(-a for a in money if a < 0),
                 "udhaar_change_paise": udhaar,
+                "supplier_due_change_paise": dues,
+                "supplier_bill_no": purchase.supplier_bill_no if purchase else None,
                 "note": txn.note,
             }
         )

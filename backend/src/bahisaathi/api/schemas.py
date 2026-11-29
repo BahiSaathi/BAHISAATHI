@@ -364,6 +364,11 @@ class TransactionOut(Strict):
     money_out_paise: int
     # Signed: + added to customers' khata, - taken off it.
     udhaar_change_paise: int
+    # F4: 'CUSTOMER' or 'SUPPLIER' for party_id; what the entry changed in supplier dues
+    # (+ the shop owes more, - it owes less); the supplier's own bill number.
+    party_kind: str | None = None
+    supplier_due_change_paise: int = 0
+    supplier_bill_no: str | None = None
     note: str | None
 
 
@@ -444,3 +449,87 @@ class StockMovementOut(Strict):
 class StockAdjustmentOut(Strict):
     movement: StockMovementOut
     product: ProductOut
+
+
+# ------------------------------------------------------- suppliers and purchases (F4)
+
+
+class CreateSupplierIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    phone: str | None = Field(default=None, min_length=10, max_length=20)
+    # Dues from before the app: positive = the shop owes the supplier.
+    opening_balance_paise: int = 0
+    idempotency_key: uuid.UUID
+
+
+class SupplierOut(Strict):
+    id: uuid.UUID
+    name: str
+    # What the shop owes this supplier (positive); negative = an advance paid.
+    balance_paise: int
+    created_at: str
+
+
+class PurchaseLineIn(Strict):
+    # Items only (D-050): every line is stock received.
+    product_id: uuid.UUID
+    # A decimal string in the item's own unit, never a JSON number.
+    qty_base: str = Field(min_length=1, max_length=24)
+    unit_cost_paise: int
+
+
+class CreatePurchaseIn(Strict):
+    supplier_id: uuid.UUID | None = None
+    supplier_bill_no: str | None = Field(default=None, max_length=40)
+    lines: list[PurchaseLineIn] = Field(min_length=1, max_length=100)
+    # Paid now; the rest is owed to the supplier (needs a supplier).
+    cash_paise: int = 0
+    digital_paise: int = 0
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class PurchaseLineOut(Strict):
+    seq: int
+    product_id: uuid.UUID
+    product_name: str
+    unit: str
+    qty_base: str
+    unit_cost_paise: int
+    line_total_paise: int
+
+
+class PurchaseSummaryOut(Strict):
+    txn_id: uuid.UUID
+    supplier_id: uuid.UUID | None
+    supplier_name: str | None
+    supplier_bill_no: str | None
+    total_paise: int
+    cash_paise: int
+    digital_paise: int
+    credit_paise: int
+    note: str | None
+    occurred_at: str
+    business_date: dt.date
+    recorded_at: str
+
+
+class PurchaseOut(PurchaseSummaryOut):
+    lines: list[PurchaseLineOut]
+    supplier_balance_paise: int | None
+
+
+class PaymentOutIn(Strict):
+    amount_paise: int
+    method: str
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class PaymentOutOut(Strict):
+    txn_id: uuid.UUID
+    new_balance_paise: int

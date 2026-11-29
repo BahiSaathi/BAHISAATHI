@@ -63,9 +63,12 @@ class TxnKind:
     PAYMENT_IN = "PAYMENT_IN"
     OPENING = "OPENING"
     REVERSAL = "REVERSAL"
-    # A stock adjustment: stock movements, no money lines (migration 0007).
+    # A stock adjustment: stock movements; value lines only once costing exists (0007/0008).
     STOCK = "STOCK"
-    ALL = (SALE, PAYMENT_IN, OPENING, REVERSAL)
+    # Stock bought from a supplier, and a payment of supplier dues (migration 0008).
+    PURCHASE = "PURCHASE"
+    PAYMENT_OUT = "PAYMENT_OUT"
+    ALL = (SALE, PAYMENT_IN, OPENING, REVERSAL, STOCK, PURCHASE, PAYMENT_OUT)
 
 
 class TxnSource:
@@ -88,7 +91,14 @@ class AccountKind:
     DISCOUNT = "DISCOUNT"
     # Where opening balances post, so they never count as sales (D-043).
     OWNER_EQUITY = "OWNER_EQUITY"
-    ALL = (CASH, DIGITAL, AR, SALES, DISCOUNT, OWNER_EQUITY)
+    # Migration 0008 (F4, D-050): what the shop owes suppliers, stock at cost, the cost
+    # of what was sold, and stock lost or found (valued at weighted average).
+    AP = "AP"
+    INVENTORY = "INVENTORY"
+    COGS = "COGS"
+    STOCK_ADJUSTMENT = "STOCK_ADJUSTMENT"
+    ALL = (CASH, DIGITAL, AR, SALES, DISCOUNT, OWNER_EQUITY, AP, INVENTORY, COGS,
+           STOCK_ADJUSTMENT)
 
 
 class SaleSettlement:
@@ -187,7 +197,9 @@ class Txn(Base):
             name="fk_txn_reverses",
         ),
         CheckConstraint(
-            "kind IN ('SALE','PAYMENT_IN','OPENING','REVERSAL','STOCK')", name="ck_txn_kind"
+            "kind IN ('SALE','PAYMENT_IN','OPENING','REVERSAL','STOCK',"
+            "'PURCHASE','PAYMENT_OUT')",
+            name="ck_txn_kind"
         ),
         CheckConstraint(
             "source IN ('MANUAL','VOICE','CSV_IMPORT')", name="ck_txn_source"
@@ -241,10 +253,21 @@ class LedgerLine(Base):
             ["customer.tenant_id", "customer.id"],
             name="fk_ledger_line_party",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "supplier_id"],
+            ["supplier.tenant_id", "supplier.id"],
+            name="fk_ledger_line_supplier",
+        ),
         CheckConstraint(
-            "account_kind IN ('CASH','DIGITAL','AR','SALES','DISCOUNT','OWNER_EQUITY')",
+            "account_kind IN ('CASH','DIGITAL','AR','SALES','DISCOUNT','OWNER_EQUITY',"
+            "'AP','INVENTORY','COGS','STOCK_ADJUSTMENT')",
             name="ck_ledger_line_account_kind",
         ),
+        CheckConstraint(
+            "(account_kind = 'AP') = (supplier_id IS NOT NULL)",
+            name="ck_ledger_line_supplier_match",
+        ),
+        Index("ix_ledger_line_supplier", "tenant_id", "supplier_id"),
         CheckConstraint(
             "(account_kind = 'AR') = (party_id IS NOT NULL)",
             name="ck_ledger_line_party_match",
@@ -259,6 +282,8 @@ class LedgerLine(Base):
     account_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     # Customer for AR. NULL for every other account_kind in this slice.
     party_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    # Supplier for AP (migration 0008); NULL for every other account_kind.
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     amount_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

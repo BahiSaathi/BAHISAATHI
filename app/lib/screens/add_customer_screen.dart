@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
-import '../core/supplier_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bahi_preview_card.dart';
 import '../widgets/ui_kit.dart';
@@ -23,6 +22,7 @@ class _PendingCustomer {
     required this.phone,
     required this.openingBalancePaise,
     required this.idempotencyKey,
+    this.isSupplier = false,
   });
 
   final String name;
@@ -37,6 +37,9 @@ class _PendingCustomer {
   /// than inventing a fourth convention.
   final String idempotencyKey;
 
+  /// A supplier (F4, `POST /v1/suppliers`) rather than a customer.
+  final bool isSupplier;
+
   /// Whether this attempt is still the one the user is looking at. False
   /// means they materially changed the entry, so a fresh key is owed — same
   /// reuse-vs-remint rule `RecordUdhaarScreen`/`RecordPaymentScreen` use.
@@ -44,7 +47,9 @@ class _PendingCustomer {
     required String name,
     required String? phone,
     required int openingBalancePaise,
+    required bool isSupplier,
   }) =>
+      this.isSupplier == isSupplier &&
       this.name == name &&
       this.phone == phone &&
       this.openingBalancePaise == openingBalancePaise;
@@ -61,8 +66,9 @@ class _PendingCustomer {
 /// anything. With a zero balance only a customer row is written, so a single
 /// tap saves. See D-042 in `docs/DECISIONS.md`.
 ///
-/// A supplier has no backend yet: when [supplierStore] is given, the
-/// Supplier side saves to that session-local store and says so.
+/// With [allowSupplier], a Customer / Supplier switch is offered; a supplier
+/// is saved on the server (F4, `POST /v1/suppliers`) with the same opening-
+/// balance read-back rule as a customer.
 class AddCustomerScreen extends StatefulWidget {
   const AddCustomerScreen({
     super.key,
@@ -70,7 +76,7 @@ class AddCustomerScreen extends StatefulWidget {
     required this.accessToken,
     required this.onSaved,
     required this.onBack,
-    this.supplierStore,
+    this.allowSupplier = false,
     this.startAsSupplier = false,
   });
 
@@ -78,7 +84,7 @@ class AddCustomerScreen extends StatefulWidget {
   final String accessToken;
   final VoidCallback onSaved;
   final VoidCallback onBack;
-  final SupplierStore? supplierStore;
+  final bool allowSupplier;
   final bool startAsSupplier;
 
   @override
@@ -92,7 +98,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
   final _balanceController = TextEditingController();
 
   late _PartyType _type =
-      (widget.startAsSupplier && widget.supplierStore != null) ? _PartyType.supplier : _PartyType.customer;
+      (widget.startAsSupplier && widget.allowSupplier) ? _PartyType.supplier : _PartyType.customer;
   _BalanceDirection _direction = _BalanceDirection.youllGet;
   _Step _step = _Step.entry;
 
@@ -159,13 +165,6 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
     return null;
   }
 
-  void _saveSupplier() {
-    if (!_formKey.currentState!.validate()) return;
-    final phone = _phoneController.text.trim();
-    widget.supplierStore!.add(name: _nameController.text.trim(), phone: phone.isEmpty ? null : phone);
-    widget.onSaved();
-  }
-
   /// The entry step's button. Validates, then either goes to the read-back
   /// step (non-zero opening balance: a real `OPENING` posting is about to be
   /// written) or saves straight away (zero: a customer row only).
@@ -175,10 +174,6 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
   /// zero-balance create can still have its *response* lost on patchy
   /// mobile data, and the retry that follows must resend the same key.
   Future<void> _onEntryPressed() async {
-    if (_isSupplier) {
-      _saveSupplier();
-      return;
-    }
     if (!_formKey.currentState!.validate()) return;
 
     final name = _nameController.text.trim();
@@ -194,6 +189,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
               name: name,
               phone: phoneOrNull,
               openingBalancePaise: signedOpeningBalancePaise,
+              isSupplier: _isSupplier,
             ))
         ? existing
         : _PendingCustomer(
@@ -201,6 +197,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
             phone: phoneOrNull,
             openingBalancePaise: signedOpeningBalancePaise,
             idempotencyKey: newIdempotencyKey(),
+            isSupplier: _isSupplier,
           );
 
     setState(() {
@@ -221,13 +218,25 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
       _errorMessage = null;
     });
     try {
-      await widget.ledgerRepository.createCustomer(
-        accessToken: widget.accessToken,
-        name: pending.name,
-        phone: pending.phone,
-        openingBalancePaise: pending.openingBalancePaise,
-        idempotencyKey: pending.idempotencyKey,
-      );
+      if (pending.isSupplier) {
+        // "You will give" means the shop owes the supplier: that is positive
+        // dues on the server, the opposite sign of a customer's balance.
+        await widget.ledgerRepository.createSupplier(
+          accessToken: widget.accessToken,
+          name: pending.name,
+          phone: pending.phone,
+          openingBalancePaise: -pending.openingBalancePaise,
+          idempotencyKey: pending.idempotencyKey,
+        );
+      } else {
+        await widget.ledgerRepository.createCustomer(
+          accessToken: widget.accessToken,
+          name: pending.name,
+          phone: pending.phone,
+          openingBalancePaise: pending.openingBalancePaise,
+          idempotencyKey: pending.idempotencyKey,
+        );
+      }
       widget.onSaved();
     } on ApiException catch (e) {
       setState(() => _errorMessage = e.messageHi);
@@ -249,7 +258,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
   @override
   Widget build(BuildContext context) {
     final preview = _step == _Step.preview;
-    final primaryLabel = preview ? 'Save' : ((_showsPreviewNext && !_isSupplier) ? 'Aage Dekhein' : 'Save');
+    final primaryLabel = preview ? 'Save' : (_showsPreviewNext ? 'Aage Dekhein' : 'Save');
     return Scaffold(
       appBar: AppBar(
         leading: BahiBackButton(
@@ -344,7 +353,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (widget.supplierStore != null) ...[
+                if (widget.allowSupplier) ...[
                   BahiSegmentedPills<_PartyType>(
                     options: const {_PartyType.customer: 'Customer', _PartyType.supplier: 'Supplier'},
                     selected: _type,
@@ -374,17 +383,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
             ),
           ),
           Container(height: 10, color: BahiColors.brandTint.withValues(alpha: 0.6)),
-          if (_isSupplier)
-            const Padding(
-              padding: EdgeInsets.all(BahiSpacing.md),
-              child: Text(
-                'Suppliers abhi sirf is device par, is session ke liye save hote hain — '
-                'server par sync jald aa raha hai.',
-                style: TextStyle(fontSize: 14, color: BahiColors.muted),
-              ),
-            )
-          else
-            Container(
+          Container(
               color: BahiColors.card,
               padding: const EdgeInsets.all(BahiSpacing.md),
               child: Column(
@@ -452,7 +451,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
         BahiPreviewCard(
           lines: [
             Text(
-              '${pending.name} naye customer ke roop mein add honge.',
+              '${pending.name} naye ${pending.isSupplier ? 'supplier' : 'customer'} ke roop mein add honge.',
               style: const TextStyle(fontSize: 18),
             ),
             if (pending.phone != null)

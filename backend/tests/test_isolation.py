@@ -49,6 +49,11 @@ TENANT_TABLES = [
     "sale_line",
     "product",
     "stock_movement",
+    "supplier",
+    "purchase",
+    "purchase_line",
+    "supplier_payment",
+    "product_cost_state",
 ]
 
 

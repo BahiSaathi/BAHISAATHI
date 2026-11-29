@@ -452,6 +452,8 @@ class TransactionRecord {
     required this.moneyOutPaise,
     required this.udhaarChangePaise,
     required this.note,
+    this.partyKind,
+    this.supplierDueChangePaise = 0,
   });
 
   final String txnId;
@@ -478,6 +480,12 @@ class TransactionRecord {
   final int udhaarChangePaise;
   final String? note;
 
+  /// 'CUSTOMER' or 'SUPPLIER' for [partyId] (F4).
+  final String? partyKind;
+
+  /// What the entry changed in supplier dues: + the shop owes more (F4).
+  final int supplierDueChangePaise;
+
   factory TransactionRecord.fromJson(Map<String, dynamic> json) => TransactionRecord(
         txnId: json['txn_id'] as String,
         kind: json['kind'] as String,
@@ -495,6 +503,8 @@ class TransactionRecord {
         moneyOutPaise: json['money_out_paise'] as int,
         udhaarChangePaise: json['udhaar_change_paise'] as int,
         note: json['note'] as String?,
+        partyKind: json['party_kind'] as String?,
+        supplierDueChangePaise: (json['supplier_due_change_paise'] as int?) ?? 0,
       );
 }
 
@@ -572,6 +582,70 @@ class StockMovementRecord {
         note: json['note'] as String?,
         businessDate: json['business_date'] as String,
         recordedAt: json['recorded_at'] as String,
+      );
+}
+
+/// `SupplierOut` (F4). [balancePaise] is what the shop owes the supplier;
+/// negative means an advance was paid.
+class SupplierRecord {
+  const SupplierRecord({required this.id, required this.name, required this.balancePaise});
+
+  final String id;
+  final String name;
+  final int balancePaise;
+
+  factory SupplierRecord.fromJson(Map<String, dynamic> json) => SupplierRecord(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        balancePaise: json['balance_paise'] as int,
+      );
+}
+
+/// One line the device proposes for `POST /v1/purchases`: always an item
+/// (D-050), a decimal-string quantity in its unit, and a unit cost. No line
+/// total — the server computes it.
+class PurchaseLineInput {
+  const PurchaseLineInput({required this.productId, required this.qtyBase, required this.unitCostPaise});
+
+  final String productId;
+  final String qtyBase;
+  final int unitCostPaise;
+
+  Map<String, dynamic> toJson() => {
+        'product_id': productId,
+        'qty_base': qtyBase,
+        'unit_cost_paise': unitCostPaise,
+      };
+}
+
+/// `PurchaseOut` — a stored purchase, every amount the server's.
+class PurchaseRecord {
+  const PurchaseRecord({
+    required this.txnId,
+    required this.supplierName,
+    required this.totalPaise,
+    required this.cashPaise,
+    required this.digitalPaise,
+    required this.creditPaise,
+    required this.supplierBalancePaise,
+  });
+
+  final String txnId;
+  final String? supplierName;
+  final int totalPaise;
+  final int cashPaise;
+  final int digitalPaise;
+  final int creditPaise;
+  final int? supplierBalancePaise;
+
+  factory PurchaseRecord.fromJson(Map<String, dynamic> json) => PurchaseRecord(
+        txnId: json['txn_id'] as String,
+        supplierName: json['supplier_name'] as String?,
+        totalPaise: json['total_paise'] as int,
+        cashPaise: json['cash_paise'] as int,
+        digitalPaise: json['digital_paise'] as int,
+        creditPaise: json['credit_paise'] as int,
+        supplierBalancePaise: json['supplier_balance_paise'] as int?,
       );
 }
 
@@ -1006,6 +1080,102 @@ class BahiApiClient {
       StockMovementRecord.fromJson(body['movement'] as Map<String, dynamic>),
       ProductRecord.fromJson(body['product'] as Map<String, dynamic>),
     );
+  }
+
+  // ------------------------------------------------- suppliers and purchases (F4)
+
+  Future<List<SupplierRecord>> listSuppliers(String accessToken) async {
+    final list = await _getJsonList('/v1/suppliers', accessToken: accessToken);
+    return list.map(SupplierRecord.fromJson).toList();
+  }
+
+  /// `POST /v1/suppliers` — both roles (D-050). [openingBalancePaise]:
+  /// positive = the shop already owes the supplier.
+  Future<SupplierRecord> createSupplier({
+    required String accessToken,
+    required String name,
+    String? phone,
+    int openingBalancePaise = 0,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/suppliers',
+      {
+        'name': name,
+        'phone': phone,
+        'opening_balance_paise': openingBalancePaise,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return SupplierRecord.fromJson(body);
+  }
+
+  /// `POST /v1/purchases` — one PURCHASE txn: stock in at cost, paid now
+  /// and/or owed to the supplier. Same idempotency contract as [createSale].
+  Future<PurchaseRecord> createPurchase({
+    required String accessToken,
+    String? supplierId,
+    String? supplierBillNo,
+    required List<PurchaseLineInput> lines,
+    int cashPaise = 0,
+    int digitalPaise = 0,
+    String? note,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/purchases',
+      {
+        'supplier_id': supplierId,
+        'supplier_bill_no': supplierBillNo,
+        'lines': [for (final l in lines) l.toJson()],
+        'cash_paise': cashPaise,
+        'digital_paise': digitalPaise,
+        'note': note,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return PurchaseRecord.fromJson(body);
+  }
+
+  /// `POST /v1/suppliers/{id}/payments` — Payment Out, owner only (D-050).
+  Future<RecordTxnResult> payOut({
+    required String accessToken,
+    required String supplierId,
+    required int amountPaise,
+    required String method,
+    String? note,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/suppliers/$supplierId/payments',
+      {
+        'amount_paise': amountPaise,
+        'method': method,
+        'note': note,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return RecordTxnResult.fromJson(body);
   }
 
   /// `GET /v1/dashboard/summary?business_date=...` — always passed

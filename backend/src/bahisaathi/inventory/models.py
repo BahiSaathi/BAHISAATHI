@@ -30,7 +30,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from bahisaathi.db.base import Base, TZDateTime
 
-__all__ = ["UNITS", "Product", "StockMovement", "StockReason"]
+__all__ = ["UNITS", "Product", "ProductCostState", "StockMovement", "StockReason"]
 
 # The units an item can be counted in, exactly as the shop says them (D-049). '' = none.
 UNITS: tuple[str, ...] = ("", "pcs", "kg", "g", "l", "ml", "dozen", "packet", "box")
@@ -135,3 +135,44 @@ class StockMovement(Base):
     qty_base: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
     reason: Mapped[str] = mapped_column(String(16), nullable=False)
     unit_cost_paise: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class ProductCostState(Base):
+    """An item's running cost (migration 0008, F4, D-050). Rebuildable from movements.
+
+    `costed_qty` / `costed_total_paise` are the weighted-average pool: units bought in F4+
+    that are still on hand, and what they cost. `uncosted_qty` is stock with no known cost
+    -- pre-F4 stock and counts that found more -- negative when more was sold than was
+    ever recorded. Always `costed_qty + uncosted_qty = SUM(stock_movement.qty_base)`, and
+    the INVENTORY ledger balance always equals the SUM of every item's `costed_total_paise`.
+    """
+
+    __tablename__ = "product_cost_state"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["product.tenant_id", "product.id"],
+            name="fk_cost_state_product",
+        ),
+        CheckConstraint("costed_qty >= 0", name="ck_cost_state_qty_nonneg"),
+        CheckConstraint("costed_total_paise >= 0", name="ck_cost_state_total_nonneg"),
+        CheckConstraint(
+            "costed_qty > 0 OR costed_total_paise = 0", name="ck_cost_state_empty_pool"
+        ),
+        {"comment": "Running cost state, rebuildable from movements. App role S/I/U."},
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    product_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    costed_qty: Mapped[Decimal] = mapped_column(
+        Numeric(18, 3), nullable=False, server_default=text("0")
+    )
+    costed_total_paise: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("0")
+    )
+    uncosted_qty: Mapped[Decimal] = mapped_column(
+        Numeric(18, 3), nullable=False, server_default=text("0")
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        TZDateTime, nullable=False, server_default=text("now()")
+    )

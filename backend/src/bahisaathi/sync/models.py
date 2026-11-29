@@ -95,6 +95,8 @@ class SyncEnvelope(Base):
     customer_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     # Set by create_product (migration 0007), for the same reason as customer_id.
     product_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    # Set by create_supplier (migration 0008), for the same reason as customer_id.
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     reason: Mapped[str | None] = mapped_column(String(64))
     received_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")

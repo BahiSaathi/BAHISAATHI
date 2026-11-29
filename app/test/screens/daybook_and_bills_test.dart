@@ -11,7 +11,6 @@ import 'package:bahisaathi/core/business_date.dart';
 import 'package:bahisaathi/core/ledger_repository.dart';
 import 'package:bahisaathi/core/recent_activity_store.dart';
 import 'package:bahisaathi/core/secure_storage.dart';
-import 'package:bahisaathi/core/supplier_store.dart';
 import 'package:bahisaathi/screens/bills_tab.dart';
 import 'package:bahisaathi/screens/daybook_screen.dart';
 import 'package:bahisaathi/screens/parties_tab.dart';
@@ -221,9 +220,9 @@ void main() {
         home: PartiesTab(
           ledgerRepository: _repo(client),
           accessToken: 'token-123',
-          supplierStore: SupplierStore(),
           dataVersion: dataVersion,
           onSelectCustomer: (_) {},
+          onSelectSupplier: (_) {},
           onAddParty: (_) {},
           onAddNewSale: () {},
         ),

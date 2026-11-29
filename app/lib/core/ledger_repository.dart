@@ -266,6 +266,80 @@ class LedgerRepository {
     );
   }
 
+  // ------------------------------------------------- suppliers and purchases (F4)
+
+  Future<List<SupplierRecord>> listSuppliers(String accessToken) => _api.listSuppliers(accessToken);
+
+  Future<SupplierRecord> createSupplier({
+    required String accessToken,
+    required String name,
+    String? phone,
+    int openingBalancePaise = 0,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createSupplier(
+      accessToken: accessToken,
+      name: name,
+      phone: phone,
+      openingBalancePaise: openingBalancePaise,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<PurchaseRecord> createPurchase({
+    required String accessToken,
+    String? supplierId,
+    String? supplierBillNo,
+    required List<PurchaseLineInput> lines,
+    int cashPaise = 0,
+    int digitalPaise = 0,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createPurchase(
+      accessToken: accessToken,
+      supplierId: supplierId,
+      supplierBillNo: supplierBillNo,
+      lines: lines,
+      cashPaise: cashPaise,
+      digitalPaise: digitalPaise,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<RecordTxnResult> payOut({
+    required String accessToken,
+    required String supplierId,
+    required int amountPaise,
+    required String method,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.payOut(
+      accessToken: accessToken,
+      supplierId: supplierId,
+      amountPaise: amountPaise,
+      method: method,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
   Future<DashboardSummary> dashboardSummary(
     String accessToken,
     String businessDate,

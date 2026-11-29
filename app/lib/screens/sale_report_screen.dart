@@ -87,7 +87,15 @@ class BillCard extends StatelessWidget {
               Row(
                 children: [
                   column('Total', '₹${formatPaiseAsRupees(e.amountPaise)}'),
-                  column('Balance', '₹${formatPaiseAsRupees(e.kind == 'SALE' ? e.balancePaise : 0)}'),
+                  column(
+                    'Balance',
+                    // Sale: still due from the customer. Purchase (F4): still owed to the supplier.
+                    '₹${formatPaiseAsRupees(switch (e.kind) {
+                      'SALE' => e.balancePaise,
+                      'PURCHASE' when e.postedToLedger => e.amountPaise - e.paidOutPaise,
+                      _ => 0,
+                    })}',
+                  ),
                   IconButton(
                     tooltip: 'Share',
                     icon: const Icon(Icons.share_outlined, color: BahiColors.muted),

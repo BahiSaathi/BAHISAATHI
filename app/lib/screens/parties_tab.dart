@@ -4,33 +4,34 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
-import '../core/supplier_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bahi_entity_row.dart';
 import '../widgets/ui_kit.dart';
 
 enum PartyKind { customer, supplier }
 
-/// The Parties tab, as the reference: Customers (real, from
-/// `GET /v1/customers`) and Suppliers (session-local — no supplier backend
-/// exists yet) behind two pills, with search and a "you will get" summary.
+/// The Parties tab, as the reference: Customers (`GET /v1/customers`) and
+/// Suppliers (`GET /v1/suppliers`, F4) behind two pills, with search and a
+/// summary. Both lists are the server's and re-fetch after any write.
 class PartiesTab extends StatefulWidget {
   const PartiesTab({
     super.key,
     required this.ledgerRepository,
     required this.accessToken,
-    required this.supplierStore,
     required this.dataVersion,
     required this.onSelectCustomer,
+    required this.onSelectSupplier,
     required this.onAddParty,
     required this.onAddNewSale,
   });
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
-  final SupplierStore supplierStore;
   final ValueListenable<int> dataVersion;
   final void Function(CustomerSummary customer) onSelectCustomer;
+
+  /// Opens Payment Out for the supplier (owner only; the screen says so).
+  final void Function(SupplierRecord supplier) onSelectSupplier;
   final void Function(PartyKind kind) onAddParty;
   final VoidCallback onAddNewSale;
 
@@ -40,6 +41,7 @@ class PartiesTab extends StatefulWidget {
 
 class _PartiesTabState extends State<PartiesTab> {
   late Future<List<CustomerSummary>> _customers;
+  late Future<List<SupplierRecord>> _suppliers;
   PartyKind _kind = PartyKind.customer;
   String _query = '';
 
@@ -47,25 +49,32 @@ class _PartiesTabState extends State<PartiesTab> {
   void initState() {
     super.initState();
     _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+    _suppliers = _loadSuppliers();
     widget.dataVersion.addListener(_refresh);
-    widget.supplierStore.addListener(_onSuppliers);
   }
 
   @override
   void dispose() {
     widget.dataVersion.removeListener(_refresh);
-    widget.supplierStore.removeListener(_onSuppliers);
     super.dispose();
   }
-
-  void _onSuppliers() => setState(() {});
 
   void _refresh() {
     if (!mounted) return;
     // A block body: an arrow would return the Future from setState's callback.
     setState(() {
       _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+      _suppliers = _loadSuppliers();
     });
+  }
+
+  /// Loads suppliers and keeps the Suppliers badge's count in step.
+  Future<List<SupplierRecord>> _loadSuppliers() {
+    final future = widget.ledgerRepository.listSuppliers(widget.accessToken);
+    future.then((list) {
+      if (mounted && list.length != _supplierCount) setState(() => _supplierCount = list.length);
+    }, onError: (Object _) {});
+    return future;
   }
 
   bool _matches(String name, String? phone) {
@@ -107,7 +116,8 @@ class _PartiesTabState extends State<PartiesTab> {
                     selected: _kind,
                     badges: {
                       PartyKind.customer: customerCount,
-                      PartyKind.supplier: widget.supplierStore.suppliers.length,
+                      // Shown once the list has loaded; the count is the server's.
+                      PartyKind.supplier: _supplierCount,
                     },
                     onChanged: (k) => setState(() => _kind = k),
                   ),
@@ -213,38 +223,55 @@ class _PartiesTabState extends State<PartiesTab> {
     );
   }
 
+  int _supplierCount = 0;
+
   Widget _supplierList() {
-    final all = widget.supplierStore.suppliers;
-    final shown = all.where((s) => _matches(s.name, s.phone)).toList();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 120),
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(bottom: BahiSpacing.sm),
-          child: Text(
-            'Suppliers abhi sirf is device par rehte hain — server par sync jald.',
-            style: TextStyle(fontSize: 13, color: BahiColors.muted),
-          ),
-        ),
-        if (all.isEmpty)
-          _empty('Abhi koi supplier nahi hai.\n"Add Supplier" dabakar jodein.')
-        else if (shown.isEmpty)
-          _empty('"$_query" naam ka koi supplier nahi mila.')
-        else
-          for (final s in shown) ...[
-            BahiEntityRow(
-              title: s.name,
-              subtitle: s.phone,
-              // A supplier's positive balance is money the shop owes, so it
-              // is shown on the "out" side: red, "You'll Give".
-              amountPaise: -s.balancePaise,
-              positiveLabel: "You'll Get",
-              negativeLabel: "You'll Give",
-              zeroLabel: 'Settled',
-            ),
-            const SizedBox(height: BahiSpacing.sm),
+    return FutureBuilder<List<SupplierRecord>>(
+      future: _suppliers,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _empty('Suppliers load nahi hue.'),
+              OutlinedButton(onPressed: _refresh, child: const Text('Dobara koshish karein')),
+            ],
+          );
+        }
+        final all = snapshot.data!;
+        final shown = all.where((s) => _matches(s.name, null)).toList();
+        final owed = all.fold(0, (sum, s) => sum + (s.balancePaise > 0 ? s.balancePaise : 0));
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 120),
+          children: [
+            if (all.isNotEmpty) ...[
+              _summary('YOU WILL GIVE', owed, BahiColors.moneyOut),
+              const SizedBox(height: BahiSpacing.sm),
+            ],
+            if (all.isEmpty)
+              _empty('Abhi koi supplier nahi hai.\n"Add Supplier" dabakar jodein.')
+            else if (shown.isEmpty)
+              _empty('"$_query" naam ka koi supplier nahi mila.')
+            else
+              for (final s in shown) ...[
+                BahiEntityRow(
+                  title: s.name,
+                  // A supplier's positive balance is money the shop owes, so it
+                  // is shown on the "out" side: red, "You'll Give".
+                  amountPaise: -s.balancePaise,
+                  positiveLabel: "You'll Get",
+                  negativeLabel: "You'll Give",
+                  zeroLabel: 'Settled',
+                  onTap: () => widget.onSelectSupplier(s),
+                ),
+                const SizedBox(height: BahiSpacing.sm),
+              ],
           ],
-      ],
+        );
+      },
     );
   }
 

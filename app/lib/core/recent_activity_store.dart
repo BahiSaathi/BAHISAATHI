@@ -69,6 +69,7 @@ class ActivityEntry {
     required this.partyName,
     required this.amountPaise,
     this.receivedPaise = 0,
+    this.paidOutPaise = 0,
     this.discountPaise = 0,
     this.invoiceNo,
     this.lines = const [],
@@ -112,6 +113,7 @@ class ActivityEntry {
         partyName: t.partyName ?? (t.kind == 'SALE' ? 'Cash sale' : '—'),
         amountPaise: t.totalPaise,
         receivedPaise: t.moneyInPaise,
+        paidOutPaise: t.moneyOutPaise,
         invoiceNo: t.billNumber,
         method: t.method ??
             switch (t.settlement) {
@@ -133,6 +135,10 @@ class ActivityEntry {
   /// What was collected at the time — for a Sale, the part of the total
   /// that was not left as udhaar.
   final int receivedPaise;
+
+  /// Money that actually left the shop for this entry (F4: what was paid now
+  /// on a purchase, or a Payment Out) — the server's figure.
+  final int paidOutPaise;
   final int discountPaise;
 
   /// The bill number the server allocated (e.g. `"A-12"`). Null for local
