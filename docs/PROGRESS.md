@@ -1,8 +1,66 @@
 # BahiSaathi — Progress
 
-Updated: 28 November 2026
+Updated: 29 November 2026
 
-## Current state
+## Latest: F1 "Sales, done properly" — APPROVED by the owner, applied to hosted
+
+Work now runs feature by feature (F1…F8) under the owner's engineering brief. F1 status:
+**approved (29 Nov 2026) and applied to hosted.** Decisions: D-043 (owner), D-044–D-046.
+
+**Hosted Supabase (the project named in the repo-root `.env`) is at `0006_sales`.** Applied 29 Nov
+2026 with the owner's authorisation, after a read-only pre-flight (project ref, pooler host,
+revision `0005`, no colliding objects, app role without BYPASSRLS, existing rows inside the
+widened constraints). Backup first: a `pg_dump` of schema `bahi` at
+`C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0006_20261129-120048.sql`
+(sha256 `6ba8f51c…1028`), restored into a scratch DB to prove it loads (0 errors, row counts
+matched). Supabase's own backup status could not be checked from here (no dashboard or
+management-API access). Post-migration: RLS forced on `sale_line` with the two tenant
+policies, app role SELECT/INSERT only, both deferred triggers present, unique partial index
+present, pre-existing tenants' rows unchanged. **Hosted smoke test 27/27** through a local
+uvicorn on :8002 (`BAHI_OTP_SENDER=console`) using two tenants named `SMOKE TEST F1 A/B`;
+their rows remain (append-only ledger).
+
+Commits: F1 is recorded as two commits by owner decision — the backend/migration/docs
+(pure F1), then all app changes, which carry the earlier uncommitted UI rebuild that the
+F1 Flutter code is built on (the two share files and could not be split).
+
+What F1 is: one itemised bill = ONE `SALE` txn with a split settlement (cash / digital /
+credit), stored lines (`sale_line`), a discount, and server-allocated bill numbers
+`<seq_prefix>-<n>`. `POST /v1/sales` (device-signed, idempotent), `GET /v1/sales`
+(`from`/`to`/`customer_id`/`limit`), `GET /v1/sales/{id}`. Dashboard "Sales" is now net
+sales of SALE txns only; Money In/Out are CASH/DIGITAL actually moved; opening balances post
+to OWNER_EQUITY. The app's New Sale posts that one call (fractional quantities as milli-units),
+and Bills / Sale Report / Daybook read sales from the server.
+
+Verified (real output in the F1 report of 29 Nov):
+- Backend full suite incl. real PostgreSQL: **327 passed, 1 skipped** (was 264 + 63 new in
+  `tests/test_sales.py`). Offline suite 136 passed. `ruff` clean. Mutation checks: banker's
+  rounding and a removed bill-number lock both make the new tests fail.
+- `0006` upgrade → downgrade → upgrade round-trip on the local dev DB.
+- Flutter: `flutter analyze` clean, **89/89** tests (was 70).
+- Live E2E against uvicorn on :8001 + `bahisaathi_dev`: 27/27 HTTP checks; then on the
+  emulator a real sale (1.5 kg × ₹40 + 2 × ₹30, ₹50 cash) → invoice #A-1, Home/Bills correct
+  after an app restart, ledger rows inspected in the DB.
+
+**Local dev setup used:** `bahi-pg` container on 54322; DBs `bahisaathi_test` and
+`bahisaathi_dev` (at `0006`). Dev backend: run uvicorn on **:8001** with
+`BAHI_ENVIRONMENT=dev BAHI_OTP_SENDER=console` and both `BAHI_*DATABASE_URL`s pointed at
+`bahisaathi_dev` (the repo `.env` points at hosted — always override). App build for it:
+`--dart-define=BAHI_API_BASE_URL=http://10.0.2.2:8001`.
+
+**Open issues found during F1 (not fixed — out of F1's scope):**
+- Android system **back** exits the app from any pushed screen (the shell's nested
+  `Navigator` never receives the back gesture; the in-app back arrow works). From the UI
+  rebuild, not F1.
+- Payments still show in Daybook/Bills from a session-only list (F2 moves this to the server).
+- Dashboard/sales reads are open to helpers (owner-only gating is F7); `POST /v1/shops`
+  unauthenticated (M9); local Items stock is still device-only (F3).
+
+Next features: F2 Daybook from server ledger → F3 Items/stock → F4 Suppliers/purchases →
+F5 Expenses (owner-only) → F6 Business details on server → F7 PIN/owner gating → F8 the
+remaining bill types.
+
+## Earlier state (Milestone 3)
 
 **Milestone 0 approved. Milestone 2 complete and its gate genuinely verified. Milestone 3's
 ledger slice built and verified against real PostgreSQL.**

@@ -16,9 +16,10 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import uuid
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import Integer, cast, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -28,10 +29,12 @@ from bahisaathi.config import Settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
-from bahisaathi.core.money import ensure_paise
+from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise
+from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
 from bahisaathi.ledger.models import (
     AccountKind,
+    CostBasis,
     Customer,
     LedgerLine,
     PartyType,
@@ -39,19 +42,25 @@ from bahisaathi.ledger.models import (
     PaymentDirection,
     PaymentMethod,
     Sale,
+    SaleLine,
     SaleSettlement,
     Txn,
     TxnKind,
     TxnSource,
 )
 from bahisaathi.sync.models import EnvelopeResult, SyncEnvelope
+from bahisaathi.tenancy.models import Device
 
 __all__ = [
     "create_customer",
+    "create_sale",
     "customer_ledger",
     "dashboard_summary",
     "get_customer",
+    "get_sale",
+    "line_total_paise",
     "list_customers",
+    "list_sales",
     "record_payment",
     "record_udhaar",
 ]
@@ -154,11 +163,9 @@ def create_customer(
     """Add a customer, optionally with a starting udhaar balance.
 
     A positive `opening_balance_paise` means the customer owes the shop more --
-    "You'll Get" -- which is a debit (+AR). The balancing leg is posted to `SALES`
-    rather than the full data model's `OWNER_EQUITY`: that account is out of scope for
-    this slice (see docs/DECISIONS.md), and `SALES` is the only in-scope account that
-    can stand on the other side of an AR debit, which is exactly the shape a credit
-    sale already posts.
+    "You'll Get" -- which is a debit (+AR). The balancing leg is `OWNER_EQUITY`, the
+    account the data model designs for opening balances (D-043). It used to be `SALES`,
+    which made money owed from before the app existed count as that day's sales.
 
     Idempotency reuses `_check_idempotency`/`_record_envelope` -- the same helpers and
     the same advisory-lock pattern `record_udhaar`/`record_payment` use -- and now runs
@@ -258,7 +265,7 @@ def create_customer(
                 tenant_id=tenant_id,
                 txn_id=txn_id,
                 seq=2,
-                account_kind=AccountKind.SALES,
+                account_kind=AccountKind.OWNER_EQUITY,
                 party_id=None,
                 amount_paise=-opening_balance,
             )
@@ -770,6 +777,437 @@ def record_payment(
     }
 
 
+# ------------------------------------------------------------------------- sales
+
+# Bill numbers are allocated under their own advisory lock, in a namespace separate
+# from the idempotency and audit locks. Lock order on the sale path is always
+# idempotency -> bill -> audit, and nothing takes them in another order.
+_BILL_LOCK_NAMESPACE = 0x4249_4C4C  # "BILL"
+
+MAX_SALE_LINES = 100
+MAX_DESCRIPTION = 200
+MAX_UNIT = 16
+
+
+def line_total_paise(qty_base: Decimal, unit_price_paise: int) -> int:
+    """`qty x unit price`, rounded half-up to the paisa at the line.
+
+    docs/DATA_MODEL.md: "Half-up, at the line ... in integer arithmetic." `qty_base`
+    has at most three decimal places, so the product is exact before the single
+    rounding step; no float is ever involved.
+    """
+    with localcontext() as ctx:
+        ctx.prec = 40
+        exact = qty_base * Decimal(unit_price_paise)
+        return int(exact.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def _sale_paise(value: object, *, field: str) -> int:
+    """A non-negative integer paise amount on the sale path, or a clean 422.
+
+    `ensure_paise` raises `MoneyError`, which is not an `AppError`: let through, a
+    float or an out-of-range value from a non-HTTP caller would surface as a 500
+    rather than as the validation failure it is.
+    """
+    try:
+        amount = ensure_paise(value, field=field)
+    except MoneyError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": field}) from exc
+    if amount < 0:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": field})
+    return amount
+
+
+def _normalise_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate client lines and compute each line total on the server."""
+    if not lines:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, details={"field": "lines", "reason": "empty"}
+        )
+    if len(lines) > MAX_SALE_LINES:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, details={"field": "lines", "reason": "too_many"}
+        )
+
+    normalised: list[dict[str, Any]] = []
+    for index, line in enumerate(lines):
+        description = str(line.get("description") or "").strip()
+        if not description or len(description) > MAX_DESCRIPTION:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"field": f"lines[{index}].description"}
+            )
+        try:
+            qty = ensure_quantity(line.get("qty_base"), field=f"lines[{index}].qty_base")
+        except QuantityError as exc:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"field": f"lines[{index}].qty_base"}
+            ) from exc
+        if qty <= 0:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"field": f"lines[{index}].qty_base"}
+            )
+        unit = line.get("unit")
+        unit = str(unit).strip() if unit else None
+        if unit and len(unit) > MAX_UNIT:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"field": f"lines[{index}].unit"}
+            )
+        price_field = f"lines[{index}].unit_price_paise"
+        price = _sale_paise(line.get("unit_price_paise"), field=price_field)
+        total = line_total_paise(qty, price)
+        if total > MAX_PAISE:
+            # qty x price can exceed BIGINT even when both inputs are in range.
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                details={"field": f"lines[{index}]", "reason": "line_total_out_of_range"},
+            )
+        normalised.append(
+            {
+                "description": description,
+                "qty_base": qty,
+                "unit": unit or None,
+                "unit_price_paise": price,
+                "line_total_paise": total,
+            }
+        )
+    return normalised
+
+
+def _next_bill_number(session: Session, *, tenant_id: uuid.UUID, prefix: str) -> str:
+    """The next `"<prefix>-<n>"` for this shop, serialised per (shop, prefix).
+
+    Without the lock, two concurrent sales from the same device would both read the
+    same maximum and collide on `uq_sale_bill_number` -- an unhandled error instead of
+    two bills. The lock is transaction-scoped, so it is released at commit or rollback
+    with no unlock path to forget.
+    """
+    folded = hashlib.sha256(tenant_id.bytes + prefix.encode("utf-8")).digest()
+    key = int.from_bytes(folded[:4], "big") & 0x7FFF_FFFF
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:ns, :key)"),
+        {"ns": _BILL_LOCK_NAMESPACE, "key": key},
+    )
+    highest = session.execute(
+        select(
+            func.max(
+                cast(func.split_part(Sale.bill_number, "-", 2), Integer)
+            )
+        ).where(
+            Sale.tenant_id == tenant_id,
+            Sale.bill_number.like(f"{prefix}-%"),
+        )
+    ).scalar_one()
+    return f"{prefix}-{int(highest or 0) + 1}"
+
+
+def _settlement(cash: int, digital: int, credit: int) -> str:
+    parts = [
+        kind
+        for kind, amount in (
+            (SaleSettlement.CASH, cash),
+            (SaleSettlement.DIGITAL, digital),
+            (SaleSettlement.CREDIT, credit),
+        )
+        if amount > 0
+    ]
+    return parts[0] if len(parts) == 1 else SaleSettlement.SPLIT
+
+
+def create_sale(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+    customer_id: uuid.UUID | None,
+    lines: list[dict[str, Any]],
+    discount_paise: int,
+    cash_paise: int,
+    digital_paise: int,
+    note: str | None,
+    occurred_at: dt.datetime,
+    business_date: dt.date,
+    idempotency_key: uuid.UUID,
+) -> dict[str, Any]:
+    """Record an itemised bill as ONE `SALE` txn with a split settlement (D-043).
+
+    Every amount is computed here from the client's quantities and unit prices -- line
+    totals (half-up at the line), subtotal, total, and the credit part (`total -
+    received`). The client proposes; it never supplies a total this function trusts.
+
+    Postings (debits positive, credits negative, summing to zero):
+    `+CASH cash`, `+DIGITAL digital`, `+AR(customer) credit`, `+DISCOUNT discount`,
+    `-SALES subtotal`. So SALES carries the gross value sold and DISCOUNT the contra,
+    and the deferred `ledger_balances` trigger still proves it balances at commit.
+    """
+    discount = _sale_paise(discount_paise, field="discount_paise")
+    cash = _sale_paise(cash_paise, field="cash_paise")
+    digital = _sale_paise(digital_paise, field="digital_paise")
+    if note is not None:
+        note = note.strip() or None
+
+    normalised = _normalise_lines(lines)
+    subtotal = sum(line["line_total_paise"] for line in normalised)
+    if subtotal > MAX_PAISE:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            details={"field": "lines", "reason": "subtotal_out_of_range"},
+        )
+    if discount > subtotal:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            details={"field": "discount_paise", "reason": "exceeds_subtotal"},
+        )
+    total = subtotal - discount
+    if total <= 0:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, details={"field": "lines", "reason": "zero_total"}
+        )
+    if cash + digital > total:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            details={"field": "cash_paise", "reason": "received_exceeds_total"},
+        )
+    credit = total - cash - digital
+
+    if customer_id is not None:
+        _require_customer(session, tenant_id, customer_id)
+    elif credit > 0:
+        # Udhaar with nobody to owe it is not a sale the ledger can represent.
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            details={"field": "customer_id", "reason": "credit_requires_customer"},
+        )
+    if actor_device_id is None:
+        # The bill number is the device's prefix plus a counter, so a bill needs one.
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "device"})
+
+    digest = security.content_hash(
+        {
+            "op": "CREATE_SALE",
+            "customer_id": str(customer_id) if customer_id else None,
+            "lines": [
+                {
+                    "description": line["description"],
+                    "qty_base": str(line["qty_base"]),
+                    "unit": line["unit"],
+                    "unit_price_paise": line["unit_price_paise"],
+                }
+                for line in normalised
+            ],
+            "discount_paise": discount,
+            "cash_paise": cash,
+            "digital_paise": digital,
+            "note": note,
+            "occurred_at": occurred_at.isoformat(),
+            "business_date": business_date.isoformat(),
+        }
+    )
+    existing = _check_idempotency(
+        session, tenant_id=tenant_id, idempotency_key=idempotency_key, digest=digest
+    )
+    if existing is not None:
+        return get_sale(session, tenant_id=tenant_id, txn_id=existing.txn_id)
+
+    device = session.get(Device, (tenant_id, actor_device_id))
+    if device is None:
+        raise AppError(ErrorCode.DEVICE_UNKNOWN)
+    bill_number = _next_bill_number(session, tenant_id=tenant_id, prefix=device.seq_prefix)
+
+    txn_id = uuid7()
+    _add_txn(
+        session,
+        Txn(
+            tenant_id=tenant_id,
+            id=txn_id,
+            kind=TxnKind.SALE,
+            occurred_at=occurred_at,
+            business_date=business_date,
+            actor_user_id=actor_user_id,
+            actor_device_id=actor_device_id,
+            source=TxnSource.MANUAL,
+            note=note,
+            content_hash=digest,
+        ),
+    )
+    session.add(
+        Sale(
+            tenant_id=tenant_id,
+            txn_id=txn_id,
+            customer_id=customer_id,
+            total_paise=total,
+            settlement=_settlement(cash, digital, credit),
+            cash_paise=cash,
+            digital_paise=digital,
+            credit_paise=credit,
+            discount_paise=discount,
+            bill_number=bill_number,
+            has_lines=True,
+        )
+    )
+    # `sale` must exist before its lines (non-deferrable FK), same reason as _add_txn.
+    session.flush()
+    for seq, line in enumerate(normalised, start=1):
+        session.add(
+            SaleLine(
+                tenant_id=tenant_id,
+                txn_id=txn_id,
+                seq=seq,
+                description=line["description"],
+                qty_base=line["qty_base"],
+                unit=line["unit"],
+                unit_price_paise=line["unit_price_paise"],
+                line_total_paise=line["line_total_paise"],
+                cost_basis=CostBasis.UNKNOWN,
+            )
+        )
+
+    postings: list[tuple[str, uuid.UUID | None, int]] = []
+    if cash:
+        postings.append((AccountKind.CASH, None, cash))
+    if digital:
+        postings.append((AccountKind.DIGITAL, None, digital))
+    if credit:
+        postings.append((AccountKind.AR, customer_id, credit))
+    if discount:
+        postings.append((AccountKind.DISCOUNT, None, discount))
+    postings.append((AccountKind.SALES, None, -subtotal))
+    for seq, (account_kind, party_id, amount) in enumerate(postings, start=1):
+        session.add(
+            LedgerLine(
+                tenant_id=tenant_id,
+                txn_id=txn_id,
+                seq=seq,
+                account_kind=account_kind,
+                party_id=party_id,
+                amount_paise=amount,
+            )
+        )
+    session.flush()
+
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.SALE_RECORDED,
+        actor_user_id=actor_user_id,
+        actor_device_id=actor_device_id,
+        target_type="txn",
+        target_id=str(txn_id),
+        detail={
+            "bill_number": bill_number,
+            "customer_id": str(customer_id) if customer_id else None,
+            "total_paise": total,
+            "credit_paise": credit,
+        },
+    )
+
+    _record_envelope(
+        session,
+        tenant_id=tenant_id,
+        idempotency_key=idempotency_key,
+        device_id=actor_device_id,
+        envelope_type="SALE",
+        digest=digest,
+        txn_id=txn_id,
+    )
+
+    return get_sale(session, tenant_id=tenant_id, txn_id=txn_id)
+
+
+def _sale_summary(sale: Sale, txn: Txn, customer: Customer | None) -> dict[str, Any]:
+    return {
+        "txn_id": sale.txn_id,
+        "bill_number": sale.bill_number,
+        "customer_id": sale.customer_id,
+        "customer_name": customer.name if customer else None,
+        "total_paise": sale.total_paise,
+        "discount_paise": sale.discount_paise,
+        "cash_paise": sale.cash_paise,
+        "digital_paise": sale.digital_paise,
+        "credit_paise": sale.credit_paise,
+        "settlement": sale.settlement,
+        "has_lines": sale.has_lines,
+        "note": txn.note,
+        "occurred_at": txn.occurred_at,
+        "business_date": txn.business_date,
+        "recorded_at": txn.recorded_at,
+    }
+
+
+def get_sale(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> dict[str, Any]:
+    """One sale with its lines. A sale from another shop is simply not found (RLS)."""
+    row = session.execute(
+        select(Sale, Txn, Customer)
+        .join(Txn, (Txn.tenant_id == Sale.tenant_id) & (Txn.id == Sale.txn_id))
+        .outerjoin(
+            Customer,
+            (Customer.tenant_id == Sale.tenant_id) & (Customer.id == Sale.customer_id),
+        )
+        .where(Sale.tenant_id == tenant_id, Sale.txn_id == txn_id)
+    ).one_or_none()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, details={"field": "txn_id"})
+    sale, txn, customer = row
+
+    lines = session.execute(
+        select(SaleLine)
+        .where(SaleLine.tenant_id == tenant_id, SaleLine.txn_id == txn_id)
+        .order_by(SaleLine.seq)
+    ).scalars().all()
+
+    result = _sale_summary(sale, txn, customer)
+    result["lines"] = [
+        {
+            "seq": line.seq,
+            "description": line.description,
+            "qty_base": line.qty_base,
+            "unit": line.unit,
+            "unit_price_paise": line.unit_price_paise,
+            "line_total_paise": line.line_total_paise,
+        }
+        for line in lines
+    ]
+    result["customer_balance_paise"] = (
+        _customer_balance(session, tenant_id, sale.customer_id) if sale.customer_id else None
+    )
+    return result
+
+
+def list_sales(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    customer_id: uuid.UUID | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Sales newest first, optionally filtered by business date range and customer.
+
+    Includes plain udhaar entries recorded before itemised bills (no lines, no bill
+    number) -- they are sales too, and leaving them out would understate the report.
+    """
+    query = (
+        select(Sale, Txn, Customer)
+        .join(Txn, (Txn.tenant_id == Sale.tenant_id) & (Txn.id == Sale.txn_id))
+        .outerjoin(
+            Customer,
+            (Customer.tenant_id == Sale.tenant_id) & (Customer.id == Sale.customer_id),
+        )
+        .where(Sale.tenant_id == tenant_id)
+    )
+    if date_from is not None:
+        query = query.where(Txn.business_date >= date_from)
+    if date_to is not None:
+        query = query.where(Txn.business_date <= date_to)
+    if customer_id is not None:
+        query = query.where(Sale.customer_id == customer_id)
+    rows = session.execute(
+        query.order_by(Txn.recorded_at.desc()).limit(max(1, min(limit, 500)))
+    ).all()
+    return [_sale_summary(sale, txn, customer) for sale, txn, customer in rows]
+
+
 # --------------------------------------------------------------------- dashboard
 
 
@@ -778,41 +1216,39 @@ def dashboard_summary(
 ) -> dict[str, Any]:
     """One business day's figures, reconcilable straight off `ledger_line`.
 
-    `total_paise`: every CASH/DIGITAL/AR debit that day -- the total value moved.
-    `money_in_paise`: the positive CASH/DIGITAL lines (cash and digital actually
-    received). `money_out_paise`: the negative CASH/DIGITAL lines, as a positive
-    magnitude. No separate running total is kept anywhere that could drift from this.
+    `total_paise` is **net sales** (owner decision D-043): the SALES credit minus the
+    DISCOUNT debit of that day's `SALE` transactions, and nothing else -- not payments
+    received against older udhaar, not opening balances. It used to be every positive
+    CASH/DIGITAL/AR line, which counted a paid sale twice (once as AR, once as CASH).
+
+    `money_in_paise` / `money_out_paise`: the positive / negative CASH and DIGITAL lines
+    of every transaction that day -- money that actually changed hands.
     """
-    rows = session.execute(
-        select(LedgerLine.account_kind, LedgerLine.amount_paise)
-        .join(
-            Txn,
-            (Txn.tenant_id == LedgerLine.tenant_id) & (Txn.id == LedgerLine.txn_id),
-        )
+    sales_lines = session.execute(
+        select(func.coalesce(func.sum(LedgerLine.amount_paise), 0))
+        .join(Txn, (Txn.tenant_id == LedgerLine.tenant_id) & (Txn.id == LedgerLine.txn_id))
         .where(
             LedgerLine.tenant_id == tenant_id,
-            LedgerLine.account_kind.in_(
-                (AccountKind.CASH, AccountKind.DIGITAL, AccountKind.AR)
-            ),
             Txn.business_date == business_date,
+            Txn.kind == TxnKind.SALE,
+            LedgerLine.account_kind.in_((AccountKind.SALES, AccountKind.DISCOUNT)),
         )
-    ).all()
+    ).scalar_one()
 
-    total_paise = 0
-    money_in_paise = 0
-    money_out_paise = 0
-    for account_kind, amount_paise in rows:
-        if amount_paise > 0:
-            total_paise += amount_paise
-        if account_kind in (AccountKind.CASH, AccountKind.DIGITAL):
-            if amount_paise > 0:
-                money_in_paise += amount_paise
-            elif amount_paise < 0:
-                money_out_paise += -amount_paise
+    cash_rows = session.execute(
+        select(LedgerLine.amount_paise)
+        .join(Txn, (Txn.tenant_id == LedgerLine.tenant_id) & (Txn.id == LedgerLine.txn_id))
+        .where(
+            LedgerLine.tenant_id == tenant_id,
+            Txn.business_date == business_date,
+            LedgerLine.account_kind.in_((AccountKind.CASH, AccountKind.DIGITAL)),
+        )
+    ).scalars().all()
 
     return {
         "business_date": business_date,
-        "total_paise": total_paise,
-        "money_in_paise": money_in_paise,
-        "money_out_paise": money_out_paise,
+        # SALES lines are credits (negative); DISCOUNT debits (positive) reduce them.
+        "total_paise": -int(sales_lines),
+        "money_in_paise": sum(amount for amount in cash_rows if amount > 0),
+        "money_out_paise": sum(-amount for amount in cash_rows if amount < 0),
     }

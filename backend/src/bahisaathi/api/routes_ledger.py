@@ -160,6 +160,93 @@ def record_payment(
     )
 
 
+def _sale_summary_out(sale: dict) -> dict:
+    return {
+        "txn_id": sale["txn_id"],
+        "bill_number": sale["bill_number"],
+        "customer_id": sale["customer_id"],
+        "customer_name": sale["customer_name"],
+        "total_paise": sale["total_paise"],
+        "discount_paise": sale["discount_paise"],
+        "cash_paise": sale["cash_paise"],
+        "digital_paise": sale["digital_paise"],
+        "credit_paise": sale["credit_paise"],
+        "settlement": sale["settlement"],
+        "has_lines": sale["has_lines"],
+        "note": sale["note"],
+        "occurred_at": sale["occurred_at"].isoformat(),
+        "business_date": sale["business_date"],
+        "recorded_at": sale["recorded_at"].isoformat(),
+    }
+
+
+def _sale_out(sale: dict) -> s.SaleOut:
+    return s.SaleOut(
+        **_sale_summary_out(sale),
+        lines=[
+            s.SaleLineOut(
+                seq=line["seq"],
+                description=line["description"],
+                # Decimal -> string, never float (docs/API.md quantity convention).
+                qty_base=str(line["qty_base"]),
+                unit=line["unit"],
+                unit_price_paise=line["unit_price_paise"],
+                line_total_paise=line["line_total_paise"],
+            )
+            for line in sale["lines"]
+        ],
+        customer_balance_paise=sale["customer_balance_paise"],
+    )
+
+
+@router.post("/sales", response_model=s.SaleOut, status_code=201)
+def create_sale(
+    payload: s.CreateSaleIn,
+    caller: Caller = Depends(verify_request_assertion),
+) -> s.SaleOut:
+    sale = ledger_service.create_sale(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        customer_id=payload.customer_id,
+        lines=[line.model_dump() for line in payload.lines],
+        discount_paise=payload.discount_paise,
+        cash_paise=payload.cash_paise,
+        digital_paise=payload.digital_paise,
+        note=payload.note,
+        occurred_at=payload.occurred_at,
+        business_date=payload.business_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    return _sale_out(sale)
+
+
+@router.get("/sales", response_model=list[s.SaleSummaryOut])
+def list_sales(
+    date_from: dt.date | None = Query(default=None, alias="from"),
+    date_to: dt.date | None = Query(default=None, alias="to"),
+    customer_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    caller: Caller = Depends(current_caller),
+) -> list[s.SaleSummaryOut]:
+    sales = ledger_service.list_sales(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        date_from=date_from,
+        date_to=date_to,
+        customer_id=customer_id,
+        limit=limit,
+    )
+    return [s.SaleSummaryOut(**_sale_summary_out(sale)) for sale in sales]
+
+
+@router.get("/sales/{txn_id}", response_model=s.SaleOut)
+def get_sale(txn_id: uuid.UUID, caller: Caller = Depends(current_caller)) -> s.SaleOut:
+    sale = ledger_service.get_sale(caller.session, tenant_id=caller.tenant_id, txn_id=txn_id)
+    return _sale_out(sale)
+
+
 @router.get("/dashboard/summary", response_model=s.DashboardSummaryOut)
 def dashboard_summary(
     business_date: dt.date | None = Query(default=None),

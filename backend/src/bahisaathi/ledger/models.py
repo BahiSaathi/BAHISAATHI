@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKeyConstraint,
     Index,
     LargeBinary,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -37,6 +40,7 @@ from bahisaathi.db.base import Base, TZDateTime
 
 __all__ = [
     "AccountKind",
+    "CostBasis",
     "Customer",
     "LedgerLine",
     "PartyType",
@@ -44,6 +48,7 @@ __all__ = [
     "PaymentDirection",
     "PaymentMethod",
     "Sale",
+    "SaleLine",
     "SaleSettlement",
     "Txn",
     "TxnKind",
@@ -70,21 +75,35 @@ class TxnSource:
 
 class AccountKind:
     # Narrower than docs/DATA_MODEL.md's chart of accounts -- AP, INVENTORY, COGS,
-    # EXPENSE, DISCOUNT, ROUNDING, STOCK_ADJUSTMENT, OWNER_EQUITY are out of scope
-    # until the tables they depend on exist. Default deny applies to vocabularies too.
+    # EXPENSE, ROUNDING, STOCK_ADJUSTMENT are out of scope until the tables they depend
+    # on exist. Default deny applies to vocabularies too.
     CASH = "CASH"
     DIGITAL = "DIGITAL"
     AR = "AR"
     SALES = "SALES"
-    ALL = (CASH, DIGITAL, AR, SALES)
+    # Contra-income: a bill discount is a debit here, so SALES still carries the
+    # gross value of what was sold (migration 0006).
+    DISCOUNT = "DISCOUNT"
+    # Where opening balances post, so they never count as sales (D-043).
+    OWNER_EQUITY = "OWNER_EQUITY"
+    ALL = (CASH, DIGITAL, AR, SALES, DISCOUNT, OWNER_EQUITY)
 
 
 class SaleSettlement:
-    # SPLIT is out of scope for this slice.
     CASH = "CASH"
     CREDIT = "CREDIT"
     DIGITAL = "DIGITAL"
-    ALL = (CASH, CREDIT, DIGITAL)
+    # More than one of cash / digital / credit is non-zero (migration 0006).
+    SPLIT = "SPLIT"
+    ALL = (CASH, CREDIT, DIGITAL, SPLIT)
+
+
+class CostBasis:
+    WAC = "WAC"
+    LAST_KNOWN = "LAST_KNOWN"
+    # The only value until products and purchases exist: cost is never assumed zero.
+    UNKNOWN = "UNKNOWN"
+    ALL = (WAC, LAST_KNOWN, UNKNOWN)
 
 
 class PaymentMethod:
@@ -221,7 +240,7 @@ class LedgerLine(Base):
             name="fk_ledger_line_party",
         ),
         CheckConstraint(
-            "account_kind IN ('CASH','DIGITAL','AR','SALES')",
+            "account_kind IN ('CASH','DIGITAL','AR','SALES','DISCOUNT','OWNER_EQUITY')",
             name="ck_ledger_line_account_kind",
         ),
         CheckConstraint(
@@ -256,7 +275,15 @@ class Sale(Base):
         ),
         CheckConstraint("total_paise >= 0", name="ck_sale_total_nonneg"),
         CheckConstraint(
-            "settlement IN ('CASH','CREDIT','DIGITAL')", name="ck_sale_settlement"
+            "settlement IN ('CASH','CREDIT','DIGITAL','SPLIT')", name="ck_sale_settlement"
+        ),
+        CheckConstraint("discount_paise >= 0", name="ck_sale_discount_nonneg"),
+        Index(
+            "uq_sale_bill_number",
+            "tenant_id",
+            "bill_number",
+            unique=True,
+            postgresql_where=text("bill_number IS NOT NULL"),
         ),
         CheckConstraint(
             "cash_paise + digital_paise + credit_paise = total_paise",
@@ -283,6 +310,55 @@ class Sale(Base):
     )
     credit_paise: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
+    )
+    discount_paise: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("0")
+    )
+    # "A-12": the selling device's seq_prefix, then a per-prefix counter. Display
+    # only; NULL on sales recorded before itemised bills existed (plain udhaar).
+    bill_number: Mapped[str | None] = mapped_column(String(24))
+    has_lines: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+
+
+class SaleLine(Base):
+    """One line on an itemised bill. Append-only (migration 0006).
+
+    `line_total_paise` is computed by `ledger.service` from `qty_base x
+    unit_price_paise`, rounded half-up at the line (docs/DATA_MODEL.md) -- never taken
+    from the client. A deferred trigger proves the lines add up to the sale.
+    """
+
+    __tablename__ = "sale_line"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "txn_id"],
+            ["sale.tenant_id", "sale.txn_id"],
+            name="fk_sale_line_sale",
+        ),
+        CheckConstraint("seq >= 1", name="ck_sale_line_seq_positive"),
+        CheckConstraint("qty_base > 0", name="ck_sale_line_qty_positive"),
+        CheckConstraint("unit_price_paise >= 0", name="ck_sale_line_price_nonneg"),
+        CheckConstraint("line_total_paise >= 0", name="ck_sale_line_total_nonneg"),
+        CheckConstraint(
+            "cost_basis IN ('WAC','LAST_KNOWN','UNKNOWN')", name="ck_sale_line_cost_basis"
+        ),
+        {"comment": "Append-only. App role has SELECT, INSERT only."},
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    txn_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    seq: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    description: Mapped[str] = mapped_column(String(200), nullable=False)
+    qty_base: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(16))
+    unit_price_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    line_total_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cogs_paise: Mapped[int | None] = mapped_column(BigInteger)
+    cost_basis: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'UNKNOWN'")
     )
 
 

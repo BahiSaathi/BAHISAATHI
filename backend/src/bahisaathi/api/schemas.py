@@ -267,6 +267,80 @@ class RecordPaymentOut(Strict):
 
 class DashboardSummaryOut(Strict):
     business_date: dt.date
+    # Net sales of SALE transactions that day (D-043) -- not "total value moved".
     total_paise: int
     money_in_paise: int
     money_out_paise: int
+
+
+# ------------------------------------------------------------------------- sales
+
+
+class SaleLineIn(Strict):
+    description: str = Field(min_length=1, max_length=200)
+    # A decimal *string*, e.g. "1.500" -- never a JSON number (docs/API.md): JSON
+    # numbers become IEEE doubles in most clients, which is the float we ban.
+    qty_base: str = Field(min_length=1, max_length=24)
+    unit: str | None = Field(default=None, max_length=16)
+    unit_price_paise: int
+
+    @field_validator("unit_price_paise")
+    @classmethod
+    def _price_is_paise(cls, v: int) -> int:
+        amount = ensure_paise(v, field="unit_price_paise")
+        if amount < 0:
+            raise ValueError("unit_price_paise must not be negative")
+        return amount
+
+
+class CreateSaleIn(Strict):
+    customer_id: uuid.UUID | None = None
+    lines: list[SaleLineIn] = Field(min_length=1, max_length=100)
+    discount_paise: int = 0
+    cash_paise: int = 0
+    digital_paise: int = 0
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+    @field_validator("discount_paise", "cash_paise", "digital_paise")
+    @classmethod
+    def _amount_is_paise(cls, v: int, info: ValidationInfo) -> int:
+        amount = ensure_paise(v, field=info.field_name or "amount")
+        if amount < 0:
+            raise ValueError(f"{info.field_name} must not be negative")
+        return amount
+
+
+class SaleLineOut(Strict):
+    seq: int
+    description: str
+    qty_base: str
+    unit: str | None
+    unit_price_paise: int
+    line_total_paise: int
+
+
+class SaleSummaryOut(Strict):
+    txn_id: uuid.UUID
+    bill_number: str | None
+    customer_id: uuid.UUID | None
+    customer_name: str | None
+    total_paise: int
+    discount_paise: int
+    cash_paise: int
+    digital_paise: int
+    credit_paise: int
+    settlement: str
+    has_lines: bool
+    note: str | None
+    occurred_at: str
+    business_date: dt.date
+    recorded_at: str
+
+
+class SaleOut(SaleSummaryOut):
+    lines: list[SaleLineOut]
+    # The customer's udhaar after this sale; null for a walk-in cash sale.
+    customer_balance_paise: int | None

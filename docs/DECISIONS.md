@@ -6,6 +6,60 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F1 Sales — 29 November 2026
+
+### D-043 One sale = ONE `SALE` txn with a split settlement; "Sales" means only real sales — **Accepted** (owner's decision)
+Resolved by the owner, 29 November 2026, choosing the recommended option on each of three
+questions.
+
+- **One transaction per bill.** An itemised bill is posted by `POST /v1/sales` as one `SALE`
+  `txn` whose `sale` row carries `cash_paise` / `digital_paise` / `credit_paise` (settlement
+  `CASH`, `DIGITAL`, `CREDIT` or the new `SPLIT`), with its lines in the new `sale_line`
+  table (migration `0006_sales`). Postings: `+CASH`, `+DIGITAL`, `+AR(customer)`,
+  `+DISCOUNT`, `−SALES subtotal`. It replaces the earlier device-side composition
+  (`recordUdhaar(total)` then `recordPayment(received)`), which wrote two transactions for
+  one bill and counted a paid sale's value twice in the dashboard.
+- **Dashboard "Sales"** (`total_paise`) is net sales: `−SUM(SALES + DISCOUNT)` over that
+  day's `SALE` transactions only. **Money In / Out** are the positive / negative `CASH` and
+  `DIGITAL` lines of every transaction that day — money that actually moved.
+- **Opening balances post to `OWNER_EQUITY`**, not `SALES`, so they are neither a sale nor
+  money received. (Existing opening transactions posted before this change keep their
+  `SALES` leg — the ledger is append-only — and are excluded from "Sales" anyway because
+  their `txn.kind` is `OPENING`, not `SALE`.)
+- The server computes every amount from quantities and unit prices — line totals half-up
+  at the line (`docs/DATA_MODEL.md`), subtotal, total, credit — and refuses a
+  client-supplied total outright (`extra="forbid"`). A deferred constraint trigger,
+  `sale_lines_sum`, enforces `SUM(line_total_paise) = total_paise + discount_paise` at
+  commit, so the lines cannot drift from the stored total even through a bug.
+- Credit needs a customer: a sale with an unpaid part and no `customer_id` is refused.
+
+### D-044 Bill numbers are `<device seq_prefix>-<n>`, allocated by the server — **Accepted**
+`_next_bill_number` takes a transaction-scoped advisory lock per (shop, prefix), reads the
+highest numeric suffix, and returns the next one; a unique partial index
+`uq_sale_bill_number (tenant_id, bill_number)` backs it. The device shows "Auto" before
+saving and the server's number after.
+*Why:* a number guessed on the device (the old `claimInvoiceNo()` counter) is wrong across
+devices, after a restart, and on a retry. The per-device prefix is already what `seq_prefix`
+exists for, keeps numbers short, and needs no cross-device coordination. The lock order on
+the sale path is idempotency → bill → audit, and nothing takes them in another order.
+*Consequence:* numbers are gap-free per prefix only among committed sales; a rolled-back
+attempt consumes nothing because the number is read, not reserved.
+
+### D-045 An "Additional charge" on New Sale is sent as a line, not a new field — **Accepted**
+The server has no charge field. Rather than add one (a schema and posting decision), a charge
+is sent as a line `"Additional charge"`, qty `1.000`, unit price = the charge. It is stored,
+printed on the invoice, counted in the total, and covered by the lines-sum trigger.
+*Why:* it is honest and lossless with no new money semantics; a discount, which does change
+the postings, already has its own `DISCOUNT` account and field.
+
+### D-046 Device quantities are integer milli-units; fractional quantities are now allowed — **Accepted**
+`app/lib/core/quantity.dart` parses typed quantities into milli-units with integer
+arithmetic only (at most 3 decimals, rejected rather than rounded beyond that — the same rule
+as the server's `ensure_quantity`), sends them as decimal strings (`"1.500"`), and previews
+line amounts with the server's own half-up rule. The local Items stock moved to milli-units
+too. This closes the "whole numbers only" limitation that was waiting on the rounding rule,
+which `DATA_MODEL.md` already fixes as half-up at the line.
+
 ## Milestone 3 — 28 November 2026
 
 ### D-041 `business_date` on the device is UTC+05:30 fixed-offset, no timezone package — **Accepted**
