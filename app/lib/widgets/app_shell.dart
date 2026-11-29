@@ -312,11 +312,21 @@ class _AppShellState extends State<AppShell> {
 
   // ------------------------------------------------------------------ UI
 
+  /// Android's system back reaches the app's ROOT navigator, which holds a
+  /// single route — on its own it would pop that and close the app from any
+  /// inner screen. [NavigatorPopHandler] hands the gesture to this nested
+  /// navigator whenever it can handle it (an inner screen to pop, or a root
+  /// that wants to switch to Home), and lets it through to the system only
+  /// when the shell is on Home with nothing pushed: that is the one place
+  /// where back intentionally leaves the app.
   @override
   Widget build(BuildContext context) {
-    return Navigator(
-      key: _navKey,
-      onGenerateRoute: (settings) => MaterialPageRoute(settings: settings, builder: (_) => _shellRoot()),
+    return NavigatorPopHandler<Object?>(
+      onPopWithResult: (_) => _navKey.currentState?.maybePop(),
+      child: Navigator(
+        key: _navKey,
+        onGenerateRoute: (settings) => MaterialPageRoute(settings: settings, builder: (_) => _shellRoot()),
+      ),
     );
   }
 
@@ -371,12 +381,20 @@ class _AppShellState extends State<AppShell> {
 
     return ValueListenableBuilder<int>(
       valueListenable: _tab,
-      builder: (context, tab, _) => Scaffold(
-        body: IndexedStack(index: tab, children: tabs),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: tab,
-          onDestinationSelected: (index) => _tab.value = index,
-          destinations: _destinations,
+      // Back on any tab but Home returns to Home first, the usual
+      // bottom-navigation convention; only Home lets back leave the app.
+      builder: (context, tab, _) => PopScope<Object?>(
+        canPop: tab == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _tab.value = 0;
+        },
+        child: Scaffold(
+          body: IndexedStack(index: tab, children: tabs),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (index) => _tab.value = index,
+            destinations: _destinations,
+          ),
         ),
       ),
     );

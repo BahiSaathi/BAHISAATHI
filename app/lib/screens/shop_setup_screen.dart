@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/auth_repository.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ui_kit.dart';
 
 /// Screen 3 of the approved plan: create a shop for the first time.
 ///
@@ -81,11 +82,7 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: widget.onBack,
-          tooltip: 'Back',
-        ),
+        leading: BahiBackButton(busy: _submitting, onBack: widget.onBack),
         title: const Text('Apni dukaan banayein'),
       ),
       body: SingleChildScrollView(

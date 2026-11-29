@@ -1130,7 +1130,11 @@ class _ConfirmSaleSheetState extends State<_ConfirmSaleSheet> {
           ),
         );
 
-    return SafeArea(
+    // While the sale is in flight, system back must not close this sheet: the
+    // save may commit with nobody left to show its result to.
+    return PopScope<Object?>(
+      canPop: !_submitting,
+      child: SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
         child: Column(
@@ -1206,6 +1210,7 @@ class _ConfirmSaleSheetState extends State<_ConfirmSaleSheet> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -5,6 +5,7 @@ import '../core/business_date.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ui_kit.dart';
 
 enum _Step { entry, preview }
 
@@ -221,10 +222,9 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: _step == _Step.preview
+        leading: BahiBackButton(
+          busy: _submitting,
+          onBack: _step == _Step.preview
               ? () => setState(() => _step = _Step.entry)
               : widget.onBack,
         ),

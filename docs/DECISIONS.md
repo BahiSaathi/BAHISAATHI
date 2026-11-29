@@ -6,6 +6,26 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## Android back fix — 29 November 2026
+
+### D-047 System back mirrors each screen's back arrow; only Home and Welcome exit the app — **Accepted**
+The bug: every signed-in screen sits on `AppShell`'s nested `Navigator`, but Android's back
+event reaches the app's root navigator, which holds one route — so back closed the app from
+any inner screen. Login and Shop Setup had the same bug (they are states of one switch, not
+routes).
+- `AppShell` wraps its navigator in `NavigatorPopHandler`, so back pops inner screens.
+- On the shell root, back on Parties / Bills / Items / More switches to **Home** first (the
+  usual bottom-navigation convention); back on Home with nothing pushed is the one place that
+  leaves the app, and so is back on Welcome.
+- `BahiBackButton` (`widgets/ui_kit.dart`) makes system back do exactly what the screen's
+  arrow does: read-back → entry on Add Customer / Record Udhaar / Record Payment, code → phone
+  on Login, Shop Setup → Login.
+- While a money write is in flight, system back is ignored (and the New Sale read-back sheet
+  cannot be dismissed), so a save is never abandoned with no one to show its result to. The
+  arrows themselves are unchanged, as the owner required.
+*Why Home-first:* exiting from a secondary tab surprises users; this matches how Android's own
+bottom-navigation apps behave. It is a reversible UX choice, recorded here rather than asked.
+
 ## F1 Sales — 29 November 2026
 
 ### D-043 One sale = ONE `SALE` txn with a split settlement; "Sales" means only real sales — **Accepted** (owner's decision)

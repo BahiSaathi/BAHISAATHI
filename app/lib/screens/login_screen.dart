@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/auth_repository.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ui_kit.dart';
 
 /// Screen 2 of the approved plan: phone + OTP sign-in.
 ///
@@ -124,10 +125,9 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Back',
-          onPressed: _step == _Step.code
+        leading: BahiBackButton(
+          busy: _busy,
+          onBack: _step == _Step.code
               ? () => setState(() => _step = _Step.phone)
               : widget.onBack,
         ),

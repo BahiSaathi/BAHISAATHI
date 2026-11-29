@@ -581,6 +581,41 @@ class BahiLoadingView extends StatelessWidget {
   }
 }
 
+/// An app-bar back arrow that the Android system back gesture follows too.
+///
+/// The rule it encodes: **system back does exactly what the screen's own
+/// back arrow does.** Screens with steps (entry → read-back, phone → code)
+/// step back rather than leaving the screen; screens that are not routes of
+/// their own (Login and Shop Setup live in one state switch) still go back
+/// instead of exiting the app. A [PopScope] attaches to its enclosing route
+/// from anywhere in that route's subtree, so it lives here with the button.
+///
+/// While [busy] (a money write in flight), the system gesture is ignored so
+/// a save is never abandoned half-way; the arrow itself is unchanged.
+class BahiBackButton extends StatelessWidget {
+  const BahiBackButton({
+    super.key,
+    required this.onBack,
+    this.busy = false,
+    this.icon = Icons.arrow_back,
+  });
+
+  final VoidCallback onBack;
+  final bool busy;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !busy) onBack();
+      },
+      child: IconButton(icon: Icon(icon), tooltip: 'Back', onPressed: onBack),
+    );
+  }
+}
+
 /// The one honest answer for a control whose feature has no backend yet
 /// (PDF/Excel export, sharing, printing, bill scanning, voice input): the
 /// button is real and responds, and says plainly that the feature is not

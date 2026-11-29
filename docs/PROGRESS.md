@@ -48,10 +48,14 @@ Verified (real output in the F1 report of 29 Nov):
 `bahisaathi_dev` (the repo `.env` points at hosted — always override). App build for it:
 `--dart-define=BAHI_API_BASE_URL=http://10.0.2.2:8001`.
 
+**Android system back — FIXED (separate commit, D-047).** Back now pops inner screens,
+steps back through read-back / OTP steps, returns to Home from other tabs, and exits only
+from Home or Welcome; it is ignored while a money write is in flight.
+`test/widgets/back_navigation_test.dart` (7 tests, injecting the engine's real `popRoute`
+message; 6 of them fail against the unfixed code) and verified on the emulator with
+hardware BACK events. Flutter suite 96/96.
+
 **Open issues found during F1 (not fixed — out of F1's scope):**
-- Android system **back** exits the app from any pushed screen (the shell's nested
-  `Navigator` never receives the back gesture; the in-app back arrow works). From the UI
-  rebuild, not F1.
 - Payments still show in Daybook/Bills from a session-only list (F2 moves this to the server).
 - Dashboard/sales reads are open to helpers (owner-only gating is F7); `POST /v1/shops`
   unauthenticated (M9); local Items stock is still device-only (F3).

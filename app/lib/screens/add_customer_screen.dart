@@ -252,10 +252,10 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
     final primaryLabel = preview ? 'Save' : ((_showsPreviewNext && !_isSupplier) ? 'Aage Dekhein' : 'Save');
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded),
-          tooltip: 'Back',
-          onPressed: preview ? () => setState(() => _step = _Step.entry) : widget.onBack,
+        leading: BahiBackButton(
+          icon: Icons.arrow_back_ios_new_rounded,
+          busy: _submitting,
+          onBack: preview ? () => setState(() => _step = _Step.entry) : widget.onBack,
         ),
         title: Text(_isSupplier ? 'Add Supplier' : 'Add Customer'),
       ),
