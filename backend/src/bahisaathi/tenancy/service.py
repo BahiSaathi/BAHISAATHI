@@ -253,7 +253,7 @@ def bootstrap_snapshot(
         # tells a device its cached copy is stale. Until then it is a fixed placeholder
         # rather than a value pretending to describe a policy that does not exist yet.
         "policy_version": 0,
-        "schema_version": "0010_business_profile",
+        "schema_version": "0011_least_privilege",
         "server_seq": server_seq,
         "customers": [
             {

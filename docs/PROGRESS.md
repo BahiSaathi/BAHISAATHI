@@ -12,15 +12,29 @@ Updated: 29 November 2026
 | F3 Items / stock on the server (D-049) | **Done, approved, on hosted (`0007`)** | `3bc334c` |
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
 | F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
-| F6 Business details on the server (D-052) | **TESTED LOCALLY, INDEPENDENTLY REVIEWED — USER APPROVAL REQUIRED** (not committed; `0010` local only) | — |
-| F7 PIN / owner gating (incl. helper scoping of reads, reversals) | NOT STARTED | — |
+| F6 Business details on the server (D-052) | **Done, approved, independently reviewed, on hosted (`0010`)** | `70b4a32` |
+| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 tested locally and independently reviewed (D-054); awaiting commit approval** (one commit per step; `0011` local only, hosted at `0010`) | — |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
 | F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F6 "Business details" — reviewed and tested locally, awaiting the owner's approval
+## Latest: F6 "Business details" — APPROVED, committed `70b4a32`, on hosted
+
+**Hosted at `0010_business_profile` (29 Nov 2026)**, owner-authorised: read-only pre-flight
+(project ref, revision `0009`, 15 shops, names fit and non-blank, every txn balances, no
+colliding objects; the migrating role has BYPASSRLS and reads all 15 shops with
+`row_security = off`; no name needs cleaning); offline SQL reviewed (additive only);
+`pg_dump` backup `C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0010_20261129-234553.sql`
+(sha256 `ee01dc8c…8be8bd`) restored into a scratch DB with 0 errors and identical counts;
+`0010` rehearsed on that copy (15 shops → 15 version-1 rows, data unchanged, RLS forced,
+SELECT/INSERT only) and the copy dropped; only `alembic upgrade 0010_business_profile` run.
+Post-check all PASS. Hosted smoke **16/16** (`SMOKE TEST F6 A/B` + a helper). Outside the
+F6 smoke shops every count is unchanged (shop 15, txn 20, ledger_line 43, sale 7, expense
+2, categories 151, profiles 15, no new versions, no sale versions).
+
+The build, after the independent review:
 
 After the independent review (no critical/high; fixes in D-052): backend **474 passed,
 1 skipped** (32 in `tests/test_business.py`), Flutter **148/148** (10 in

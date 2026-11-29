@@ -6,6 +6,71 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F7 Security hardening — 30 November 2026
+
+### D-054 F7.1 Least privilege for the application role — **Accepted** (D-053), awaiting commit approval
+Migration `0011_least_privilege` (privileges only — no table, column, row or policy
+changes): REVOKE DELETE on the nine tables that had it (app_user, assertion_nonce,
+customer, device, otp_request, phone_directory, refresh_token, shop, sync_envelope) and
+REVOKE UPDATE on the six nothing updates (customer, supplier, expense_category,
+phone_directory, assertion_nonce, sync_envelope). After it, `bahisaathi_app` holds
+DELETE, TRUNCATE, TRIGGER and REFERENCES on no table. `SELECT ... FOR UPDATE` needs the
+UPDATE privilege, which is why the tables the code row-locks or updates keep it (app_user,
+device, otp_request, refresh_token, shop, product, product_cost_state).
+`tests/test_privileges.py` pins the whole effective-privilege matrix, so a new table or a
+widened grant fails until changed on purpose.
+
+**Independent review (separate reviewer agent, 30 Nov 2026): no critical, high or medium
+findings.** It confirmed 0011 removes exactly the claimed grants and adds none, downgrade
+restores the prior state exactly, every privilege the code uses is still granted, all FKs
+are NO ACTION, there are no SECURITY DEFINER functions, and the three triggers only read.
+Fixed: (LOW-1) the migration's guard now checks EFFECTIVE privileges with
+`has_table_privilege` — whoever granted them, PUBLIC included — plus column-level grants
+and role memberships, and covers UPDATE on the revoked tables; `information_schema` hid
+other grantors' grants, and a REVOKE cannot remove another grantor's grant, so such a
+grant now stops the migration (proved on a throwaway DB: a PUBLIC DELETE and a role
+membership each made 0011 refuse and roll back). (LOW-2) the tests use the same
+effective-privilege matrix and also assert no column-level grants, no role memberships,
+and no superuser/BYPASSRLS/CREATEROLE/CREATEDB. (LOW-3, owner's decision) `sync_envelope`
+is now append-only: its only use of UPDATE was a redundant `FOR UPDATE` in the
+idempotency check — the per-key advisory lock already serialises same-key requests (a
+mutation removing that lock is caught by the concurrent-duplicate test) — so a bug can no
+longer rewrite a stored content hash. Kept (LOW-4, informational): the tenant DELETE/UPDATE
+policies on tables that lost those grants are inert, and keep any future re-grant
+tenant-scoped. A future edit-customer, supplier
+or category feature re-grants UPDATE in its own migration; nonce/OTP retention clean-up,
+when built, runs as a maintenance role, not the request-serving one. The tenant DELETE
+policies from 0002/0003 remain but are inert without the grant (removing them is not
+needed for safety and would be a DROP on hosted).
+
+`tests/test_isolation.py::test_cannot_delete_another_tenants_rows` now asserts the
+stronger property — the DELETE is refused outright — instead of "0 rows deleted".
+
+### D-053 F7 scope: owner's decisions on four points — **Accepted**, implementation awaiting go-ahead
+- **Helper reads: "counter view"** (owner; settles D-024 and PERMISSIONS §3 proposal 3).
+  A helper may read stock/items, search customers and see the balance of the one customer
+  being served, see suppliers they buy from, and only their own entries of today (and
+  their own bills' invoices). Owner-only: dashboard totals, other people's Daybook entries,
+  the sale report, the all-customer dues list, supplier dues totals, expenses.
+- **Database-level role enforcement on owner-only tables** (owner). The backend sets the
+  caller's server-verified role per transaction (like `app.tenant_id`); RLS policies refuse
+  helpers on expenses and categories, supplier payments, business-details writes, item
+  edits and stock corrections, user and device management. Aggregate reads stay
+  API-enforced (helpers' own sales need the same ledger rows).
+- **Pending money entries survive an app restart, on every money screen** (owner): sale,
+  udhaar, payment in, purchase, Payment Out, expense — at most one pending entry each,
+  stored encrypted on the device and re-sent with its original idempotency key.
+- **Reversals in F7: simple entries** (owner): expense, payment in, Payment Out, plain
+  udhaar (no items) and opening balances; owner-only behind the PIN re-check; a new linked
+  REVERSAL txn, never an edit. Itemised sales and purchases are reversed through returns
+  (F8).
+- From the F7 inspection (not decisions, facts the plan acts on): the app DB role holds
+  DELETE on nine tables that no code deletes from (app_user, assertion_nonce, customer,
+  device, otp_request, phone_directory, refresh_token, shop, sync_envelope); access tokens
+  live 15 minutes, refresh tokens 60 days with rotation and family revocation on reuse —
+  so the app's refresh must be single-flight or concurrent refreshes would revoke the
+  device; `require_reauth` exists but no route uses it and the app has no PIN screens.
+
 ## F6 Business details — 29 November 2026
 
 ### D-052 Business details on the server, versioned; a bill keeps its details — **Accepted** (owner's decisions on four points)

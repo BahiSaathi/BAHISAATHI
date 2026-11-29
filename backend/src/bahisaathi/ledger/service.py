@@ -456,10 +456,12 @@ def _check_idempotency(
     if the winner rolled back, there is genuinely no envelope and nothing was
     recorded, so the loser posts normally.
 
-    `with_for_update=True` covers the rest: once the row does exist, this read also
-    locks it for the remainder of this transaction, so the `content_hash` we compare
-    and the `txn_id` we return cannot change underneath us between the check and the
-    response.
+    No row lock on the envelope (F7.1, D-054): an envelope is append-only -- the
+    application role has SELECT and INSERT on `sync_envelope` and nothing else -- so the
+    `content_hash` we compare and the `txn_id` we return cannot change underneath us
+    once read. The advisory lock above is what serialises two requests with the same
+    key. (A `FOR UPDATE` here once did this job; it needed the UPDATE privilege, which
+    would also have let a bug rewrite an envelope's hash.)
 
     **Lock ordering.** `record_udhaar`/`record_payment` take this lock here, before
     their first `audit.record()` call takes `audit/service.py`'s per-tenant lock, and
@@ -473,9 +475,7 @@ def _check_idempotency(
     """
     _lock_idempotency_key(session, tenant_id=tenant_id, idempotency_key=idempotency_key)
 
-    existing = session.get(
-        SyncEnvelope, (tenant_id, idempotency_key), with_for_update=True
-    )
+    existing = session.get(SyncEnvelope, (tenant_id, idempotency_key))
     if existing is None:
         return None
     if existing.content_hash != digest:

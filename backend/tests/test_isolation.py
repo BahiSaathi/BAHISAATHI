@@ -192,13 +192,15 @@ def test_cannot_update_another_tenants_rows(two_shops):
 
 
 def test_cannot_delete_another_tenants_rows(two_shops):
+    """Since 0011 (F7.1) the app role may not DELETE at all, which is stronger than the
+    tenant policy this test first exercised: the statement is refused outright, and shop
+    B's row is still there either way."""
     (tenant_a, _, _), (tenant_b, owner_b, _) = two_shops
 
-    with tenant_session(tenant_a) as db:
-        result = db.execute(
-            text(f"DELETE FROM {q('app_user')} WHERE id = :u"), {"u": owner_b}
-        )
-        assert result.rowcount == 0
+    with pytest.raises(ProgrammingError) as exc_info:
+        with tenant_session(tenant_a) as db:
+            db.execute(text(f"DELETE FROM {q('app_user')} WHERE id = :u"), {"u": owner_b})
+    assert "permission denied" in str(exc_info.value).lower()
 
     with tenant_session(tenant_b) as db:
         assert (
