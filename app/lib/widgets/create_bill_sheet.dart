@@ -52,7 +52,14 @@ BillType? billTypeFor(String kind) {
 /// "Create New Bill": the scan card, then SALES / PURCHASE / OTHER tiles.
 /// Resolves to the chosen bill `kind`, [kScanBillsChoice], or null if
 /// dismissed — the caller (AppShell) does the routing.
-Future<String?> showCreateBillSheet(BuildContext context) {
+///
+/// A helper does not see Expense (owner only, D-051); the server refuses it
+/// regardless, so hiding it only spares them a form they cannot use.
+Future<String?> showCreateBillSheet(BuildContext context, {bool isOwner = true}) {
+  final other = [
+    for (final t in kOtherBillTypes)
+      if (isOwner || t.kind != 'EXPENSE') t,
+  ];
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -72,8 +79,10 @@ Future<String?> showCreateBillSheet(BuildContext context) {
           _Section('Sales', kSalesBillTypes, _salesTint, (t) => Navigator.pop(sheet, t.kind)),
           const SizedBox(height: BahiSpacing.lg),
           _Section('Purchase', kPurchaseBillTypes, _purchaseTint, (t) => Navigator.pop(sheet, t.kind)),
-          const SizedBox(height: BahiSpacing.lg),
-          _Section('Other', kOtherBillTypes, _otherTint, (t) => Navigator.pop(sheet, t.kind)),
+          if (other.isNotEmpty) ...[
+            const SizedBox(height: BahiSpacing.lg),
+            _Section('Other', other, _otherTint, (t) => Navigator.pop(sheet, t.kind)),
+          ],
         ],
       ),
     ),

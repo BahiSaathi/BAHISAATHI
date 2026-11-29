@@ -615,7 +615,9 @@ class BahiBackButton extends StatelessWidget {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && !busy) onBack();
       },
-      child: IconButton(icon: Icon(icon), tooltip: 'Back', onPressed: onBack),
+      // The arrow is held too while busy: leaving mid-save dropped the result,
+      // so a saved entry looked unsaved and invited a duplicate (review, F5).
+      child: IconButton(icon: Icon(icon), tooltip: 'Back', onPressed: busy ? null : onBack),
     );
   }
 }

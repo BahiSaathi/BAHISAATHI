@@ -52,6 +52,28 @@ void main() {
     });
   });
 
+  group('parseRupeesToPaise range (independent review, F5)', () {
+    test('the largest BIGINT amount is accepted exactly', () {
+      expect(parseRupeesToPaise('92233720368547758.07'), 9223372036854775807);
+    });
+
+    test('one paisa more is refused, never wrapped', () {
+      expect(() => parseRupeesToPaise('92233720368547758.08'), throwsA(isA<MoneyError>()));
+    });
+
+    test('amounts that used to wrap silently are refused', () {
+      // Before the fix: "922337203685477581" became 20 paise and
+      // "1000000000000000000" a different, valid-looking number.
+      for (final text in ['922337203685477581', '1000000000000000000']) {
+        expect(() => parseRupeesToPaise(text), throwsA(isA<MoneyError>()), reason: text);
+      }
+    });
+
+    test('a very long number is a MoneyError, not a FormatException', () {
+      expect(() => parseRupeesToPaise('99999999999999999999'), throwsA(isA<MoneyError>()));
+    });
+  });
+
   group('formatPaiseAsRupees', () {
     test('a whole amount', () {
       expect(formatPaiseAsRupees(50000), '500.00');

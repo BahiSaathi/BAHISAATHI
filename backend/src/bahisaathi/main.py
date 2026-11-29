@@ -14,6 +14,7 @@ from sqlalchemy import text
 
 from bahisaathi.api import (
     routes_auth,
+    routes_expenses,
     routes_inventory,
     routes_ledger,
     routes_purchasing,
@@ -52,6 +53,7 @@ app.include_router(routes_shop.router)
 app.include_router(routes_ledger.router)
 app.include_router(routes_inventory.router)
 app.include_router(routes_purchasing.router)
+app.include_router(routes_expenses.router)
 
 
 @app.exception_handler(AppError)
@@ -156,4 +158,4 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0008_suppliers_purchases"}
+    return {"status": "ready", "schema_version": "0009_expenses"}

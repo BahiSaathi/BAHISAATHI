@@ -454,6 +454,7 @@ class TransactionRecord {
     required this.note,
     this.partyKind,
     this.supplierDueChangePaise = 0,
+    this.expenseCategory,
   });
 
   final String txnId;
@@ -486,6 +487,9 @@ class TransactionRecord {
   /// What the entry changed in supplier dues: + the shop owes more (F4).
   final int supplierDueChangePaise;
 
+  /// An `EXPENSE` entry's category name (F5).
+  final String? expenseCategory;
+
   factory TransactionRecord.fromJson(Map<String, dynamic> json) => TransactionRecord(
         txnId: json['txn_id'] as String,
         kind: json['kind'] as String,
@@ -505,6 +509,7 @@ class TransactionRecord {
         note: json['note'] as String?,
         partyKind: json['party_kind'] as String?,
         supplierDueChangePaise: (json['supplier_due_change_paise'] as int?) ?? 0,
+        expenseCategory: json['expense_category'] as String?,
       );
 }
 
@@ -598,6 +603,129 @@ class SupplierRecord {
         id: json['id'] as String,
         name: json['name'] as String,
         balancePaise: json['balance_paise'] as int,
+      );
+}
+
+/// `ExpenseCategoryOut` (F5): a built-in ([builtinCode] RENT, …) or one the
+/// owner added ([builtinCode] null).
+class ExpenseCategoryRecord {
+  const ExpenseCategoryRecord({required this.id, required this.name, required this.builtinCode});
+
+  final String id;
+  final String name;
+  final String? builtinCode;
+
+  factory ExpenseCategoryRecord.fromJson(Map<String, dynamic> json) => ExpenseCategoryRecord(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        builtinCode: json['builtin_code'] as String?,
+      );
+}
+
+/// `ExpenseOut` — one stored expense, every figure the server's.
+class ExpenseRecord {
+  const ExpenseRecord({
+    required this.txnId,
+    required this.categoryId,
+    required this.categoryName,
+    required this.amountPaise,
+    required this.method,
+    required this.reference,
+    required this.note,
+    required this.businessDate,
+    required this.recordedAt,
+  });
+
+  final String txnId;
+  final String categoryId;
+  final String categoryName;
+  final int amountPaise;
+
+  /// CASH or DIGITAL — an expense is paid when recorded (D-051).
+  final String method;
+  final String? reference;
+  final String? note;
+  final String businessDate;
+  final String recordedAt;
+
+  factory ExpenseRecord.fromJson(Map<String, dynamic> json) => ExpenseRecord(
+        txnId: json['txn_id'] as String,
+        categoryId: json['category_id'] as String,
+        categoryName: json['category_name'] as String,
+        amountPaise: json['amount_paise'] as int,
+        method: json['method'] as String,
+        reference: json['reference'] as String?,
+        note: json['note'] as String?,
+        businessDate: json['business_date'] as String,
+        recordedAt: json['recorded_at'] as String,
+      );
+}
+
+/// One category's share of an [ExpenseSummary].
+class ExpenseCategoryTotal {
+  const ExpenseCategoryTotal({
+    required this.categoryId,
+    required this.name,
+    required this.totalPaise,
+    required this.count,
+  });
+
+  final String categoryId;
+  final String name;
+  final int totalPaise;
+  final int count;
+
+  factory ExpenseCategoryTotal.fromJson(Map<String, dynamic> json) => ExpenseCategoryTotal(
+        categoryId: json['category_id'] as String,
+        name: json['name'] as String,
+        totalPaise: json['total_paise'] as int,
+        count: json['count'] as int,
+      );
+}
+
+/// Totals over the WHOLE filter, computed by the server — never a sum of the
+/// rows the device happens to have loaded.
+class ExpenseSummary {
+  const ExpenseSummary({
+    required this.totalPaise,
+    required this.count,
+    required this.cashPaise,
+    required this.digitalPaise,
+    required this.byCategory,
+  });
+
+  final int totalPaise;
+  final int count;
+  final int cashPaise;
+  final int digitalPaise;
+  final List<ExpenseCategoryTotal> byCategory;
+
+  factory ExpenseSummary.fromJson(Map<String, dynamic> json) => ExpenseSummary(
+        totalPaise: json['total_paise'] as int,
+        count: json['count'] as int,
+        cashPaise: json['cash_paise'] as int,
+        digitalPaise: json['digital_paise'] as int,
+        byCategory: [
+          for (final c in json['by_category'] as List)
+            ExpenseCategoryTotal.fromJson(c as Map<String, dynamic>),
+        ],
+      );
+}
+
+/// `ExpensePageOut` — one page plus the summary; [nextCursor] null at the end.
+class ExpensePage {
+  const ExpensePage({required this.items, required this.nextCursor, required this.summary});
+
+  final List<ExpenseRecord> items;
+  final String? nextCursor;
+  final ExpenseSummary summary;
+
+  factory ExpensePage.fromJson(Map<String, dynamic> json) => ExpensePage(
+        items: [
+          for (final e in json['items'] as List) ExpenseRecord.fromJson(e as Map<String, dynamic>),
+        ],
+        nextCursor: json['next_cursor'] as String?,
+        summary: ExpenseSummary.fromJson(json['summary'] as Map<String, dynamic>),
       );
 }
 
@@ -1178,6 +1306,89 @@ class BahiApiClient {
     return RecordTxnResult.fromJson(body);
   }
 
+  // -------------------------------------------------------------- expenses (F5)
+
+  /// Owner only (D-051); a helper gets 403.
+  Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) async {
+    final list = await _getJsonList('/v1/expense-categories', accessToken: accessToken);
+    return list.map(ExpenseCategoryRecord.fromJson).toList();
+  }
+
+  /// `POST /v1/expense-categories` — 201 when added, 200 when a category with
+  /// that name (any case) already exists and is returned instead.
+  Future<ExpenseCategoryRecord> createExpenseCategory({
+    required String accessToken,
+    required String name,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/expense-categories',
+      {'name': name},
+      accessToken: accessToken,
+      expectedStatus: 201,
+      alsoAccept: 200,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return ExpenseCategoryRecord.fromJson(body);
+  }
+
+  /// `POST /v1/expenses` — one EXPENSE txn, paid now. Same idempotency
+  /// contract as [createSale]: a retry with the same key is replayed.
+  Future<ExpenseRecord> createExpense({
+    required String accessToken,
+    required String categoryId,
+    required int amountPaise,
+    required String method,
+    String? note,
+    String? reference,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/expenses',
+      {
+        'category_id': categoryId,
+        'amount_paise': amountPaise,
+        'method': method,
+        'note': note,
+        'reference': reference,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return ExpenseRecord.fromJson(body);
+  }
+
+  /// `GET /v1/expenses` — one page; pass the previous page's `nextCursor`.
+  Future<ExpensePage> listExpenses(
+    String accessToken, {
+    String? from,
+    String? to,
+    String? categoryId,
+    String? method,
+    String? cursor,
+    int? limit,
+  }) async {
+    final query = <String, String>{
+      'from': ?from,
+      'to': ?to,
+      'category_id': ?categoryId,
+      'method': ?method,
+      'cursor': ?cursor,
+      'limit': ?limit?.toString(),
+    };
+    final path = query.isEmpty
+        ? '/v1/expenses'
+        : '/v1/expenses?${Uri(queryParameters: query).query}';
+    return ExpensePage.fromJson(await _getJson(path, accessToken: accessToken));
+  }
+
   /// `GET /v1/dashboard/summary?business_date=...` — always passed
   /// explicitly from the device's own local date, per CLAUDE.md's
   /// `business_date` rule; this method never defaults it server-side.
@@ -1215,6 +1426,7 @@ class BahiApiClient {
     String path,
     Map<String, dynamic> payload, {
     int expectedStatus = 200,
+    int? alsoAccept,
     String? accessToken,
     DeviceKeyPair? deviceKeyPair,
   }) async {
@@ -1229,7 +1441,7 @@ class BahiApiClient {
       );
     }
     final response = await _client.post(_uri(path), headers: headers, body: bodyBytes);
-    return _decodeOrThrow(response, expectedStatus: expectedStatus);
+    return _decodeOrThrow(response, expectedStatus: expectedStatus, alsoAccept: alsoAccept);
   }
 
   /// A list endpoint. The ledger collections return a bare JSON array, not an
@@ -1257,6 +1469,7 @@ class BahiApiClient {
   dynamic _decodeBodyOrThrow(
     http.Response response, {
     int expectedStatus = 200,
+    int? alsoAccept,
   }) {
     late final dynamic decoded;
     try {
@@ -1267,7 +1480,7 @@ class BahiApiClient {
       );
     }
 
-    if (response.statusCode != expectedStatus) {
+    if (response.statusCode != expectedStatus && response.statusCode != alsoAccept) {
       if (decoded is Map<String, dynamic> && decoded['error'] is Map) {
         final error = decoded['error'] as Map<String, dynamic>;
         throw ApiException(
@@ -1288,8 +1501,13 @@ class BahiApiClient {
   Map<String, dynamic> _decodeOrThrow(
     http.Response response, {
     int expectedStatus = 200,
+    int? alsoAccept,
   }) {
-    final decoded = _decodeBodyOrThrow(response, expectedStatus: expectedStatus);
+    final decoded = _decodeBodyOrThrow(
+      response,
+      expectedStatus: expectedStatus,
+      alsoAccept: alsoAccept,
+    );
     if (decoded is! Map<String, dynamic>) {
       throw ApiProtocolException('expected a JSON object, got: $decoded');
     }

@@ -32,6 +32,7 @@ from bahisaathi.core.ids import uuid7
 from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise
 from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
+from bahisaathi.expenses.models import Expense, ExpenseCategory
 from bahisaathi.inventory import costing
 from bahisaathi.inventory.models import Product, StockMovement, StockReason
 from bahisaathi.ledger.models import (
@@ -1325,6 +1326,7 @@ def list_transactions(
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
     limit: int = 200,
+    include_expenses: bool = False,
 ) -> list[dict[str, Any]]:
     """Every transaction (sale, udhaar, payment, opening balance), newest first.
 
@@ -1338,9 +1340,15 @@ def list_transactions(
     (+) or took off (-) customers' khata. `total_paise` is the bill total for a sale,
     the amount for a payment, and the opening balance for an `OPENING` entry (signed:
     negative when the shop owes the customer).
+
+    Expenses are owner-only (D-051), so they are left out unless the caller passes
+    `include_expenses=True` -- deny by default -- and left out in the query itself, so they
+    never use up the `limit`.
     """
     # STOCK txns move no money; an item's stock history is its own list (F3, D-049).
     query = select(Txn).where(Txn.tenant_id == tenant_id, Txn.kind != TxnKind.STOCK)
+    if not include_expenses:
+        query = query.where(Txn.kind != TxnKind.EXPENSE)
     if date_from is not None:
         query = query.where(Txn.business_date >= date_from)
     if date_to is not None:
@@ -1382,6 +1390,19 @@ def list_transactions(
                 SupplierPayment.tenant_id == tenant_id, SupplierPayment.txn_id.in_(ids)
             )
         ).scalars()
+    }
+
+    expenses = {
+        e.txn_id: (e, name)
+        for e, name in session.execute(
+            select(Expense, ExpenseCategory.name)
+            .join(
+                ExpenseCategory,
+                (ExpenseCategory.tenant_id == Expense.tenant_id)
+                & (ExpenseCategory.id == Expense.category_id),
+            )
+            .where(Expense.tenant_id == tenant_id, Expense.txn_id.in_(ids))
+        ).all()
     }
 
     def party_of(txn: Txn) -> tuple[str, uuid.UUID] | None:
@@ -1435,6 +1456,7 @@ def list_transactions(
         payment = payments.get(txn.id)
         purchase = purchases.get(txn.id)
         payment_out = payments_out.get(txn.id)
+        expense, expense_category = expenses.get(txn.id, (None, None))
         if sale is not None:
             total = sale.total_paise
         elif payment is not None:
@@ -1443,6 +1465,8 @@ def list_transactions(
             total = purchase.total_paise
         elif payment_out is not None:
             total = payment_out.amount_paise
+        elif expense is not None:
+            total = expense.amount_paise
         elif txn.kind == TxnKind.OPENING:
             total = udhaar if udhaar else dues
         else:
@@ -1466,7 +1490,9 @@ def list_transactions(
                 "method": (
                     payment.method
                     if payment
-                    else (payment_out.method if payment_out else None)
+                    else payment_out.method
+                    if payment_out
+                    else (expense.method if expense else None)
                 ),
                 "total_paise": total,
                 "money_in_paise": sum(a for a in money if a > 0),
@@ -1474,6 +1500,7 @@ def list_transactions(
                 "udhaar_change_paise": udhaar,
                 "supplier_due_change_paise": dues,
                 "supplier_bill_no": purchase.supplier_bill_no if purchase else None,
+                "expense_category": expense_category,
                 "note": txn.note,
             }
         )

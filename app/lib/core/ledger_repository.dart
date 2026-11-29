@@ -340,6 +340,64 @@ class LedgerRepository {
     );
   }
 
+  // -------------------------------------------------------------- expenses (F5)
+
+  Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) =>
+      _api.listExpenseCategories(accessToken);
+
+  Future<ExpenseCategoryRecord> createExpenseCategory({
+    required String accessToken,
+    required String name,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createExpenseCategory(accessToken: accessToken, name: name, deviceKeyPair: keyPair);
+  }
+
+  Future<ExpenseRecord> createExpense({
+    required String accessToken,
+    required String categoryId,
+    required int amountPaise,
+    required String method,
+    String? note,
+    String? reference,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createExpense(
+      accessToken: accessToken,
+      categoryId: categoryId,
+      amountPaise: amountPaise,
+      method: method,
+      note: note,
+      reference: reference,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<ExpensePage> listExpenses(
+    String accessToken, {
+    String? from,
+    String? to,
+    String? categoryId,
+    String? method,
+    String? cursor,
+    int? limit,
+  }) =>
+      _api.listExpenses(
+        accessToken,
+        from: from,
+        to: to,
+        categoryId: categoryId,
+        method: method,
+        cursor: cursor,
+        limit: limit,
+      );
+
   Future<DashboardSummary> dashboardSummary(
     String accessToken,
     String businessDate,

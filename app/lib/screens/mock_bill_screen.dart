@@ -9,7 +9,8 @@ import '../widgets/ui_kit.dart';
 
 /// The form behind every "Create New Bill" tile that is **not** Sale or
 /// Payment In — Sale Return, Delivery Challan, Estimate, Sale Order,
-/// Purchase Invoice, Payment Out, Purchase Return, Purchase Order, Expense.
+/// Purchase Return, Purchase Order. (Purchase, Payment Out — F4 — and
+/// Expense — F5 — have their own server-backed screens.)
 ///
 /// None of these is a debt or a payment on a customer's account, so none
 /// may touch `recordUdhaar` / `recordPayment`, and no backend exists for

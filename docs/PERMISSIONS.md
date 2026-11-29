@@ -66,7 +66,9 @@ stale data — credit limits above all. See §4.
 | **NEW (F3)** Correct stock (damage / physical count) | No | Yes | app only | T1 | server_only |
 | **NEW (F4)** Add a supplier | Yes | Yes | app | T0; T1 with opening dues | allowed |
 | **NEW (F4)** Pay a supplier's dues (Payment Out) | No | Yes | app only | T1 | server_only |
-| Record expense | No | Yes | voice, app | T1 | allowed |
+| Record expense (**F5, built**) | No | Yes | voice, app | T1 | allowed |
+| **NEW (F5)** View expenses / expense totals | No | Yes | app | T0 | server_only |
+| **NEW (F5)** Add an expense category | No | Yes | app | T0 | server_only |
 | Draft customer reminder / dealer order | Draft only | Yes | voice, app | T1 draft | allowed |
 | Send customer reminder / dealer order | No | Yes | app only | T3 | server_only |
 | **NEW** Request correction of an entry | Yes | Yes | app only | T1 | allowed |

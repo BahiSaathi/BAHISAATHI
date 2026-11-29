@@ -110,7 +110,8 @@ class ActivityEntry {
   factory ActivityEntry.fromTransaction(TransactionRecord t) => ActivityEntry(
         id: t.txnId,
         kind: t.kind,
-        partyName: t.partyName ?? (t.kind == 'SALE' ? 'Cash sale' : '—'),
+        // An expense has no party: its category stands in the name column (F5).
+        partyName: t.partyName ?? t.expenseCategory ?? (t.kind == 'SALE' ? 'Cash sale' : '—'),
         amountPaise: t.totalPaise,
         receivedPaise: t.moneyInPaise,
         paidOutPaise: t.moneyOutPaise,

@@ -14,6 +14,7 @@ class MoreTab extends StatefulWidget {
     required this.onBusinessDetails,
     required this.onDaybook,
     required this.onSaleReport,
+    this.onExpenses,
     required this.onHelp,
     required this.onSignOut,
   });
@@ -22,6 +23,9 @@ class MoreTab extends StatefulWidget {
   final VoidCallback onBusinessDetails;
   final VoidCallback onDaybook;
   final VoidCallback onSaleReport;
+
+  /// Null for a helper: expenses are owner only (D-051).
+  final VoidCallback? onExpenses;
   final VoidCallback onHelp;
   final Future<void> Function() onSignOut;
 
@@ -127,6 +131,15 @@ class _MoreTabState extends State<MoreTab> {
                   tile(Icons.menu_book_rounded, 'Daybook', widget.onDaybook),
                   const Divider(height: 1, color: BahiColors.cardBorder),
                   tile(Icons.bar_chart_rounded, 'Sale Report', widget.onSaleReport),
+                  if (widget.onExpenses != null) ...[
+                    const Divider(height: 1, color: BahiColors.cardBorder),
+                    tile(
+                      Icons.account_balance_wallet_outlined,
+                      'Kharche (Expenses)',
+                      widget.onExpenses!,
+                      tint: BahiColors.moneyOut,
+                    ),
+                  ],
                   const Divider(height: 1, color: BahiColors.cardBorder),
                   tile(Icons.school_outlined, 'Bill banana seekhein', widget.onHelp),
                 ],

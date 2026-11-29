@@ -14,6 +14,8 @@ import '../screens/customer_ledger_screen.dart';
 import '../screens/customer_list_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/daybook_screen.dart';
+import '../screens/expense_screen.dart';
+import '../screens/expenses_screen.dart';
 import '../screens/invoice_preview_screen.dart';
 import '../screens/items_screen.dart';
 import '../screens/mock_bill_screen.dart';
@@ -255,7 +257,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _createBill() async {
-    final kind = await showCreateBillSheet(context);
+    final kind = await showCreateBillSheet(context, isOwner: _isOwner.value);
     if (kind == null || !mounted) return;
     if (kind == kScanBillsChoice) {
       showComingSoon(context, 'Bill scan karke record karna');
@@ -276,6 +278,11 @@ class _AppShellState extends State<AppShell> {
     }
     if (kind == 'PAYMENT_OUT') {
       _openPaymentOut();
+      return;
+    }
+    // F5: expenses are real, server-backed and owner-only.
+    if (kind == 'EXPENSE') {
+      _openExpense();
       return;
     }
     final type = billTypeFor(kind);
@@ -309,6 +316,24 @@ class _AppShellState extends State<AppShell> {
         isOwner: _isOwner.value,
         supplier: supplier,
         onSaved: () => _saved('Supplier ko payment save hua'),
+        onBack: _pop,
+      ));
+
+  // ------------------------------------------------------- expenses (F5)
+
+  void _openExpense() => _push(ExpenseScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        isOwner: _isOwner.value,
+        onSaved: (e) => _saved('Kharcha save hua: ${e.categoryName} ₹${formatPaiseAsRupees(e.amountPaise)}'),
+        onBack: _pop,
+      ));
+
+  void _openExpenses() => _push(ExpensesScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        dataVersion: _dataVersion,
+        onAddExpense: _openExpense,
         onBack: _pop,
       ));
 
@@ -401,13 +426,18 @@ class _AppShellState extends State<AppShell> {
           onDataChanged: _changed,
         ),
       ),
-      MoreTab(
-        profile: _profile,
-        onBusinessDetails: () => showBusinessDetailsSheet(context, _profile),
-        onDaybook: _openDaybook,
-        onSaleReport: _openSaleReport,
-        onHelp: _showTutorial,
-        onSignOut: _signOut,
+      ValueListenableBuilder<bool>(
+        valueListenable: _isOwner,
+        builder: (context, isOwner, _) => MoreTab(
+          profile: _profile,
+          onBusinessDetails: () => showBusinessDetailsSheet(context, _profile),
+          onDaybook: _openDaybook,
+          onSaleReport: _openSaleReport,
+          // Owner only (D-051): a helper has no expense list to open.
+          onExpenses: isOwner ? _openExpenses : null,
+          onHelp: _showTutorial,
+          onSignOut: _signOut,
+        ),
       ),
     ];
 

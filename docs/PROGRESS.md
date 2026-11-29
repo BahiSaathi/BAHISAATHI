@@ -10,13 +10,74 @@ Updated: 29 November 2026
 | Android system back fix (D-047) | **Done** | `54dd019` |
 | F2 Server-backed Daybook (D-048) | **Done, approved** | `b66cdfb` |
 | F3 Items / stock on the server (D-049) | **Done, approved, on hosted (`0007`)** | `3bc334c` |
-| F4 Suppliers / purchases (D-050) | **Done, approved** | `feat(purchasing): suppliers, purchases and weighted-average costing` |
-| F5 Expenses (owner-only) | Not started | — |
-| F6 Business details on the server | Not started | — |
-| F7 PIN / owner gating (incl. helper scoping of reads) | Not started | — |
-| F8 Remaining bill types (now LOCAL-only) | Not started | — |
+| F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
+| F5 Expenses (owner-only, D-051) | **TESTED LOCALLY — USER APPROVAL REQUIRED** (not committed; `0009` local only) | — |
+| F6 Business details on the server | NOT STARTED | — |
+| F7 PIN / owner gating (incl. helper scoping of reads, reversals) | NOT STARTED | — |
+| F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
-## Latest: F4 "Suppliers and purchases" — APPROVED and committed
+| Feature | Backend | Flutter | Database | Tests | Independent review |
+|---|---|---|---|---|---|
+| F5 | done | done | `0009` local dev + test DB; hosted still `0008` | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
+
+## Latest: F5 "Expenses" — built and tested locally, awaiting the owner's review
+
+Owner decisions (D-051): built-in categories plus owner-added ones; paid when recorded
+(CASH/DIGITAL); reversal deferred to F7; helpers see no expenses (Daybook rows hidden now,
+dashboard totals gated in F7).
+
+Built:
+- Migration `0009_expenses` (local only): `EXPENSE` account + txn kind (CHECKs widened);
+  `expense_category` (S/I/U, unique name per shop, 10 built-ins seeded per shop) and
+  `expense` (append-only); RLS forced; downgrade tested.
+- `expenses/` module + `api/routes_expenses.py`: `GET/POST /v1/expense-categories`,
+  `POST /v1/expenses` (signed, idempotent, atomic: txn + expense + `+EXPENSE/-CASH|DIGITAL`
+  + audit + envelope), `GET /v1/expenses` (keyset pages + whole-filter summary),
+  `GET /v1/expenses/{id}`. All owner-only. New shops get the built-ins at creation.
+- Daybook: EXPENSE entries carry `expense_category` and `method`; left out for helpers.
+- App: Expense form (category chips + "Naya" category, amount, Cash/UPI, date ≤ today,
+  description, reference, read-back, frozen key) replaces the local mock for that tile;
+  "Kharche (Expenses)" list in More (period/category/method filters, server summary, load
+  more); Expense tile and Kharche hidden for helpers; Daybook card shows expense money out.
+
+Verified (29 Nov 2026):
+- Backend `pytest --run-db-tests`: **438 passed, 1 skipped** (+29 `tests/test_expenses.py`;
+  the 409 earlier tests unchanged). Ruff clean.
+- Mutation checks, each caught: no owner check, helper Daybook shows expenses, summary from
+  the page, no idempotency check, cash posted to DIGITAL, zero amount allowed.
+- Flutter `analyze` clean; `flutter test` **131/131** (+11 `test/screens/expenses_test.dart`).
+  The tests found a real crash (the add-category dialog's controller disposed during its
+  closing animation) — fixed; and the Daybook card's empty money-out column for a server
+  expense — fixed, with a test that fails without the fix.
+- Dev DB `0008 → 0009 → 0008 → 0009`. Emulator (owner, Demo Kirana): Electricity ₹1234.50
+  UPI read back → saved (`+EXPENSE 123450 / -DIGITAL 123450`); custom "Chai" ₹50 cash; list
+  total ₹1284.50 with method filter; Daybook Money Out ₹1784.50 = expenses + Payment Out +
+  purchase paid; both survive an app restart. As a helper (added to the dev shop with
+  `add_helper`): no Kharche, no Expense tile, Daybook without expense rows.
+
+Independent review (separate reviewer agent, owner's request): no critical or high
+findings; the medium/low fixes and their tests are listed in D-051. After them: backend
+**442 passed, 1 skipped**, Flutter **138/138**, ruff and analyze clean; every fix fails its
+test when removed.
+
+Not done / open: no reversal (F7); dashboard totals still visible to helpers (F7); an
+expense-row ↔ ledger-line trigger (F7, with reversals); integer-string money leniency kept
+as technical debt by the owner's decision (D-051).
+
+## F4 "Suppliers and purchases" — APPROVED, committed, on hosted
+
+**Hosted at `0008_suppliers_purchases` (29 Nov 2026)**, owner-authorised, same protocol:
+read-only pre-flight (project ref, revision `0007`, existing kinds inside the widened
+CHECKs, zero AP lines for the new supplier CHECK, no colliding objects); `pg_dump` backup
+`C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0008_20261129-175953.sql` (sha256
+`092cd9a2…edbb56`) restored into a scratch DB with 0 errors and matching counts; only
+`alembic upgrade 0008_suppliers_purchases` run. Post-check: RLS forced + tenant policies on
+all 5 new tables, append-only grants on purchase/purchase_line/supplier_payment, no DELETE on
+supplier/product_cost_state, key constraints and all three deferred triggers present, seed
+exact (every product: uncosted = its stock, nothing costed), non-test shops unchanged.
+Hosted smoke **21/21** (tenants `SMOKE TEST F4 A/B` + a helper): purchase/replay/stock, helper
+403 on Payment Out, owner Payment Out, daybook and dashboard, isolation, and — read-only on the
+smoke tenant — sale COGS 8000 with cost UNKNOWN, INVENTORY 32000 = pool, every txn balances.
 
 Verified: backend **409 passed, 1 skipped** (+28 `tests/test_purchasing.py`, +9 offline
 `tests/test_costing.py` incl. a 5,000-step randomised invariant check; all 372 earlier tests

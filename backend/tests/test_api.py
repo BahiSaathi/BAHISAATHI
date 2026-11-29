@@ -61,7 +61,7 @@ class TestHealth:
     def test_ready_reports_schema_version(self, client, otp_sender):
         body = client.get("/v1/health/ready").json()
         assert body["status"] == "ready"
-        assert body["schema_version"] == "0008_suppliers_purchases"
+        assert body["schema_version"] == "0009_expenses"
 
 
 class TestErrorEnvelope:

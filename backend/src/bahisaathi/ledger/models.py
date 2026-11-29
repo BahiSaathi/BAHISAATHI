@@ -68,7 +68,9 @@ class TxnKind:
     # Stock bought from a supplier, and a payment of supplier dues (migration 0008).
     PURCHASE = "PURCHASE"
     PAYMENT_OUT = "PAYMENT_OUT"
-    ALL = (SALE, PAYMENT_IN, OPENING, REVERSAL, STOCK, PURCHASE, PAYMENT_OUT)
+    # Shop running costs paid from the till (migration 0009, F5).
+    EXPENSE = "EXPENSE"
+    ALL = (SALE, PAYMENT_IN, OPENING, REVERSAL, STOCK, PURCHASE, PAYMENT_OUT, EXPENSE)
 
 
 class TxnSource:
@@ -97,8 +99,11 @@ class AccountKind:
     INVENTORY = "INVENTORY"
     COGS = "COGS"
     STOCK_ADJUSTMENT = "STOCK_ADJUSTMENT"
+    # Migration 0009 (F5, D-051): rent, electricity, salary... -- the category is on the
+    # 1:1 `expense` row, not on the line.
+    EXPENSE = "EXPENSE"
     ALL = (CASH, DIGITAL, AR, SALES, DISCOUNT, OWNER_EQUITY, AP, INVENTORY, COGS,
-           STOCK_ADJUSTMENT)
+           STOCK_ADJUSTMENT, EXPENSE)
 
 
 class SaleSettlement:
@@ -198,7 +203,7 @@ class Txn(Base):
         ),
         CheckConstraint(
             "kind IN ('SALE','PAYMENT_IN','OPENING','REVERSAL','STOCK',"
-            "'PURCHASE','PAYMENT_OUT')",
+            "'PURCHASE','PAYMENT_OUT','EXPENSE')",
             name="ck_txn_kind"
         ),
         CheckConstraint(
@@ -260,7 +265,7 @@ class LedgerLine(Base):
         ),
         CheckConstraint(
             "account_kind IN ('CASH','DIGITAL','AR','SALES','DISCOUNT','OWNER_EQUITY',"
-            "'AP','INVENTORY','COGS','STOCK_ADJUSTMENT')",
+            "'AP','INVENTORY','COGS','STOCK_ADJUSTMENT','EXPENSE')",
             name="ck_ledger_line_account_kind",
         ),
         CheckConstraint(

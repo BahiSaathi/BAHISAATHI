@@ -92,6 +92,11 @@ def create_shop_with_owner(
     )
     session.flush()
 
+    # Every shop starts with the ten built-in expense categories (F5, D-051).
+    from bahisaathi.expenses.service import seed_builtin_categories  # local: import cycle
+
+    seed_builtin_categories(session, tenant_id=tenant_id)
+
     recovery_code = security.generate_recovery_code()
     audit.record(
         session,
@@ -238,7 +243,7 @@ def bootstrap_snapshot(
         # tells a device its cached copy is stale. Until then it is a fixed placeholder
         # rather than a value pretending to describe a policy that does not exist yet.
         "policy_version": 0,
-        "schema_version": "0008_suppliers_purchases",
+        "schema_version": "0009_expenses",
         "server_seq": server_seq,
         "customers": [
             {

@@ -369,6 +369,8 @@ class TransactionOut(Strict):
     party_kind: str | None = None
     supplier_due_change_paise: int = 0
     supplier_bill_no: str | None = None
+    # F5: an EXPENSE entry's category name.
+    expense_category: str | None = None
     note: str | None
 
 
@@ -533,3 +535,66 @@ class PaymentOutIn(Strict):
 class PaymentOutOut(Strict):
     txn_id: uuid.UUID
     new_balance_paise: int
+
+
+# ---------------------------------------------------------------------- expenses (F5)
+
+
+class ExpenseCategoryOut(Strict):
+    id: uuid.UUID
+    name: str
+    # RENT, ELECTRICITY, ... for a built-in; null for one the owner added.
+    builtin_code: str | None
+
+
+class CreateExpenseCategoryIn(Strict):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class CreateExpenseIn(Strict):
+    category_id: uuid.UUID
+    amount_paise: int
+    # CASH or DIGITAL: an expense is paid when it is recorded (D-051).
+    method: str
+    note: str | None = Field(default=None, max_length=500)
+    reference: str | None = Field(default=None, max_length=60)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class ExpenseOut(Strict):
+    txn_id: uuid.UUID
+    category_id: uuid.UUID
+    category_name: str
+    amount_paise: int
+    method: str
+    reference: str | None
+    note: str | None
+    occurred_at: str
+    business_date: dt.date
+    recorded_at: str
+
+
+class ExpenseCategoryTotalOut(Strict):
+    category_id: uuid.UUID
+    name: str
+    total_paise: int
+    count: int
+
+
+class ExpenseSummaryOut(Strict):
+    """Aggregated over the whole filter -- never over just the returned page."""
+
+    total_paise: int
+    count: int
+    cash_paise: int
+    digital_paise: int
+    by_category: list[ExpenseCategoryTotalOut]
+
+
+class ExpensePageOut(Strict):
+    items: list[ExpenseOut]
+    # Pass back as `cursor` for the next page; null when there is none.
+    next_cursor: str | None
+    summary: ExpenseSummaryOut

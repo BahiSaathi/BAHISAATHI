@@ -258,7 +258,8 @@ def list_transactions(
     """The Daybook: every transaction, newest first, by business date (F2).
 
     Read-only, so `current_caller`, like `/sales` and the dashboard. Helper scoping of
-    these reads is F7's, applied to all of them together (owner decision, 29 Nov 2026).
+    these reads is F7's, applied to all of them together (owner decision, 29 Nov 2026) --
+    except expenses, which a helper's Daybook already leaves out (owner decision D-051).
     """
     entries = ledger_service.list_transactions(
         caller.session,
@@ -266,6 +267,7 @@ def list_transactions(
         date_from=date_from,
         date_to=date_to,
         limit=limit,
+        include_expenses=caller.is_owner,
     )
     return [
         s.TransactionOut(

@@ -45,11 +45,20 @@ int parseRupeesToPaise(String text) {
       'parseRupeesToPaise: more than 2 decimal places in "$text"',
     );
   }
-  final whole = int.parse(wholeStr);
-  final frac = int.parse(fracStr.padRight(2, '0'));
-  final paise = whole * 100 + frac;
-  return isNegative ? -paise : paise;
+  // Range-checked in BigInt before it becomes an int: a 64-bit int would wrap
+  // silently ("1000000000000000000" rupees became a different, valid-looking
+  // number of paise), and a longer string threw a FormatException that callers
+  // catching only MoneyError never saw. The bound is the server's BIGINT.
+  final paise = BigInt.parse(wholeStr) * BigInt.from(100) + BigInt.parse(fracStr.padRight(2, '0'));
+  if (paise > _maxPaise) {
+    throw MoneyError('parseRupeesToPaise: "$text" is larger than any amount the khata can hold');
+  }
+  final value = paise.toInt();
+  return isNegative ? -value : value;
 }
+
+/// The server's `MAX_PAISE`: the largest PostgreSQL BIGINT.
+final BigInt _maxPaise = BigInt.parse('9223372036854775807');
 
 /// Formats paise for display. Display only — never feed this back into a
 /// calculation. Mirrors `format_rupees` exactly: integer division and

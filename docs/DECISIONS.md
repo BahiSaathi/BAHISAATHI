@@ -6,6 +6,63 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F5 Expenses — 29 November 2026
+
+### D-051 Expenses: owner only, paid when recorded, per-shop categories — **Accepted** (owner's decisions on four points)
+Migration `0009_expenses`: account kind and txn kind `EXPENSE`; `expense_category` (per-shop
+master data, SELECT/INSERT/UPDATE, no DELETE) and `expense` (1:1 with an EXPENSE txn,
+append-only, SELECT/INSERT only); RLS forced on both.
+- **Built-in categories, and the owner may add more** (owner). Ten built-ins (Rent,
+  Electricity, Water, Salary, Transport, Delivery, Packaging, Maintenance, Phone / Internet,
+  Miscellaneous) are rows per shop — seeded for existing shops by the migration and for new
+  shops by `create_shop_with_owner` — so a custom category needs no migration. Names are
+  unique per shop ignoring case; adding an existing name returns it (200), never a duplicate.
+  No rename or delete in F5.
+- **Paid when recorded** (owner): CASH or DIGITAL only, posting `+EXPENSE / -CASH` or
+  `-DIGITAL` — exactly DATA_MODEL's posting. No payable account; an unpaid bill is recorded
+  on the day it is paid.
+- **No reversal yet** (owner): F7 builds one owner-only reversal, behind the PIN re-check,
+  for every entry kind. Until then the read-back before saving is the safeguard.
+- **Helpers do not see expenses** (owner): every `/v1/expenses*` and `/v1/expense-categories`
+  route is owner-only (403 for a helper), and a helper's Daybook (`/v1/transactions`) leaves
+  EXPENSE entries out in the query itself. Dashboard *totals* (Money Out) still include them
+  until F7 gates the dashboard as a whole — so a helper's Daybook header can exceed the
+  entries listed under it until then.
+- Implementation choices (mine, recorded rather than asked): the category lives on the
+  `expense` row, not on `ledger_line`, so the ledger gains no column. `GET /v1/expenses` is
+  keyset-paginated on (business_date, recorded_at, txn_id), and its `summary` (total, count,
+  cash/digital split, per-category totals) is aggregated in SQL over the whole filter,
+  ignoring the page, so a long list can never understate the total. The date defaults to
+  today; past dates are allowed, future ones are refused on the device (the server takes the
+  device's `business_date` as it does everywhere). No attachments: there is no file storage,
+  and adding one is a paid-service decision for the owner.
+- **Technical debt, kept as is (owner, 29 Nov 2026):** every money field in the API accepts
+  an integer-valued JSON *string* (`"25000"`) as that many paise — Pydantic's lax mode, on
+  every endpoint since Milestone 2. Floats, decimal strings and booleans are refused, so no
+  amount can come out wrong, but it is looser than D-019. The owner decided not to change
+  it in F5; it is to be addressed separately, after analysing compatibility across all
+  existing endpoints and clients.
+- **Independent review (separate reviewer agent, 29 Nov 2026): no critical or high
+  findings.** Fixed before commit: the migration now refuses to finish unless every shop
+  got exactly its ten built-ins (probed on a throwaway DB with shops: seeds 10 each, and
+  the guard raises when one is missing); a category name that grows when case-folded is a
+  422, not a 500; the summary is one grouped statement (one snapshot), so total, split and
+  categories always agree; `list_transactions` leaves expenses out unless asked
+  (`include_expenses=False` by default — deny by default); after a save whose outcome is
+  unknown (network), the Expense form locks so the only retry is the same attempt with the
+  same key; the back arrow, not just system back, is held while a save is in flight (shared
+  `BahiBackButton`, so every money screen gains it); `parseRupeesToPaise` range-checks in
+  BigInt and throws `MoneyError` instead of silently wrapping a huge amount (a pre-existing
+  money-path bug, reachable from every amount field). New tests cover each, and each fails
+  when its fix is removed.
+  Accepted, not changed: the category cap (60) can be exceeded by one or two under
+  concurrent adds — it touches no money. **Deferred to F7** (with the reversal design): a
+  deferred trigger tying each `expense` row to its EXPENSE / CASH-or-DIGITAL ledger lines,
+  so any future writer (a reversal above all) cannot make the expense report and Money
+  Out disagree. Payment Out and Purchase forms still mint a new key when edited after a
+  lost response (pre-existing, same fix as Expense) — for F7's pass over every money form.
+  Downgrade of `0009` refuses once any expense exists (CHECK), as `0008` does.
+
 ## F4 Suppliers and purchases — 29 November 2026
 
 ### D-050 Suppliers, purchases and weighted-average costing — **Accepted** (owner's decisions on four points)

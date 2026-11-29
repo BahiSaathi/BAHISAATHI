@@ -308,11 +308,11 @@ class _EntryCard extends StatelessWidget {
       'PAYMENT_IN' => e.amountPaise,
       _ => null,
     };
-    // A server purchase / Payment Out shows what actually left the till (F4);
-    // a LOCAL bill type, with no ledger behind it, shows its amount.
+    // A server purchase / Payment Out / expense shows what actually left the
+    // till (F4, F5); a LOCAL bill type, with no ledger behind it, its amount.
     final moneyOut = e.postedToLedger
         ? switch (e.kind) {
-            'PAYMENT_OUT' || 'PURCHASE' => e.paidOutPaise,
+            'PAYMENT_OUT' || 'PURCHASE' || 'EXPENSE' => e.paidOutPaise,
             _ => null,
           }
         : switch (e.kind) {
