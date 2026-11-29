@@ -186,6 +186,7 @@ def _sale_out(sale: dict) -> s.SaleOut:
         lines=[
             s.SaleLineOut(
                 seq=line["seq"],
+                product_id=line["product_id"],
                 description=line["description"],
                 # Decimal -> string, never float (docs/API.md quantity convention).
                 qty_base=str(line["qty_base"]),

@@ -13,6 +13,7 @@ class SaleLine {
     required this.unit,
     required this.ratePaise,
     this.serverAmountPaise,
+    this.productId,
   });
 
   /// A line the server stored, with the total it computed.
@@ -22,6 +23,7 @@ class SaleLine {
         unit: record.unit ?? '',
         ratePaise: record.unitPricePaise,
         serverAmountPaise: record.lineTotalPaise,
+        productId: record.productId,
       );
 
   final String name;
@@ -34,6 +36,10 @@ class SaleLine {
   /// line), but the stored figure always wins once it exists.
   final int? serverAmountPaise;
 
+  /// The item this line sells, when picked from Items: selling it takes it out
+  /// of stock on the server. Null for a typed, amount-only line (D-049).
+  final String? productId;
+
   int get amountPaise => serverAmountPaise ?? lineAmountPaise(qtyMilli, ratePaise);
 
   String get qtyText => formatQuantity(qtyMilli);
@@ -45,6 +51,7 @@ class SaleLine {
         qtyBase: milliToDecimalString(qtyMilli),
         unit: unit.isEmpty ? null : unit,
         unitPricePaise: ratePaise,
+        productId: productId,
       );
 }
 

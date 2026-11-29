@@ -8,13 +8,38 @@ Updated: 29 November 2026
 |---|---|---|
 | F1 Sales (one SALE txn, split settlement, lines, bill numbers) | **Done, approved, on hosted** | `4edf488` backend, `5a82608` app |
 | Android system back fix (D-047) | **Done** | `54dd019` |
-| F2 Server-backed Daybook (D-048) | **Done, approved** | `feat(daybook): server-backed daybook and bills` |
-| F3 Items / stock on the server | **Next — planning** | — |
-| F4 Suppliers / purchases | Not started | — |
+| F2 Server-backed Daybook (D-048) | **Done, approved** | `b66cdfb` |
+| F3 Items / stock on the server (D-049) | **Done, approved** | `feat(items): server-backed items and stock` |
+| F4 Suppliers / purchases | **Next — planning** | — |
 | F5 Expenses (owner-only) | Not started | — |
 | F6 Business details on the server | Not started | — |
 | F7 PIN / owner gating (incl. helper scoping of reads) | Not started | — |
 | F8 Remaining bill types (now LOCAL-only) | Not started | — |
+
+## F3 "Items and stock" — APPROVED and committed
+
+Migration `0007_items_stock` (local test and dev DBs only — **not applied to hosted**; that
+needs the owner's go-ahead, with the same pre-flight and backup protocol as `0006`).
+`product` + append-only `stock_movement`; stock = SUM(movements). Endpoints: `POST/GET
+/v1/products`, `GET/PATCH /v1/products/{id}`, `POST /v1/products/{id}/stock-adjustments`,
+`GET /v1/products/{id}/movements`; sale lines may carry `product_id`. Owner decisions in
+D-049: quantities now / costing in F4; each item's own unit; helpers add items, owner edits
+and corrects stock (server-enforced, PERMISSIONS.md rows added); typed lines amount-only.
+The device-only `ItemsStore` is gone; Items, the item form and New Sale's item picker read
+the server.
+
+Verified: backend **372 passed, 1 skipped** (+38 in `tests/test_inventory.py`; mutation
+checks — no correction lock, no owner check, sales not moving stock — each fail tests);
+Flutter **113/113** (+7 `test/screens/items_test.dart`, +4 item tests in New Sale/sale line;
+the 2 device-store stock tests were removed with the store — that behaviour is now
+server-side and covered by the backend tests); dev DB `0006 → 0007 → 0006 → 0007`
+round-trip; emulator: item added with read-back (10 kg) → sold 1.5 kg by picking it →
+counted 8 kg with read-back → app force-stopped → Items shows 8 kg; DB shows OPENING +10,
+SALE −1.5 (in the SALE txn), CORRECTION −0.5, SUM = 8, zero ledger lines on STOCK txns.
+
+Found and fixed during F3: `BahiPill(expand: true)` used `Center` without `heightFactor`,
+so in a `bottomNavigationBar` it filled almost the whole screen — the item form and the
+mock-bill form were unusable on a phone. Fixed in `ui_kit.dart`; 4 form tests fail without it.
 
 ## F2 "Server-backed Daybook" — APPROVED and committed
 

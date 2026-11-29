@@ -32,6 +32,7 @@ from bahisaathi.core.ids import uuid7
 from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise
 from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
+from bahisaathi.inventory.models import Product, StockMovement, StockReason
 from bahisaathi.ledger.models import (
     AccountKind,
     CostBasis,
@@ -488,6 +489,7 @@ def _record_envelope(
     digest: bytes,
     txn_id: uuid.UUID | None,
     customer_id: uuid.UUID | None = None,
+    product_id: uuid.UUID | None = None,
 ) -> None:
     """Record that this key has been handled. The last line of defence, not the first.
 
@@ -515,6 +517,7 @@ def _record_envelope(
             result=EnvelopeResult.ACCEPTED,
             txn_id=txn_id,
             customer_id=customer_id,
+            product_id=product_id,
         )
     )
     try:
@@ -862,6 +865,15 @@ def _normalise_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ErrorCode.VALIDATION_FAILED,
                 details={"field": f"lines[{index}]", "reason": "line_total_out_of_range"},
             )
+        product_id = line.get("product_id")
+        if product_id is not None and not isinstance(product_id, uuid.UUID):
+            try:
+                product_id = uuid.UUID(str(product_id))
+            except ValueError as exc:
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED,
+                    details={"field": f"lines[{index}].product_id"},
+                ) from exc
         normalised.append(
             {
                 "description": description,
@@ -869,9 +881,41 @@ def _normalise_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "unit": unit or None,
                 "unit_price_paise": price,
                 "line_total_paise": total,
+                "product_id": product_id,
             }
         )
     return normalised
+
+
+def _resolve_sale_products(
+    session: Session, *, tenant_id: uuid.UUID, lines: list[dict[str, Any]]
+) -> None:
+    """Check each item-linked line against its item, and take the item's unit.
+
+    Runs after the idempotency check, so a retry of a sale that already committed replays
+    even if the item was archived since. The quantity is in the item's own unit (D-049), so
+    a line that names a different unit is refused rather than silently re-meant.
+    """
+    for index, line in enumerate(lines):
+        if line["product_id"] is None:
+            continue
+        product = session.get(Product, (tenant_id, line["product_id"]))
+        if product is None:
+            # Another shop's item is simply not found (RLS).
+            raise AppError(
+                ErrorCode.NOT_FOUND, details={"field": f"lines[{index}].product_id"}
+            )
+        if product.archived_at is not None:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                details={"field": f"lines[{index}].product_id", "reason": "archived"},
+            )
+        if line["unit"] is not None and line["unit"] != (product.unit or None):
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                details={"field": f"lines[{index}].unit", "reason": "unit_mismatch"},
+            )
+        line["unit"] = product.unit or None
 
 
 def _next_bill_number(session: Session, *, tenant_id: uuid.UUID, prefix: str) -> str:
@@ -993,6 +1037,13 @@ def create_sale(
                     "qty_base": str(line["qty_base"]),
                     "unit": line["unit"],
                     "unit_price_paise": line["unit_price_paise"],
+                    # Only when present, so a line without an item hashes exactly as it
+                    # did before F3 and an older request still replays.
+                    **(
+                        {"product_id": str(line["product_id"])}
+                        if line["product_id"] is not None
+                        else {}
+                    ),
                 }
                 for line in normalised
             ],
@@ -1009,6 +1060,8 @@ def create_sale(
     )
     if existing is not None:
         return get_sale(session, tenant_id=tenant_id, txn_id=existing.txn_id)
+
+    _resolve_sale_products(session, tenant_id=tenant_id, lines=normalised)
 
     device = session.get(Device, (tenant_id, actor_device_id))
     if device is None:
@@ -1056,12 +1109,28 @@ def create_sale(
                 seq=seq,
                 description=line["description"],
                 qty_base=line["qty_base"],
+                product_id=line["product_id"],
                 unit=line["unit"],
                 unit_price_paise=line["unit_price_paise"],
                 line_total_paise=line["line_total_paise"],
+                # Costing is F4's (D-049): cost stays UNKNOWN, never zero.
                 cost_basis=CostBasis.UNKNOWN,
             )
         )
+    # An item sold leaves stock in the same transaction as the sale -- all or nothing.
+    # Stock may go negative: allowed, and flagged on the item (DATA_MODEL).
+    for line in normalised:
+        if line["product_id"] is not None:
+            session.add(
+                StockMovement(
+                    tenant_id=tenant_id,
+                    id=uuid7(),
+                    txn_id=txn_id,
+                    product_id=line["product_id"],
+                    qty_base=-line["qty_base"],
+                    reason=StockReason.SALE,
+                )
+            )
 
     postings: list[tuple[str, uuid.UUID | None, int]] = []
     if cash:
@@ -1160,6 +1229,7 @@ def get_sale(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> di
     result["lines"] = [
         {
             "seq": line.seq,
+            "product_id": line.product_id,
             "description": line.description,
             "qty_base": line.qty_base,
             "unit": line.unit,
@@ -1235,7 +1305,8 @@ def list_transactions(
     the amount for a payment, and the opening balance for an `OPENING` entry (signed:
     negative when the shop owes the customer).
     """
-    query = select(Txn).where(Txn.tenant_id == tenant_id)
+    # STOCK txns move no money; an item's stock history is its own list (F3, D-049).
+    query = select(Txn).where(Txn.tenant_id == tenant_id, Txn.kind != TxnKind.STOCK)
     if date_from is not None:
         query = query.where(Txn.business_date >= date_from)
     if date_to is not None:

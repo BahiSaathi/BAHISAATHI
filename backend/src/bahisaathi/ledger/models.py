@@ -63,6 +63,8 @@ class TxnKind:
     PAYMENT_IN = "PAYMENT_IN"
     OPENING = "OPENING"
     REVERSAL = "REVERSAL"
+    # A stock adjustment: stock movements, no money lines (migration 0007).
+    STOCK = "STOCK"
     ALL = (SALE, PAYMENT_IN, OPENING, REVERSAL)
 
 
@@ -185,7 +187,7 @@ class Txn(Base):
             name="fk_txn_reverses",
         ),
         CheckConstraint(
-            "kind IN ('SALE','PAYMENT_IN','OPENING','REVERSAL')", name="ck_txn_kind"
+            "kind IN ('SALE','PAYMENT_IN','OPENING','REVERSAL','STOCK')", name="ck_txn_kind"
         ),
         CheckConstraint(
             "source IN ('MANUAL','VOICE','CSV_IMPORT')", name="ck_txn_source"
@@ -336,6 +338,11 @@ class SaleLine(Base):
             ["tenant_id", "txn_id"],
             ["sale.tenant_id", "sale.txn_id"],
             name="fk_sale_line_sale",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["product.tenant_id", "product.id"],
+            name="fk_sale_line_product",
         ),
         CheckConstraint("seq >= 1", name="ck_sale_line_seq_positive"),
         CheckConstraint("qty_base > 0", name="ck_sale_line_qty_positive"),

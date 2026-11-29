@@ -1,0 +1,174 @@
+"""Items and stock (F3).
+
+Who may do what is the owner's decision D-049 and is enforced here, on the server -- not
+only by hiding buttons in the app:
+
+* both roles: list and view items and their stock, create a new item (needed at the
+  counter), and sell items (through `POST /v1/sales`);
+* owner only: change an item's details or price, archive it, and record a DAMAGE or
+  CORRECTION adjustment -- price changes and shrinkage are where money quietly leaks.
+
+Every write is device-signed (`verify_request_assertion`), like the money routes.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+
+from bahisaathi.api import schemas as s
+from bahisaathi.api.deps import Caller, current_caller, verify_request_assertion
+from bahisaathi.core.errors import AppError, ErrorCode
+from bahisaathi.inventory import service as inventory
+from bahisaathi.tenancy.models import Role
+
+router = APIRouter(prefix="/v1", tags=["inventory"])
+
+
+def _owner_only(caller: Caller) -> None:
+    if not caller.is_owner:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+
+
+def _qty_str(value: Any) -> str | None:
+    # Decimal -> string, never float (docs/API.md quantity convention).
+    return None if value is None else str(value)
+
+
+def _product_out(p: dict[str, Any]) -> s.ProductOut:
+    return s.ProductOut(
+        id=p["id"],
+        name=p["name"],
+        unit=p["unit"],
+        sale_price_paise=p["sale_price_paise"],
+        purchase_price_paise=p["purchase_price_paise"],
+        low_stock_qty=_qty_str(p["low_stock_qty"]),
+        stock_qty=str(p["stock_qty"]),
+        is_negative=p["is_negative"],
+        is_low=p["is_low"],
+        archived=p["archived"],
+        created_at=p["created_at"].isoformat(),
+        updated_at=p["updated_at"].isoformat(),
+    )
+
+
+def _movement_out(m: dict[str, Any]) -> s.StockMovementOut:
+    return s.StockMovementOut(
+        id=m["id"],
+        txn_id=m["txn_id"],
+        reason=m["reason"],
+        qty_base=str(m["qty_base"]),
+        unit_cost_paise=m["unit_cost_paise"],
+        note=m["note"],
+        business_date=m["business_date"],
+        occurred_at=m["occurred_at"].isoformat(),
+        recorded_at=m["recorded_at"].isoformat(),
+    )
+
+
+@router.post("/products", response_model=s.ProductOut, status_code=201)
+def create_product(
+    payload: s.CreateProductIn, caller: Caller = Depends(verify_request_assertion)
+) -> s.ProductOut:
+    product = inventory.create_product(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        name=payload.name,
+        unit=payload.unit,
+        sale_price_paise=payload.sale_price_paise,
+        purchase_price_paise=payload.purchase_price_paise,
+        low_stock_qty=payload.low_stock_qty,
+        opening_stock_qty=payload.opening_stock_qty,
+        occurred_at=payload.occurred_at,
+        business_date=payload.business_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    return _product_out(product)
+
+
+@router.get("/products", response_model=list[s.ProductOut])
+def list_products(
+    include_archived: bool = Query(default=False),
+    caller: Caller = Depends(current_caller),
+) -> list[s.ProductOut]:
+    products = inventory.list_products(
+        caller.session, tenant_id=caller.tenant_id, include_archived=include_archived
+    )
+    return [_product_out(p) for p in products]
+
+
+@router.get("/products/{product_id}", response_model=s.ProductOut)
+def get_product(
+    product_id: uuid.UUID, caller: Caller = Depends(current_caller)
+) -> s.ProductOut:
+    return _product_out(
+        inventory.get_product(
+            caller.session, tenant_id=caller.tenant_id, product_id=product_id
+        )
+    )
+
+
+@router.patch("/products/{product_id}", response_model=s.ProductOut)
+def update_product(
+    product_id: uuid.UUID,
+    payload: s.UpdateProductIn,
+    caller: Caller = Depends(verify_request_assertion),
+) -> s.ProductOut:
+    _owner_only(caller)
+    # Only the fields the client actually sent; an explicit null clears an optional one.
+    changes = {field: getattr(payload, field) for field in payload.model_fields_set}
+    product = inventory.update_product(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        product_id=product_id,
+        **changes,
+    )
+    return _product_out(product)
+
+
+@router.post(
+    "/products/{product_id}/stock-adjustments",
+    response_model=s.StockAdjustmentOut,
+    status_code=201,
+)
+def adjust_stock(
+    product_id: uuid.UUID,
+    payload: s.StockAdjustmentIn,
+    caller: Caller = Depends(verify_request_assertion),
+) -> s.StockAdjustmentOut:
+    _owner_only(caller)
+    result = inventory.adjust_stock(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        product_id=product_id,
+        reason=payload.reason,
+        qty=payload.qty,
+        counted_qty=payload.counted_qty,
+        note=payload.note,
+        occurred_at=payload.occurred_at,
+        business_date=payload.business_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    return s.StockAdjustmentOut(
+        movement=_movement_out(result["movement"]), product=_product_out(result["product"])
+    )
+
+
+@router.get("/products/{product_id}/movements", response_model=list[s.StockMovementOut])
+def list_movements(
+    product_id: uuid.UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    caller: Caller = Depends(current_caller),
+) -> list[s.StockMovementOut]:
+    movements = inventory.list_movements(
+        caller.session, tenant_id=caller.tenant_id, product_id=product_id, limit=limit
+    )
+    return [_movement_out(m) for m in movements]

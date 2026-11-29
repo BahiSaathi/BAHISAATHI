@@ -293,6 +293,7 @@ class SaleLineInput {
     required this.qtyBase,
     this.unit,
     required this.unitPricePaise,
+    this.productId,
   });
 
   final String description;
@@ -303,11 +304,18 @@ class SaleLineInput {
   final String? unit;
   final int unitPricePaise;
 
+  /// Set when the line is an item from Items: the server then takes it out of
+  /// stock (F3). Absent for a typed, amount-only line (D-049).
+  final String? productId;
+
+  /// `product_id` is emitted only when set, so a typed line's body is exactly
+  /// what it was before items existed — and an older request still replays.
   Map<String, dynamic> toJson() => {
         'description': description,
         'qty_base': qtyBase,
         'unit': unit,
         'unit_price_paise': unitPricePaise,
+        'product_id': ?productId,
       };
 }
 
@@ -315,6 +323,7 @@ class SaleLineInput {
 class SaleLineRecord {
   const SaleLineRecord({
     required this.seq,
+    this.productId,
     required this.description,
     required this.qtyBase,
     required this.unit,
@@ -323,6 +332,7 @@ class SaleLineRecord {
   });
 
   final int seq;
+  final String? productId;
   final String description;
   final String qtyBase;
   final String? unit;
@@ -331,6 +341,7 @@ class SaleLineRecord {
 
   factory SaleLineRecord.fromJson(Map<String, dynamic> json) => SaleLineRecord(
         seq: json['seq'] as int,
+        productId: json['product_id'] as String?,
         description: json['description'] as String,
         qtyBase: json['qty_base'] as String,
         unit: json['unit'] as String?,
@@ -484,6 +495,83 @@ class TransactionRecord {
         moneyOutPaise: json['money_out_paise'] as int,
         udhaarChangePaise: json['udhaar_change_paise'] as int,
         note: json['note'] as String?,
+      );
+}
+
+/// `ProductOut` — one item and its stock (F3). Stock is the server's
+/// `SUM(stock_movement)`, a decimal string in the item's own unit.
+class ProductRecord {
+  const ProductRecord({
+    required this.id,
+    required this.name,
+    required this.unit,
+    required this.salePricePaise,
+    required this.purchasePricePaise,
+    required this.lowStockQty,
+    required this.stockQty,
+    required this.isNegative,
+    required this.isLow,
+    required this.archived,
+  });
+
+  final String id;
+  final String name;
+
+  /// '' when the item has no unit; otherwise kg, l, pcs, …
+  final String unit;
+  final int salePricePaise;
+
+  /// Null means unknown — never treated as zero.
+  final int? purchasePricePaise;
+  final String? lowStockQty;
+  final String stockQty;
+  final bool isNegative;
+  final bool isLow;
+  final bool archived;
+
+  factory ProductRecord.fromJson(Map<String, dynamic> json) => ProductRecord(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        unit: json['unit'] as String,
+        salePricePaise: json['sale_price_paise'] as int,
+        purchasePricePaise: json['purchase_price_paise'] as int?,
+        lowStockQty: json['low_stock_qty'] as String?,
+        stockQty: json['stock_qty'] as String,
+        isNegative: json['is_negative'] as bool,
+        isLow: json['is_low'] as bool,
+        archived: json['archived'] as bool,
+      );
+}
+
+/// `StockMovementOut` — one entry in an item's stock history.
+class StockMovementRecord {
+  const StockMovementRecord({
+    required this.id,
+    required this.reason,
+    required this.qtyBase,
+    required this.note,
+    required this.businessDate,
+    required this.recordedAt,
+  });
+
+  final String id;
+
+  /// SALE, PURCHASE, OPENING, DAMAGE or CORRECTION.
+  final String reason;
+
+  /// Signed: + received, − issued.
+  final String qtyBase;
+  final String? note;
+  final String businessDate;
+  final String recordedAt;
+
+  factory StockMovementRecord.fromJson(Map<String, dynamic> json) => StockMovementRecord(
+        id: json['id'] as String,
+        reason: json['reason'] as String,
+        qtyBase: json['qty_base'] as String,
+        note: json['note'] as String?,
+        businessDate: json['business_date'] as String,
+        recordedAt: json['recorded_at'] as String,
       );
 }
 
@@ -811,6 +899,113 @@ class BahiApiClient {
   Future<SaleRecord> getSale(String accessToken, String txnId) async {
     final body = await _getJson('/v1/sales/$txnId', accessToken: accessToken);
     return SaleRecord.fromJson(body);
+  }
+
+  // ------------------------------------------------------------ items (F3)
+
+  Future<List<ProductRecord>> listProducts(String accessToken, {bool includeArchived = false}) async {
+    final list = await _getJsonList(
+      includeArchived ? '/v1/products?include_archived=true' : '/v1/products',
+      accessToken: accessToken,
+    );
+    return list.map(ProductRecord.fromJson).toList();
+  }
+
+  Future<List<StockMovementRecord>> listMovements(String accessToken, String productId) async {
+    final list = await _getJsonList('/v1/products/$productId/movements', accessToken: accessToken);
+    return list.map(StockMovementRecord.fromJson).toList();
+  }
+
+  /// `POST /v1/products` — device-signed. Both roles may add an item (D-049).
+  Future<ProductRecord> createProduct({
+    required String accessToken,
+    required String name,
+    required String unit,
+    required int salePricePaise,
+    int? purchasePricePaise,
+    String? lowStockQty,
+    String? openingStockQty,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/products',
+      {
+        'name': name,
+        'unit': unit,
+        'sale_price_paise': salePricePaise,
+        'purchase_price_paise': purchasePricePaise,
+        'low_stock_qty': lowStockQty,
+        'opening_stock_qty': openingStockQty,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return ProductRecord.fromJson(body);
+  }
+
+  /// `PATCH /v1/products/{id}` — owner only, enforced by the server. Only the
+  /// keys in [changes] are sent; a null value clears an optional field.
+  Future<ProductRecord> updateProduct({
+    required String accessToken,
+    required String productId,
+    required Map<String, Object?> changes,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final path = '/v1/products/$productId';
+    final bodyBytes = Uint8List.fromList(utf8.encode(jsonEncode(changes)));
+    final response = await _client.patch(
+      _uri(path),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $accessToken',
+        ...deviceKeyPair.signRequest(method: 'PATCH', path: path, body: bodyBytes),
+      },
+      body: bodyBytes,
+    );
+    return ProductRecord.fromJson(_decodeOrThrow(response));
+  }
+
+  /// `POST /v1/products/{id}/stock-adjustments` — owner only. DAMAGE takes the
+  /// quantity lost; CORRECTION takes what was physically counted, and the
+  /// server works out the difference under a lock.
+  Future<(StockMovementRecord, ProductRecord)> adjustStock({
+    required String accessToken,
+    required String productId,
+    required String reason,
+    String? qty,
+    String? countedQty,
+    String? note,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/products/$productId/stock-adjustments',
+      {
+        'reason': reason,
+        'qty': qty,
+        'counted_qty': countedQty,
+        'note': note,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return (
+      StockMovementRecord.fromJson(body['movement'] as Map<String, dynamic>),
+      ProductRecord.fromJson(body['product'] as Map<String, dynamic>),
+    );
   }
 
   /// `GET /v1/dashboard/summary?business_date=...` — always passed

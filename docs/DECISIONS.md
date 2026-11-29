@@ -6,6 +6,36 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F3 Items and stock — 29 November 2026
+
+### D-049 Items and stock on the server: quantities now, costing in F4 — **Accepted** (owner's decisions on four points)
+Migration `0007_items_stock`: `product` (mutable master data, archived never deleted) and
+`stock_movement` (append-only, RLS forced, SELECT/INSERT only). Stock on hand is always
+`SUM(stock_movement.qty_base)`, read, never stored — so DATA_MODEL invariant 7 holds with no
+cache to drift.
+- **Quantities now, costing in F4** (owner). No `product_cost_state`, no COGS/INVENTORY
+  postings; sale lines keep `cost_basis = UNKNOWN`. Opening-stock receipts keep their
+  `unit_cost_paise` so F4's weighted average has it. A stock change is a `STOCK` txn with
+  no ledger lines; the money Daybook (`GET /v1/transactions`) leaves those out, and an item's
+  stock history is its own list (`GET /v1/products/{id}/movements`).
+- **Each item has its own unit** (owner) — kg, g, l, ml, pcs, dozen, packet, box — not
+  DATA_MODEL's GRAM/MILLILITRE/PIECE base units: an integer paise price per gram cannot
+  represent Rs 45.50/kg. Quantities are NUMERIC(18,3) in that unit. The unit cannot change
+  once the item has any movement (it would silently re-mean every recorded quantity).
+- **Helpers add items; only the owner edits them or corrects stock** (owner), enforced in
+  the API and recorded as three new rows in PERMISSIONS.md.
+- **Typed lines stay amount-only** (owner): no item is created by a sale. The line editor
+  links a picked item, or a typed name that exactly matches one; "Items list mein bhi jodein"
+  creates an item only when ticked.
+- A physical count is sent as what was counted; the server computes `counted - on_hand`
+  under a per-item advisory lock, and the idempotency hash covers the count, so concurrent
+  counts cannot both apply a stale difference and a retry never re-applies one.
+- A sale of an item takes it out of stock in the same transaction as the sale; item checks
+  run after the idempotency check, so a retry of a committed sale replays even if the item
+  was archived since. Negative stock is allowed and flagged (`is_negative`).
+- Stock changes are read back before saving (opening stock, damage, count) — the D-042
+  principle that a record which can only be corrected, never edited, is read back first.
+
 ## F2 Server-backed Daybook — 29 November 2026
 
 ### D-048 The Daybook is read from the server; its entries reconcile with its header — **Accepted** (owner's decisions on two points)

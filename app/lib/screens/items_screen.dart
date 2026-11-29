@@ -1,23 +1,46 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
-import '../core/items_store.dart';
+import '../core/api_client.dart';
+import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui_kit.dart';
 import 'item_form_screen.dart';
 
-/// The Items tab, as the reference: search, then one card per item with
-/// Sale Price, Purchase Price and Stock. Stock that has gone below zero
-/// (sold more than was ever entered) shows in red rather than being
-/// blocked — CLAUDE.md: negative stock is allowed and flagged.
-///
-/// No inventory backend exists yet, so the list is session-local; selling an
-/// item on New Sale adds it here and takes the quantity out of stock.
-class ItemsScreen extends StatefulWidget {
-  const ItemsScreen({super.key, required this.itemsStore});
+/// "10.5 kg" for an item's stock (or any quantity in its unit).
+String stockLabel(ProductRecord p, [String? qty]) {
+  final text = formatQuantity(decimalStringToMilli(qty ?? p.stockQty));
+  return p.unit.isEmpty ? text : '$text ${p.unit}';
+}
 
-  final ItemsStore itemsStore;
+/// The Items tab, as the reference: search, then one card per item with
+/// Sale Price, Purchase Price and Stock — all from the server (F3,
+/// `GET /v1/products`), so the list is the same on every device and after a
+/// restart. Stock below zero shows in red rather than being blocked
+/// (negative stock is allowed and flagged); at or under the item's low-stock
+/// level it shows in amber.
+class ItemsScreen extends StatefulWidget {
+  const ItemsScreen({
+    super.key,
+    required this.ledgerRepository,
+    required this.accessToken,
+    required this.dataVersion,
+    required this.isOwner,
+    required this.onDataChanged,
+  });
+
+  final LedgerRepository ledgerRepository;
+  final String accessToken;
+
+  /// Bumped after any server write (a sale takes items out of stock).
+  final ValueListenable<int> dataVersion;
+
+  /// Owner-only actions are offered to the owner only; the server enforces
+  /// the same rule (D-049) whatever the app shows.
+  final bool isOwner;
+  final VoidCallback onDataChanged;
 
   @override
   State<ItemsScreen> createState() => _ItemsScreenState();
@@ -25,38 +48,43 @@ class ItemsScreen extends StatefulWidget {
 
 class _ItemsScreenState extends State<ItemsScreen> {
   String _query = '';
+  late Future<List<ProductRecord>> _items = _load();
+
+  Future<List<ProductRecord>> _load() => widget.ledgerRepository.listProducts(widget.accessToken);
 
   @override
   void initState() {
     super.initState();
-    widget.itemsStore.addListener(_onChanged);
+    widget.dataVersion.addListener(_reload);
   }
 
   @override
   void dispose() {
-    widget.itemsStore.removeListener(_onChanged);
+    widget.dataVersion.removeListener(_reload);
     super.dispose();
   }
 
-  void _onChanged() => setState(() {});
+  // A block body: an arrow would return the Future from setState's callback.
+  void _reload() => setState(() {
+        _items = _load();
+      });
 
-  void _openForm({Item? existing}) {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ItemFormScreen(
-        itemsStore: widget.itemsStore,
+  Future<void> _openForm({ProductRecord? existing}) async {
+    final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (route) => ItemFormScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
         existing: existing,
-        onSaved: () => Navigator.pop(context),
-        onBack: () => Navigator.pop(context),
+        isOwner: widget.isOwner,
+        onSaved: () => Navigator.pop(route, true),
+        onBack: () => Navigator.pop(route, false),
       ),
     ));
+    if (changed == true) widget.onDataChanged();
   }
 
   @override
   Widget build(BuildContext context) {
-    final q = _query.trim().toLowerCase();
-    final all = widget.itemsStore.items;
-    final items = q.isEmpty ? all : all.where((i) => i.name.toLowerCase().contains(q)).toList();
-
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -84,9 +112,32 @@ class _ItemsScreenState extends State<ItemsScreen> {
               child: BahiSearchField(hint: 'Search by name', onChanged: (v) => setState(() => _query = v)),
             ),
             Expanded(
-              child: all.isEmpty
-                  ? const _EmptyItems()
-                  : ListView.separated(
+              child: FutureBuilder<List<ProductRecord>>(
+                future: _items,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Items load nahi hue.',
+                              style: TextStyle(fontSize: 17, color: BahiColors.moneyOut)),
+                          const SizedBox(height: BahiSpacing.sm),
+                          OutlinedButton(onPressed: _reload, child: const Text('Dobara koshish karein')),
+                        ],
+                      ),
+                    );
+                  }
+                  final all = snapshot.data!;
+                  final q = _query.trim().toLowerCase();
+                  final items = q.isEmpty ? all : all.where((i) => i.name.toLowerCase().contains(q)).toList();
+                  if (all.isEmpty) return const _EmptyItems();
+                  return RefreshIndicator(
+                    onRefresh: () async => _reload(),
+                    child: ListView.separated(
                       padding: const EdgeInsets.fromLTRB(BahiSpacing.md, 0, BahiSpacing.md, 120),
                       itemCount: items.length,
                       separatorBuilder: (_, _) => const SizedBox(height: BahiSpacing.sm + 4),
@@ -95,6 +146,9 @@ class _ItemsScreenState extends State<ItemsScreen> {
                         onTap: () => _openForm(existing: items[index]),
                       ),
                     ),
+                  );
+                },
+              ),
             ),
           ],
         ),
@@ -140,7 +194,7 @@ class _ExportButtons extends StatelessWidget {
 class _ItemCard extends StatelessWidget {
   const _ItemCard({required this.item, required this.onTap});
 
-  final Item item;
+  final ProductRecord item;
   final VoidCallback onTap;
 
   @override
@@ -172,6 +226,10 @@ class _ItemCard extends StatelessWidget {
                 children: [
                   Text(item.name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
                   const BahiChip('PRODUCT'),
+                  if (item.isNegative)
+                    const BahiChip('STOCK MINUS MEIN', color: BahiColors.moneyOut)
+                  else if (item.isLow)
+                    const BahiChip('KAM STOCK', color: BahiColors.attention),
                 ],
               ),
               const SizedBox(height: BahiSpacing.md),
@@ -184,10 +242,8 @@ class _ItemCard extends StatelessWidget {
                   ),
                   column(
                     'Stock',
-                    item.stockLabel,
-                    color: item.stockMilli < 0
-                        ? BahiColors.moneyOut
-                        : (item.stockMilli <= 5 * kMilliPerUnit ? BahiColors.attention : null),
+                    stockLabel(item),
+                    color: item.isNegative ? BahiColors.moneyOut : (item.isLow ? BahiColors.attention : null),
                   ),
                 ],
               ),
@@ -217,7 +273,7 @@ class _EmptyItems extends StatelessWidget {
           ),
           SizedBox(height: BahiSpacing.sm),
           Text(
-            '"Add New Item" se jodein — ya New Sale par jo item bechenge, woh yahan apne aap aa jayega.',
+            '"Add New Item" se jodein. Item bechne par uska stock apne aap kam hoga.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16, color: BahiColors.muted, height: 1.4),
           ),

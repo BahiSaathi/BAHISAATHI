@@ -10,7 +10,6 @@
 import 'dart:convert';
 
 import 'package:bahisaathi/core/api_client.dart';
-import 'package:bahisaathi/core/items_store.dart';
 import 'package:bahisaathi/core/ledger_repository.dart';
 import 'package:bahisaathi/core/recent_activity_store.dart';
 import 'package:bahisaathi/core/secure_storage.dart';
@@ -64,19 +63,54 @@ Map<String, dynamic> _saleOut({
       'customer_balance_paise': totalPaise - cashPaise - digitalPaise,
     };
 
+/// One item as `GET /v1/products` returns it (ProductOut).
+Map<String, Object?> _product(String id, String name, {String unit = 'kg', int price = 11000, String stock = '10.000'}) =>
+    {
+      'id': id,
+      'name': name,
+      'unit': unit,
+      'sale_price_paise': price,
+      'purchase_price_paise': null,
+      'low_stock_qty': null,
+      'stock_qty': stock,
+      'is_negative': false,
+      'is_low': false,
+      'archived': false,
+      'created_at': '2026-11-28T09:00:00+00:00',
+      'updated_at': '2026-11-28T09:00:00+00:00',
+    };
+
+/// Serves `GET /v1/products` from [products]; everything else goes to [inner].
+class _WithProducts extends http.BaseClient {
+  _WithProducts(this.inner, this.products);
+  final http.Client inner;
+  final List<Map<String, Object?>> products;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.method == 'GET' && request.url.path == '/v1/products') {
+      return http.StreamedResponse(
+        Stream.value(utf8.encode(jsonEncode(products))),
+        200,
+        headers: const {'content-type': 'application/json'},
+      );
+    }
+    return inner.send(request);
+  }
+}
+
 Widget _screen({
   required http.Client client,
-  required ItemsStore items,
+  List<Map<String, Object?>> products = const [],
   required void Function(ActivityEntry entry) onSaved,
 }) {
   return MaterialApp(
     home: NewSaleScreen(
       ledgerRepository: LedgerRepository(
-        apiClient: BahiApiClient(client: client),
+        apiClient: BahiApiClient(client: _WithProducts(client, products)),
         secureStorage: SecureStorage(store: FakeKeyValueStore()),
       ),
       accessToken: 'token-123',
-      itemsStore: items,
       onSaved: onSaved,
       onBack: () {},
     ),
@@ -164,9 +198,8 @@ void main() {
       return _json({}, 404);
     });
 
-    final items = ItemsStore();
     ActivityEntry? saved;
-    await tester.pumpWidget(_screen(client: mock, items: items, onSaved: (e) => saved = e));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (e) => saved = e));
     await _fillSaleAndOpenReadBack(tester);
 
     // The read-back is showing and nothing has been written yet.
@@ -197,12 +230,10 @@ void main() {
     expect(saved!.receivedPaise, 22000);
     expect(saved!.isCashSale, isTrue);
     expect(saved!.lines.single.amountPaise, 22000);
-
-    // The sold item now exists in Items with stock taken out (milli-units).
-    final rice = items.findByName('basmati rice');
-    expect(rice, isNotNull);
-    expect(rice!.stockMilli, -2000);
-    expect(rice.salePricePaise, 11000);
+    // A typed line is amount-only: no item was created behind the
+    // shopkeeper's back (D-049) — `otherWrites` above would have caught a
+    // POST /v1/products — and the line carries no product_id.
+    expect((body['lines'] as List).single.containsKey('product_id'), isFalse);
   });
 
   testWidgets(
@@ -225,7 +256,7 @@ void main() {
     });
 
     ActivityEntry? saved;
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (e) => saved = e));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (e) => saved = e));
     await _fillSaleAndOpenReadBack(tester);
 
     await tester.tap(find.text('Confirm & Save'));
@@ -255,7 +286,7 @@ void main() {
       throw http.ClientException('connection reset');
     });
 
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (_) {}));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (_) {}));
     await _fillSaleAndOpenReadBack(tester);
     await tester.tap(find.text('Confirm & Save'));
     await tester.pumpAndSettle();
@@ -304,7 +335,7 @@ void main() {
     });
 
     ActivityEntry? saved;
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (e) => saved = e));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (e) => saved = e));
     await _pickRajesh(tester);
     // 1.5 kg x ₹40 = ₹60.00, plus a ₹10 charge = ₹70.
     await _addLine(tester, name: 'Chawal', qty: '1.5', rate: '40');
@@ -358,7 +389,7 @@ void main() {
     });
 
     ActivityEntry? saved;
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (e) => saved = e));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (e) => saved = e));
     await _fillSaleAndOpenReadBack(tester);
     await tester.tap(find.text('Confirm & Save'));
     await tester.pumpAndSettle();
@@ -374,7 +405,7 @@ void main() {
       writes++;
       return _json({}, 500);
     });
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (_) {}));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (_) {}));
     await tester.pumpAndSettle();
 
     await _save(tester);
@@ -386,7 +417,7 @@ void main() {
 
   testWidgets('a quantity with more than 3 decimals is refused in the line editor', (tester) async {
     final mock = MockClient((request) async => _json(_customers, 200));
-    await tester.pumpWidget(_screen(client: mock, items: ItemsStore(), onSaved: (_) {}));
+    await tester.pumpWidget(_screen(client: mock, onSaved: (_) {}));
     await _pickRajesh(tester);
 
     await tester.ensureVisible(find.text('+ Add item'));
@@ -400,5 +431,103 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('3 decimal tak'), findsOneWidget);
+  });
+
+  group('items from the server (F3)', () {
+    Map<String, dynamic>? saleBody;
+    final productPosts = <Map<String, dynamic>>[];
+
+    MockClient server() => MockClient((request) async {
+          if (request.method == 'GET' && request.url.path == '/v1/customers') return _json(_customers, 200);
+          if (request.method == 'POST' && request.url.path == '/v1/products') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            productPosts.add(body);
+            return _json(_product('p9', body['name'] as String, unit: body['unit'] as String,
+                price: body['sale_price_paise'] as int, stock: '0.000'), 201);
+          }
+          if (request.method == 'POST' && request.url.path == '/v1/sales') {
+            saleBody = jsonDecode(request.body) as Map<String, dynamic>;
+            return _json(_saleOut(billNumber: 'A-3', totalPaise: 22000, cashPaise: 22000), 201);
+          }
+          return _json({}, 404);
+        });
+
+    setUp(() {
+      saleBody = null;
+      productPosts.clear();
+    });
+
+    Future<void> finishAndSave(WidgetTester tester) async {
+      await _tickReceivedAll(tester);
+      await _save(tester);
+      await tester.tap(find.text('Confirm & Save'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('picking an item links the line: its unit, its price, and product_id is sent', (tester) async {
+      await tester.pumpWidget(_screen(
+        client: server(),
+        products: [_product('p1', 'Basmati Rice'), _product('p2', 'Chini', price: 4500)],
+        onSaved: (_) {},
+      ));
+      await _pickRajesh(tester);
+      await tester.ensureVisible(find.text('+ Add item'));
+      await tester.tap(find.text('+ Add item'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Item ka naam'), 'Bas');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ActionChip, 'Basmati Rice'));
+      await tester.pumpAndSettle();
+
+      // The item's price is filled in and its unit is fixed.
+      expect(find.widgetWithText(TextField, '110.00'), findsOneWidget);
+      expect(find.textContaining('bechne par stock kam hoga'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, 'Quantity'), '2');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Item jodein'));
+      await tester.pumpAndSettle();
+      expect(find.text('Items mein nahi'), findsNothing);
+
+      await finishAndSave(tester);
+      expect(saleBody!['lines'], [
+        {'description': 'Basmati Rice', 'qty_base': '2.000', 'unit': 'kg', 'unit_price_paise': 11000, 'product_id': 'p1'},
+      ]);
+      expect(productPosts, isEmpty);
+    });
+
+    testWidgets('typing an item\'s exact name links it too', (tester) async {
+      await tester.pumpWidget(_screen(client: server(), products: [_product('p1', 'Basmati Rice')], onSaved: (_) {}));
+      await _pickRajesh(tester);
+      await _addLine(tester, name: '  basmati   rice ', qty: '2', rate: '110');
+      await finishAndSave(tester);
+
+      final line = (saleBody!['lines'] as List).single as Map<String, dynamic>;
+      expect(line['product_id'], 'p1');
+      expect(line['unit'], 'kg', reason: "a linked line is in its item's unit");
+    });
+
+    testWidgets('a new name is added to Items only when the box is ticked', (tester) async {
+      await tester.pumpWidget(_screen(client: server(), products: [_product('p1', 'Basmati Rice')], onSaved: (_) {}));
+      await _pickRajesh(tester);
+      await tester.ensureVisible(find.text('+ Add item'));
+      await tester.tap(find.text('+ Add item'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Item ka naam'), 'Kesar');
+      await tester.enterText(find.widgetWithText(TextField, 'Quantity'), '2');
+      await tester.enterText(find.widgetWithText(TextField, 'Rate (₹)'), '110');
+      await tester.pump();
+      await tester.tap(find.text('Items list mein bhi jodein'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Item jodein'));
+      await tester.pumpAndSettle();
+
+      expect(productPosts, hasLength(1));
+      expect(productPosts.single['name'], 'Kesar');
+      expect(productPosts.single['sale_price_paise'], 11000);
+      expect(productPosts.single['opening_stock_qty'], isNull, reason: 'no stock invented');
+
+      await finishAndSave(tester);
+      expect(((saleBody!['lines'] as List).single as Map)['product_id'], 'p9');
+    });
   });
 }

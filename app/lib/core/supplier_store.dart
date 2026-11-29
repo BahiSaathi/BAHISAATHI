@@ -21,7 +21,7 @@ class Supplier {
   final int balancePaise;
 }
 
-/// Session-local Suppliers list. In-memory only, matching [ItemsStore] and
+/// Session-local Suppliers list (F4 moves suppliers to the server). In-memory only, and
 /// [RecentActivityStore] — no new storage package in this phase.
 class SupplierStore extends ChangeNotifier {
   final List<Supplier> _suppliers = [];

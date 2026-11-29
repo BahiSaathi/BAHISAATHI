@@ -47,6 +47,8 @@ TENANT_TABLES = [
     "sale",
     "payment",
     "sale_line",
+    "product",
+    "stock_movement",
 ]
 
 

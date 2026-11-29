@@ -65,7 +65,11 @@ class BahiPill extends StatelessWidget {
           constraints: BoxConstraints(minHeight: height),
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: dense ? 14 : 22),
-            child: Center(widthFactor: expand ? null : 1, child: child),
+            // heightFactor 1: a pill is its content's height (at least
+            // minHeight), never stretched. Without it, Center fills all the
+            // height it is offered, and an expanded pill in a Scaffold's
+            // bottomNavigationBar swallowed almost the whole screen.
+            child: Center(widthFactor: expand ? null : 1, heightFactor: 1, child: child),
           ),
         ),
       ),

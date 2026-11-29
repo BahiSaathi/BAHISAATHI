@@ -1,33 +1,8 @@
 import 'package:bahisaathi/core/api_client.dart';
-import 'package:bahisaathi/core/items_store.dart';
 import 'package:bahisaathi/core/recent_activity_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('selling an unknown item adds it with negative stock, never blocks the sale', () {
-    final store = ItemsStore();
-    store.recordSale(const [SaleLine(name: 'Mustard Oil', qtyMilli: 3000, unit: 'l', ratePaise: 18000)]);
-
-    final oil = store.findByName('mustard oil');
-    expect(oil, isNotNull);
-    expect(oil!.stockMilli, -3000);
-    expect(oil.stockLabel, '-3  l');
-    expect(oil.unit, 'l');
-    expect(oil.salePricePaise, 18000);
-    // Cost was never entered, so it stays unknown — not zero.
-    expect(oil.purchasePricePaise, isNull);
-  });
-
-  test('selling a known item takes the quantity out of its stock, fractions included', () {
-    final store = ItemsStore();
-    store.add(name: 'Basmati Rice', salePricePaise: 11000, stockMilli: 10000, unit: 'kg');
-    store.recordSale(const [SaleLine(name: 'basmati rice', qtyMilli: 4250, unit: 'kg', ratePaise: 11000)]);
-
-    expect(store.items, hasLength(1));
-    expect(store.findByName('Basmati Rice')!.stockMilli, 5750);
-    expect(store.findByName('Basmati Rice')!.stockLabel, '5.75  kg');
-  });
-
   test('a line total is exact integer paise, half-up at the line', () {
     const whole = SaleLine(name: 'Sugar', qtyMilli: 3000, unit: 'kg', ratePaise: 4550);
     expect(whole.amountPaise, 13650);
@@ -47,6 +22,14 @@ void main() {
     });
     const noUnit = SaleLine(name: 'Pen', qtyMilli: 2000, unit: '', ratePaise: 1000);
     expect(noUnit.toInput().toJson()['unit'], isNull);
+    // A typed line carries no product_id key at all, so its body is exactly
+    // what it was before items existed (and an older request still replays).
+    expect(line.toInput().toJson().containsKey('product_id'), isFalse);
+  });
+
+  test('a line picked from Items carries its product id to the server', () {
+    const picked = SaleLine(name: 'Chawal', qtyMilli: 1500, unit: 'kg', ratePaise: 4000, productId: 'p-1');
+    expect(picked.toInput().toJson()['product_id'], 'p-1');
   });
 
   test('a sale entry is built from the server record, never recomputed', () {

@@ -188,6 +188,84 @@ class LedgerRepository {
   Future<SaleRecord> getSale(String accessToken, String txnId) =>
       _api.getSale(accessToken, txnId);
 
+  // ------------------------------------------------------------ items (F3)
+  // Same caller-owned idempotency-key and frozen-occurredAt contract as the
+  // money writes above.
+
+  Future<List<ProductRecord>> listProducts(String accessToken, {bool includeArchived = false}) =>
+      _api.listProducts(accessToken, includeArchived: includeArchived);
+
+  Future<List<StockMovementRecord>> listMovements(String accessToken, String productId) =>
+      _api.listMovements(accessToken, productId);
+
+  Future<ProductRecord> createProduct({
+    required String accessToken,
+    required String name,
+    required String unit,
+    required int salePricePaise,
+    int? purchasePricePaise,
+    String? lowStockQty,
+    String? openingStockQty,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createProduct(
+      accessToken: accessToken,
+      name: name,
+      unit: unit,
+      salePricePaise: salePricePaise,
+      purchasePricePaise: purchasePricePaise,
+      lowStockQty: lowStockQty,
+      openingStockQty: openingStockQty,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<ProductRecord> updateProduct({
+    required String accessToken,
+    required String productId,
+    required Map<String, Object?> changes,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.updateProduct(
+      accessToken: accessToken,
+      productId: productId,
+      changes: changes,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<(StockMovementRecord, ProductRecord)> adjustStock({
+    required String accessToken,
+    required String productId,
+    required String reason,
+    String? qty,
+    String? countedQty,
+    String? note,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.adjustStock(
+      accessToken: accessToken,
+      productId: productId,
+      reason: reason,
+      qty: qty,
+      countedQty: countedQty,
+      note: note,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
   Future<DashboardSummary> dashboardSummary(
     String accessToken,
     String businessDate,

@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/auth_repository.dart';
 import '../core/business_profile_store.dart';
-import '../core/items_store.dart';
 import '../core/ledger_repository.dart';
 import '../core/recent_activity_store.dart';
 import '../core/supplier_store.dart';
@@ -66,7 +65,6 @@ class _AppShellState extends State<AppShell> {
   // switching tabs never loses anything; deliberately not persisted (no new
   // storage package in this UI-first phase).
   final RecentActivityStore _activity = RecentActivityStore();
-  final ItemsStore _items = ItemsStore();
   final SupplierStore _suppliers = SupplierStore();
   final BusinessProfileStore _profile = BusinessProfileStore();
 
@@ -76,12 +74,24 @@ class _AppShellState extends State<AppShell> {
 
   bool _tutorialSeen = false;
 
+  /// From the signed-in session, to label owner-only item actions for a
+  /// helper. Presentation only: the server enforces the same rule (D-049).
+  final ValueNotifier<bool> _isOwner = ValueNotifier(false);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.authRepository.currentSession().then((session) {
+      if (mounted) _isOwner.value = session?.role == 'OWNER';
+    });
+  }
+
   @override
   void dispose() {
     _tab.dispose();
     _dataVersion.dispose();
     _activity.dispose();
-    _items.dispose();
+    _isOwner.dispose();
     _suppliers.dispose();
     _profile.dispose();
     super.dispose();
@@ -187,7 +197,6 @@ class _AppShellState extends State<AppShell> {
     return NewSaleScreen(
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
-      itemsStore: _items,
       voiceFallbackNote: voiceFallbackNote,
       onDataChanged: _changed,
       onSaved: (entry) {
@@ -349,7 +358,16 @@ class _AppShellState extends State<AppShell> {
         onOpenSale: _openSale,
         onSaleReport: _openSaleReport,
       ),
-      ItemsScreen(itemsStore: _items),
+      ValueListenableBuilder<bool>(
+        valueListenable: _isOwner,
+        builder: (context, isOwner, _) => ItemsScreen(
+          ledgerRepository: widget.ledgerRepository,
+          accessToken: widget.accessToken,
+          dataVersion: _dataVersion,
+          isOwner: isOwner,
+          onDataChanged: _changed,
+        ),
+      ),
       MoreTab(
         profile: _profile,
         onBusinessDetails: () => showBusinessDetailsSheet(context, _profile),

@@ -283,6 +283,9 @@ class SaleLineIn(Strict):
     qty_base: str = Field(min_length=1, max_length=24)
     unit: str | None = Field(default=None, max_length=16)
     unit_price_paise: int
+    # Set when the line is an item from Items: the sale then takes it out of stock (F3).
+    # Absent for a typed, amount-only line (owner decision D-049).
+    product_id: uuid.UUID | None = None
 
     @field_validator("unit_price_paise")
     @classmethod
@@ -315,6 +318,7 @@ class CreateSaleIn(Strict):
 
 class SaleLineOut(Strict):
     seq: int
+    product_id: uuid.UUID | None
     description: str
     qty_base: str
     unit: str | None
@@ -367,3 +371,76 @@ class SaleOut(SaleSummaryOut):
     lines: list[SaleLineOut]
     # The customer's udhaar after this sale; null for a walk-in cash sale.
     customer_balance_paise: int | None
+
+
+# ------------------------------------------------------------------ items and stock (F3)
+
+
+class CreateProductIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    unit: str = Field(default="", max_length=16)
+    sale_price_paise: int
+    # Reference only until F4's costing; absent/null means unknown, never zero.
+    purchase_price_paise: int | None = None
+    # Decimal strings in the item's own unit, never JSON numbers.
+    low_stock_qty: str | None = Field(default=None, max_length=24)
+    opening_stock_qty: str | None = Field(default=None, max_length=24)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class UpdateProductIn(Strict):
+    """Only the fields present are changed; an explicit null clears an optional one."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    unit: str | None = Field(default=None, max_length=16)
+    sale_price_paise: int | None = None
+    purchase_price_paise: int | None = None
+    low_stock_qty: str | None = Field(default=None, max_length=24)
+    archived: bool | None = None
+
+
+class ProductOut(Strict):
+    id: uuid.UUID
+    name: str
+    unit: str
+    sale_price_paise: int
+    purchase_price_paise: int | None
+    low_stock_qty: str | None
+    # Stock on hand in the item's unit, as a decimal string: SUM of its movements.
+    stock_qty: str
+    is_negative: bool
+    is_low: bool
+    archived: bool
+    created_at: str
+    updated_at: str
+
+
+class StockAdjustmentIn(Strict):
+    # DAMAGE: `qty` lost (positive). CORRECTION: `counted_qty`, what was physically counted.
+    reason: str
+    qty: str | None = Field(default=None, max_length=24)
+    counted_qty: str | None = Field(default=None, max_length=24)
+    note: str | None = Field(default=None, max_length=500)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class StockMovementOut(Strict):
+    id: uuid.UUID
+    txn_id: uuid.UUID
+    reason: str
+    # Signed, in the item's unit: + received, - issued.
+    qty_base: str
+    unit_cost_paise: int | None
+    note: str | None
+    business_date: dt.date
+    occurred_at: str
+    recorded_at: str
+
+
+class StockAdjustmentOut(Strict):
+    movement: StockMovementOut
+    product: ProductOut

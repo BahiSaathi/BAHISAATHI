@@ -2,11 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/business_date.dart';
-import '../core/items_store.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
+import '../core/units.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui_kit.dart';
 
@@ -77,7 +77,8 @@ class _PendingSale {
           lines[i].name == other.lines[i].name &&
               lines[i].qtyMilli == other.lines[i].qtyMilli &&
               lines[i].unit == other.lines[i].unit &&
-              lines[i].ratePaise == other.lines[i].ratePaise,
+              lines[i].ratePaise == other.lines[i].ratePaise &&
+              lines[i].productId == other.lines[i].productId,
       ].every((same) => same) &&
       discountPaise == other.discountPaise &&
       chargePaise == other.chargePaise &&
@@ -103,7 +104,6 @@ class NewSaleScreen extends StatefulWidget {
     super.key,
     required this.ledgerRepository,
     required this.accessToken,
-    required this.itemsStore,
     required this.onSaved,
     required this.onBack,
     this.onDataChanged,
@@ -112,7 +112,6 @@ class NewSaleScreen extends StatefulWidget {
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
-  final ItemsStore itemsStore;
 
   /// Called once the server has confirmed the sale, with the sale exactly as
   /// the server stored it (bill number, amounts and lines all the server's).
@@ -142,6 +141,10 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   late final Future<List<CustomerSummary>> _customers =
       widget.ledgerRepository.listCustomers(widget.accessToken);
+
+  /// Items from the server, for the line editor's suggestions (F3).
+  late final Future<List<ProductRecord>> _products =
+      widget.ledgerRepository.listProducts(widget.accessToken);
 
   CustomerSummary? _party;
   bool _showPhone = false;
@@ -258,7 +261,9 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
       context: context,
       isScrollControlled: true,
       builder: (_) => _LineEditorSheet(
-        itemsStore: widget.itemsStore,
+        products: _products,
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
         initial: index == null ? null : _lines[index],
       ),
     );
@@ -375,9 +380,7 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
       );
     }
 
-    // The local Items list is a session convenience (no inventory backend
-    // yet); it only follows a sale the server has confirmed.
-    widget.itemsStore.recordSale(pending.lines);
+    // Item stock was taken out by the server in the same transaction (F3).
     return ActivityEntry.fromSale(sale);
   }
 
@@ -624,7 +627,8 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   Widget _lineRow(int index) {
     final line = _lines[index];
-    final isNew = widget.itemsStore.findByName(line.name) == null;
+    // A typed line is amount-only: it does not touch any item's stock (D-049).
+    final typed = line.productId == null;
     return Dismissible(
       key: ObjectKey(line),
       direction: DismissDirection.endToStart,
@@ -653,7 +657,7 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(line.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                        if (isNew) const BahiChip('New item', dot: true),
+                        if (typed) const BahiChip('Items mein nahi', color: BahiColors.muted),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -890,17 +894,33 @@ class _HeaderPill extends StatelessWidget {
   }
 }
 
-/// Add / edit one bill line: name (with suggestions from the Items list),
-/// quantity (up to 3 decimals, held as milli-units), unit, rate.
+/// Add / edit one bill line: name, quantity (up to 3 decimals, held as
+/// milli-units), unit, rate.
+///
+/// Items come from the server (F3). Picking one links the line to it: the
+/// unit is the item's own (the stock is counted in it, D-049) and the rate
+/// starts at its price, and the sale takes it out of stock. A typed name that
+/// exactly matches an item links to it too. Anything else stays an
+/// amount-only line — no item is ever created silently; "Items list mein bhi
+/// jodein" creates one only when the shopkeeper ticks it.
 class _LineEditorSheet extends StatefulWidget {
-  const _LineEditorSheet({required this.itemsStore, this.initial});
+  const _LineEditorSheet({
+    required this.products,
+    required this.ledgerRepository,
+    required this.accessToken,
+    this.initial,
+  });
 
-  final ItemsStore itemsStore;
+  final Future<List<ProductRecord>> products;
+  final LedgerRepository ledgerRepository;
+  final String accessToken;
   final SaleLine? initial;
 
   @override
   State<_LineEditorSheet> createState() => _LineEditorSheetState();
 }
+
+String _normalisedName(String name) => name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
 class _LineEditorSheetState extends State<_LineEditorSheet> {
   late final _name = TextEditingController(text: widget.initial?.name);
@@ -913,6 +933,36 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
   late String _unit = widget.initial?.unit ?? '';
   String? _error;
 
+  List<ProductRecord> _products = const [];
+  bool _productsFailed = false;
+
+  /// The item this line is linked to, if any.
+  ProductRecord? _linked;
+  late String? _linkedId = widget.initial?.productId;
+  bool _addToItems = false;
+  bool _creating = false;
+
+  // Frozen per "add to Items" attempt, reused on retry of the same item.
+  String? _createKey;
+  String? _createFor;
+  DateTime? _createAt;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.products.then((list) {
+      if (!mounted) return;
+      setState(() {
+        _products = list;
+        if (_linkedId != null) {
+          _linked = list.where((p) => p.id == _linkedId).firstOrNull;
+        }
+      });
+    }, onError: (Object _) {
+      if (mounted) setState(() => _productsFailed = true);
+    });
+  }
+
   @override
   void dispose() {
     _name.dispose();
@@ -921,15 +971,30 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
     super.dispose();
   }
 
-  void _pickItem(String name) {
-    final item = widget.itemsStore.findByName(name);
+  void _link(ProductRecord p) {
     setState(() {
-      _name.text = name;
-      if (item != null) {
-        _unit = item.unit;
-        _rate.text = formatPaiseAsRupees(item.salePricePaise);
+      _linked = p;
+      _linkedId = p.id;
+      _name.text = p.name;
+      _unit = p.unit;
+      _rate.text = formatPaiseAsRupees(p.salePricePaise);
+      _addToItems = false;
+      _error = null;
+    });
+  }
+
+  void _onNameChanged(String value) {
+    setState(() {
+      if (_linkedId != null && _normalisedName(value) != _normalisedName(_linked?.name ?? '')) {
+        _linked = null;
+        _linkedId = null;
       }
     });
+  }
+
+  ProductRecord? _exactMatch(String name) {
+    final key = _normalisedName(name);
+    return _products.where((p) => _normalisedName(p.name) == key).firstOrNull;
   }
 
   int? _qtyMilli() {
@@ -957,38 +1022,90 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final name = _name.text.trim();
     final qty = _qtyMilli();
     final rate = _ratePaise();
+    String? error;
     if (name.isEmpty) {
-      setState(() => _error = 'Item ka naam likhein');
+      error = 'Item ka naam likhein';
     } else if (name.length > 200) {
-      setState(() => _error = 'Item ka naam 200 akshar se chhota rakhein');
+      error = 'Item ka naam 200 akshar se chhota rakhein';
     } else if (qty == null || qty <= 0) {
-      setState(() => _error = 'Quantity sahi likhein, jaise 2 ya 1.5 (3 decimal tak)');
+      error = 'Quantity sahi likhein, jaise 2 ya 1.5 (3 decimal tak)';
     } else if (rate == null || rate <= 0) {
-      setState(() => _error = 'Sahi rate likhein, jaise 110 ya 110.50');
+      error = 'Sahi rate likhein, jaise 110 ya 110.50';
     } else if (_amount(qty, rate) == null) {
-      setState(() => _error = 'Quantity × rate bahut bada hai');
-    } else {
-      Navigator.pop(context, SaleLine(name: name, qtyMilli: qty, unit: _unit, ratePaise: rate));
+      error = 'Quantity × rate bahut bada hai';
     }
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+
+    var linked = _linked ?? _exactMatch(name);
+    if (linked == null && _addToItems) {
+      linked = await _createItem(name, rate!);
+      if (linked == null) return; // the error is already on screen
+    }
+    if (!mounted) return;
+    Navigator.pop(
+      context,
+      SaleLine(
+        name: name,
+        qtyMilli: qty!,
+        // A linked line is always in its item's unit.
+        unit: linked?.unit ?? _unit,
+        ratePaise: rate!,
+        productId: linked?.id ?? _linkedId,
+      ),
+    );
+  }
+
+  /// Adds the typed item to Items (no opening stock) — only when asked to.
+  Future<ProductRecord?> _createItem(String name, int rate) async {
+    final identity = '$name|$_unit|$rate';
+    if (_createFor != identity) {
+      _createFor = identity;
+      _createKey = newIdempotencyKey();
+      _createAt = DateTime.now();
+    }
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
+    try {
+      return await widget.ledgerRepository.createProduct(
+        accessToken: widget.accessToken,
+        name: name,
+        unit: _unit,
+        salePricePaise: rate,
+        occurredAt: _createAt!,
+        businessDate: businessDateNowIst(),
+        idempotencyKey: _createKey!,
+      );
+    } on ApiException catch (e) {
+      setState(() => _error = e.details['reason'] == 'duplicate' ? 'Is naam ka item pehle se hai' : e.messageHi);
+    } catch (_) {
+      setState(() => _error = 'Item Items list mein nahi jud paya. Dobara koshish karein.');
+    } finally {
+      if (mounted) setState(() => _creating = false);
+    }
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
-    final query = _name.text.trim().toLowerCase();
-    final suggestions = query.isEmpty
-        ? const <String>[]
-        : widget.itemsStore.items
-            .where((i) => i.name.toLowerCase().contains(query) && i.name.toLowerCase() != query)
-            .map((i) => i.name)
-            .take(4)
-            .toList();
+    final query = _normalisedName(_name.text);
+    final suggestions = query.isEmpty || _linkedId != null
+        ? const <ProductRecord>[]
+        : _products.where((p) => _normalisedName(p.name).contains(query)).take(4).toList();
+    final exact = _linkedId == null && query.isNotEmpty ? _exactMatch(_name.text) : null;
+    final linked = _linked ?? exact;
     final qty = _qtyMilli();
     final rate = _ratePaise();
     final amount = (qty == null || rate == null || qty < 0 || rate < 0) ? null : _amount(qty, rate);
+    final unitLocked = linked != null || _linkedId != null;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -1006,15 +1123,42 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
               controller: _name,
               autofocus: widget.initial == null,
               textCapitalization: TextCapitalization.words,
-              onChanged: (_) => setState(() {}),
+              onChanged: _onNameChanged,
               decoration: const InputDecoration(labelText: 'Item ka naam'),
             ),
             if (suggestions.isNotEmpty)
               Wrap(
                 spacing: 8,
                 children: [
-                  for (final s in suggestions) ActionChip(label: Text(s), onPressed: () => _pickItem(s)),
+                  for (final p in suggestions) ActionChip(label: Text(p.name), onPressed: () => _link(p)),
                 ],
+              ),
+            if (_productsFailed)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text('Items load nahi hue — naam likh kar bech sakte hain.',
+                    style: TextStyle(fontSize: 13, color: BahiColors.muted)),
+              ),
+            if (linked != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Items se · stock ${formatQuantity(decimalStringToMilli(linked.stockQty))}'
+                  '${linked.unit.isEmpty ? '' : ' ${linked.unit}'} · bechne par stock kam hoga',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: linked.isNegative ? BahiColors.moneyOut : BahiColors.brand,
+                  ),
+                ),
+              )
+            else if (query.isNotEmpty && !_productsFailed)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _addToItems,
+                onChanged: (v) => setState(() => _addToItems = v ?? false),
+                title: const Text('Items list mein bhi jodein'),
+                subtitle: const Text('Na jodein to yeh sirf bill ki line rahegi, stock par asar nahi'),
               ),
             const SizedBox(height: BahiSpacing.md),
             Row(
@@ -1030,12 +1174,13 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                 const SizedBox(width: BahiSpacing.sm),
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    initialValue: _unit,
+                    key: ValueKey('unit-${linked?.id}'),
+                    initialValue: linked?.unit ?? _unit,
                     decoration: const InputDecoration(labelText: 'Unit'),
                     items: [
                       for (final u in kUnitOptions) DropdownMenuItem(value: u, child: Text(unitDisplayName(u))),
                     ],
-                    onChanged: (u) => setState(() => _unit = u ?? ''),
+                    onChanged: unitLocked ? null : (u) => setState(() => _unit = u ?? ''),
                   ),
                 ),
               ],
@@ -1060,8 +1205,14 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
             const SizedBox(height: BahiSpacing.md),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
-              onPressed: _submit,
-              child: Text(widget.initial == null ? 'Item jodein' : 'Update karein'),
+              onPressed: _creating ? null : _submit,
+              child: _creating
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : Text(widget.initial == null ? 'Item jodein' : 'Update karein'),
             ),
           ],
         ),
