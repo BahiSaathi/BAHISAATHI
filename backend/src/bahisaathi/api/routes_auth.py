@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from bahisaathi.api import schemas as s
@@ -28,7 +29,7 @@ from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.security import ACCESS_TOKEN_TTL_S
 from bahisaathi.db.base import utcnow
 from bahisaathi.db.session import tenant_session
-from bahisaathi.tenancy.models import Device
+from bahisaathi.tenancy.models import AssertionNonce, Device
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
@@ -151,8 +152,29 @@ async def refresh(
                 ErrorCode.DEVICE_ASSERTION_INVALID, details={"reason": str(exc)}
             ) from exc
 
+        # Single-use nonce, as for every signed write: a captured renewal request
+        # cannot be replayed (which would otherwise look like a lost response).
+        if len(nonce) > 64:
+            raise AppError(
+                ErrorCode.DEVICE_ASSERTION_INVALID, details={"reason": "nonce_too_long"}
+            )
+        recorded = db.execute(
+            pg_insert(AssertionNonce)
+            .values(tenant_id=tenant_id, nonce=nonce, device_id=device_id)
+            .on_conflict_do_nothing()
+            .returning(AssertionNonce.nonce)
+        ).scalar_one_or_none()
+        if recorded is None:
+            raise AppError(
+                ErrorCode.DEVICE_ASSERTION_INVALID, details={"reason": "nonce_replayed"}
+            )
+
         access, new_refresh = auth_service.refresh_tokens(
-            db, settings, tenant_id=tenant_id, raw_refresh=payload.refresh_token
+            db,
+            settings,
+            tenant_id=tenant_id,
+            raw_refresh=payload.refresh_token,
+            device_id=device_id,
         )
         device.last_sync_at = utcnow()
         return s.RefreshOut(

@@ -23,6 +23,9 @@ class LedgerRepository {
   /// money-writing call below needs to sign with it too.
   final SecureStorage _storage;
 
+  /// Where every request's access token comes from once signed in (F7.2).
+  set tokenSource(AccessTokenSource? source) => _api.tokenSource = source;
+
   Future<List<CustomerSummary>> listCustomers(String accessToken) =>
       _api.listCustomers(accessToken);
 

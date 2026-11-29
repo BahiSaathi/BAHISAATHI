@@ -32,6 +32,8 @@ class AuditAction:
     OTP_FAILED = "OTP_FAILED"
     TOKEN_REFRESHED = "TOKEN_REFRESHED"
     REFRESH_REUSE_DETECTED = "REFRESH_REUSE_DETECTED"
+    # A replaced token re-presented within the grace window (lost renewal response, F7.2).
+    REFRESH_GRACE_REISSUED = "REFRESH_GRACE_REISSUED"
     DEVICE_REGISTERED = "DEVICE_REGISTERED"
     DEVICE_REVOKED = "DEVICE_REVOKED"
     PIN_SET = "PIN_SET"

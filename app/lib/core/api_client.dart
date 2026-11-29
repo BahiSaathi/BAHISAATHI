@@ -79,6 +79,32 @@ class ApiException implements Exception {
   String toString() => 'ApiException($code: $messageEn)';
 }
 
+/// The signed-in session is over: the server refused to renew it (expired,
+/// revoked, theft detected) or revoked this device. The app has already
+/// signed out locally by the time this is thrown (F7.2).
+class SessionEndedException implements Exception {
+  const SessionEndedException(this.reason);
+  final String reason;
+
+  @override
+  String toString() => 'SessionEndedException($reason)';
+}
+
+/// Where an authenticated request gets its access token (F7.2). Implemented
+/// by `SessionManager`; tests may supply their own. When none is attached the
+/// client sends exactly the token it was given, as before.
+abstract interface class AccessTokenSource {
+  /// The token to send now — renewed first if it is about to expire.
+  Future<String> currentToken(String fallback);
+
+  /// [rejected] was refused as expired: a renewed token (one shared renewal
+  /// for every caller), or [SessionEndedException] if the session is over.
+  Future<String> renewAfterRejection(String rejected);
+
+  /// The server revoked this device: sign out locally.
+  Future<void> endSession(String reason);
+}
+
 /// Raised when the server's response could not even be parsed as the
 /// expected shape — a genuinely unexpected failure, not a modelled one.
 class ApiProtocolException implements Exception {
@@ -876,7 +902,53 @@ class BahiApiClient {
   final http.Client _client;
   final String _baseUrl;
 
+  /// Attached once signed in (F7.2); see [_authed].
+  AccessTokenSource? tokenSource;
+
   Uri _uri(String path) => Uri.parse('$_baseUrl$path');
+
+  /// Every authenticated request goes through here (F7.2).
+  ///
+  /// [send] builds and sends the request for a given token — including, for a
+  /// signed write, a FRESH device signature and nonce on each call, over the
+  /// same body (so the same idempotency key). The token comes from
+  /// [tokenSource] when one is attached, not from the caller's copy, which
+  /// may be long expired.
+  ///
+  /// The one automatic resend: a 401 `AUTH_INVALID`, which the server returns
+  /// while checking the token — before it reads the body or writes anything —
+  /// so the request did not happen. It is renewed (one shared renewal) and
+  /// sent once more. Nothing else is ever resent: a timeout or dropped
+  /// connection may have reached the server, and only the screen's own
+  /// same-key retry may decide to send that again. A 403 `DEVICE_REVOKED`
+  /// ends the session.
+  Future<http.Response> _authed(
+    String? accessToken,
+    Future<http.Response> Function(String? token) send,
+  ) async {
+    final source = tokenSource;
+    if (accessToken == null || source == null) return send(accessToken);
+    var token = await source.currentToken(accessToken);
+    var response = await send(token);
+    if (_errorCode(response, 401) == 'AUTH_INVALID') {
+      token = await source.renewAfterRejection(token);
+      response = await send(token);
+    }
+    if (_errorCode(response, 403) == 'DEVICE_REVOKED') {
+      await source.endSession('device_revoked');
+      throw const SessionEndedException('device_revoked');
+    }
+    return response;
+  }
+
+  static String? _errorCode(http.Response response, int status) {
+    if (response.statusCode != status) return null;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map && decoded['error'] is Map) return (decoded['error'] as Map)['code'] as String?;
+    } catch (_) {}
+    return null;
+  }
 
   Future<OtpRequestResult> requestOtp(String phone) async {
     final body = await _postJson('/v1/auth/otp/request', {'phone': phone});
@@ -1253,14 +1325,17 @@ class BahiApiClient {
   }) async {
     final path = '/v1/products/$productId';
     final bodyBytes = Uint8List.fromList(utf8.encode(jsonEncode(changes)));
-    final response = await _client.patch(
-      _uri(path),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $accessToken',
-        ...deviceKeyPair.signRequest(method: 'PATCH', path: path, body: bodyBytes),
-      },
-      body: bodyBytes,
+    final response = await _authed(
+      accessToken,
+      (token) => _client.patch(
+        _uri(path),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          ...deviceKeyPair.signRequest(method: 'PATCH', path: path, body: bodyBytes),
+        },
+        body: bodyBytes,
+      ),
     );
     return ProductRecord.fromJson(_decodeOrThrow(response));
   }
@@ -1522,11 +1597,12 @@ class BahiApiClient {
     String path, {
     String? accessToken,
   }) async {
-    final response = await _client.get(
-      _uri(path),
-      headers: {
-        if (accessToken != null) 'Authorization': 'Bearer $accessToken',
-      },
+    final response = await _authed(
+      accessToken,
+      (token) => _client.get(
+        _uri(path),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      ),
     );
     return _decodeOrThrow(response);
   }
@@ -1546,16 +1622,17 @@ class BahiApiClient {
     DeviceKeyPair? deviceKeyPair,
   }) async {
     final bodyBytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      if (accessToken != null) 'Authorization': 'Bearer $accessToken',
-    };
-    if (deviceKeyPair != null) {
-      headers.addAll(
-        deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
-      );
-    }
-    final response = await _client.post(_uri(path), headers: headers, body: bodyBytes);
+    final response = await _authed(accessToken, (token) {
+      // Built per attempt: a resend carries a fresh signature and nonce over
+      // the very same bytes.
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        if (token != null) 'Authorization': 'Bearer $token',
+        if (deviceKeyPair != null)
+          ...deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
+      };
+      return _client.post(_uri(path), headers: headers, body: bodyBytes);
+    });
     return _decodeOrThrow(response, expectedStatus: expectedStatus, alsoAccept: alsoAccept);
   }
 
@@ -1566,11 +1643,12 @@ class BahiApiClient {
     String path, {
     String? accessToken,
   }) async {
-    final response = await _client.get(
-      _uri(path),
-      headers: {
-        if (accessToken != null) 'Authorization': 'Bearer $accessToken',
-      },
+    final response = await _authed(
+      accessToken,
+      (token) => _client.get(
+        _uri(path),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      ),
     );
     final decoded = _decodeBodyOrThrow(response);
     if (decoded is! List) {

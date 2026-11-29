@@ -8,6 +8,54 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ## F7 Security hardening — 30 November 2026
 
+### D-055 F7.2 Session lifecycle: shared renewal, safe resend, lost-response grace — **Accepted** (owner's decision on the grace), awaiting commit approval
+- **Lost renewal response: one-time 60-second grace** (owner). A refresh token that was
+  already replaced may be re-presented ONCE, by its own device (verified signature),
+  within `REFRESH_REUSE_GRACE_S` = 60 s of being replaced, while its replacement has
+  never been used: the unused replacement is revoked and a fresh pair issued (next
+  generation, so the grace cannot repeat), audited `REFRESH_GRACE_REISSUED`. Every other
+  re-presentation of a replaced token still revokes the whole family (theft). Two strict-
+  policy tests were rewritten to the new policy; each theft case keeps its own test
+  (replacement used, after 60 s, a second grace, another device).
+- Holes closed (mine, security fixes): a refresh token is renewed only by the device it
+  was issued to — one presented by another enrolled device of the shop is treated as
+  leaked and its family revoked (`device_mismatch`); the renewal route now records its
+  signature nonce (single-use), so a captured renewal request cannot be replayed (which
+  would otherwise look like a lost response).
+- App: every authenticated request goes through one sender (`BahiApiClient._authed`)
+  with its token from `SessionManager`: renewed proactively within 60 s of expiry, and
+  shared — one renewal in flight for every caller (two renewals with one token look like
+  theft to the server). The ONLY automatic resend is after 401 `AUTH_INVALID`, which the
+  server returns while checking the token, before anything is read or written; the
+  resend is rebuilt and re-signed (fresh nonce) over the same bytes, so the same
+  idempotency key. A dropped connection or timeout is never resent automatically — only
+  the screen's own same-key retry may do that. 403 `DEVICE_REVOKED` ends the session.
+- Only a server refusal of the renewal (`AUTH_INVALID`, `DEVICE_REVOKED`,
+  `DEVICE_UNKNOWN`, `FORBIDDEN`) ends a session and clears storage. No network, a server
+  error, or a bad device signature (often a wrong phone clock) keeps it. Fixes a real bug:
+  a cold start without internet used to sign out AND wipe the device key, so the next
+  sign-in registered a new device; it now shows "Server se jud nahi paaye" with a retry
+  and keeps both. A session that ends mid-use says so; a cold start that must sign in
+  again opens at Welcome as before.
+- **Independent review (separate reviewer agent, 30 Nov 2026): no critical or high
+  findings.** Fixed: (M1) a renewal still in flight could save the old session back after a
+  sign-out or a new sign-in, leaving the phone permanently stuck — `refreshSession` now
+  saves only over the very session it renewed, never creates a device key (a session with
+  no key is over), and `SessionManager` drops any renewal started before a reset/sign-in
+  (epoch guard); (M2) the offline screen had no way out — it now names a wrong phone clock
+  and always offers "Sign out karke dobara sign in karein"; (M3) with no timeout a lost
+  renewal response could take minutes to fail, missing the 60 s grace — renewal now times
+  out at 20 s and is retried once, promptly; (M4, latent) renewal is refused if the device
+  now belongs to another user (profile switch), so it can never silently bring the owner
+  back; (L5) the whole token family is locked in one order before any decision, so theft,
+  grace and renewal cannot deadlock; (L6) audit rows record the presenting device and what
+  a grace discarded; (L9) a session end always reaches the UI even if clearing storage
+  fails. Each fix has a test that fails without it.
+  **Deferred:** (L7) a unique `(tenant_id, family_id, generation)` constraint needs a
+  migration — with F7.5's. **For the owner (L8, pre-existing):** `max_offline_days` is
+  checked only on access tokens, so a renewal (which any device does after 15 minutes)
+  bypasses it; whether a long-offline device must re-authenticate is a policy decision.
+
 ### D-054 F7.1 Least privilege for the application role — **Accepted** (D-053), awaiting commit approval
 Migration `0011_least_privilege` (privileges only — no table, column, row or policy
 changes): REVOKE DELETE on the nine tables that had it (app_user, assertion_nonce,

@@ -100,6 +100,13 @@ class SecureStorage {
     return generated;
   }
 
+  /// This device's keypair if one exists — never creates one. A renewal uses
+  /// this: a session with no key can only have been signed out (F7.2 review).
+  Future<DeviceKeyPair?> loadDeviceKeyPair() async {
+    final saved = await readDevicePrivateScalar();
+    return saved == null ? null : DeviceKeyPair.fromPrivateScalarHex(saved);
+  }
+
   Future<void> saveSession(StoredSession session) async {
     await _store.write(_kAccessToken, session.accessToken);
     await _store.write(_kRefreshToken, session.refreshToken);

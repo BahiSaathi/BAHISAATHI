@@ -3,8 +3,13 @@
 /// shop. Everything about *how* sign-in works lives here, once.
 library;
 
+import 'dart:async';
+
 import 'api_client.dart';
 import 'secure_storage.dart';
+
+/// How long a token renewal may take before it counts as a lost response.
+const kRenewalTimeout = Duration(seconds: 20);
 
 class AuthRepository {
   AuthRepository({
@@ -15,6 +20,9 @@ class AuthRepository {
 
   final BahiApiClient _api;
   final SecureStorage _storage;
+
+  /// Where authenticated requests (bootstrap, devices) get their token (F7.2).
+  set tokenSource(AccessTokenSource? source) => _api.tokenSource = source;
 
   Future<OtpRequestResult> requestOtp(String phone) => _api.requestOtp(phone);
 
@@ -91,13 +99,27 @@ class AuthRepository {
     if (session == null) {
       throw StateError('refreshSession called with no saved session');
     }
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    final result = await _api.refresh(
-      refreshToken: session.refreshToken,
-      deviceId: session.deviceId,
-      tenantId: session.tenantId,
-      deviceKeyPair: keyPair,
-    );
+    // Never create a key here: a session whose key is gone was signed out, and
+    // a new key could only produce signatures the server rejects forever.
+    final keyPair = await _storage.loadDeviceKeyPair();
+    if (keyPair == null) throw const SessionEndedException('device_key_missing');
+    // Bounded, so a dropped response fails fast enough for one prompt retry to
+    // land inside the server's 60 s lost-response grace (F7.2 review).
+    final result = await _api
+        .refresh(
+          refreshToken: session.refreshToken,
+          deviceId: session.deviceId,
+          tenantId: session.tenantId,
+          deviceKeyPair: keyPair,
+        )
+        .timeout(kRenewalTimeout);
+    // Save only over the very session that was renewed: if the user signed out
+    // or signed in again meanwhile, this late result must not resurrect the
+    // old session over theirs (F7.2 review).
+    final now = await _storage.readSession();
+    if (now == null || now.refreshToken != session.refreshToken) {
+      throw const SessionEndedException('superseded');
+    }
     final updated = StoredSession(
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,

@@ -13,14 +13,49 @@ Updated: 29 November 2026
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
 | F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
 | F6 Business details on the server (D-052) | **Done, approved, independently reviewed, on hosted (`0010`)** | `70b4a32` |
-| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 tested locally and independently reviewed (D-054); awaiting commit approval** (one commit per step; `0011` local only, hosted at `0010`) | — |
+| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 reviewed, tested locally, awaiting commit approval (D-055); F7.3–F7.5 not started** (one commit per step) | `ee006c3` (F7.1) |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
 | F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F6 "Business details" — APPROVED, committed `70b4a32`, on hosted
+## Latest: F7.2 "Session lifecycle" — reviewed, awaiting commit approval
+
+After the independent review (no critical/high; M1–M4, L5, L6, L9 fixed — D-055): backend
+**534 passed, 1 skipped**, Flutter **167/167**; 18/18 mutation checks caught across the
+build and the review fixes.
+
+Before the review:
+
+No migration (server code only). Verified (30 Nov 2026): backend **530 passed, 1 skipped**
+(+6 `tests/test_session.py` over HTTP, grace/theft/device tests in `test_auth.py`); Flutter
+**160/160** (+11 `session_manager_test.dart`, +1 offline cold start); 11/11 mutation checks
+caught (server: device check, nonce record, grace conditions ×3; app: shared renewal, resend
+scope, cold-start sign-out, bad-signature sign-out, already-renewed shortcut, proactive
+renewal). Emulator against a dev-only server issuing 2-minute tokens (verified exp−iat =
+120 s): after expiry two requests made exactly one renewal and both returned 200; airplane-
+mode cold start showed the offline screen, and retry resumed the same session with no new
+device registered (3 → 3).
+
+## F7.1 "Least privilege" — APPROVED, committed `ee006c3`, on hosted (`0011`)
+
+**Hosted at `0011_least_privilege` (30 Nov 2026)**, owner-authorised: read-only pre-flight
+(project ref, revision `0010`, grant matrix exactly the expected pre-0011 state, effective
+privileges = listed ones, every grant made by `postgres` — the migrating role — no column
+or PUBLIC grants, no role memberships, no elevated attributes); offline SQL = 15 REVOKEs +
+the check block + the version bump; `pg_dump` backup
+`C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0011_20261130-001358.sql` (sha256
+`49531129…ce0048`) restored with 0 errors and identical counts, hosted's 29 app-role
+GRANT lines (from a read-only schema-only dump) applied to the copy so the rehearsal ran on
+hosted's exact grants; matrix verified before and after the rehearsal; copy dropped; only
+`alembic upgrade 0011_least_privilege` run. Post-check: matrix exactly the expected state,
+no effective DELETE/TRUNCATE/TRIGGER/REFERENCES anywhere, no column/PUBLIC grants, no
+memberships. Hosted smoke via commit `ee006c3`: F3 21/21, F4 21/21, F5 24/24, F6 16/16,
+signed token renewal + reuse detection 4/4; server log 124 requests, 0 permission denied,
+0 5xx, every 4xx one a test expected. Pre-existing rows unchanged (17/22/47/9/2/19).
+
+## F6 "Business details" — APPROVED, committed `70b4a32`, on hosted
 
 **Hosted at `0010_business_profile` (29 Nov 2026)**, owner-authorised: read-only pre-flight
 (project ref, revision `0009`, 15 shops, names fit and non-blank, every txn balances, no

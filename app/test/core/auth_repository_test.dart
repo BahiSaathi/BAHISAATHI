@@ -39,6 +39,14 @@ const _seedSession = StoredSession(
   seqPrefix: 'A',
 );
 
+/// A saved session as sign-in leaves it: the device key is created at sign-in,
+/// before the session is saved, so a real saved session always has one.
+Future<void> _seed(FakeKeyValueStore store) async {
+  final storage = SecureStorage(store: store);
+  await storage.loadOrCreateDeviceKeyPair();
+  await storage.saveSession(_seedSession);
+}
+
 AuthRepository _authRepository(http.Client client, FakeKeyValueStore store) {
   return AuthRepository(
     apiClient: BahiApiClient(client: client, baseUrl: kApiBaseUrl),
@@ -58,7 +66,7 @@ void main() {
 
     test('returns a previously saved session unchanged', () async {
       final store = FakeKeyValueStore();
-      await SecureStorage(store: store).saveSession(_seedSession);
+      await _seed(store);
       final auth = _authRepository(
         MockClient((_) async => http.Response('not found', 404)),
         store,
@@ -87,7 +95,7 @@ void main() {
         'on success, rotates the token pair, signs the request with the '
         'device key, and persists the new pair over the old one', () async {
       final store = FakeKeyValueStore();
-      await SecureStorage(store: store).saveSession(_seedSession);
+      await _seed(store);
 
       Map<String, String>? sentHeaders;
       Map<String, dynamic>? sentBody;
@@ -139,7 +147,7 @@ void main() {
         'on failure, throws and leaves the stale session untouched -- '
         'clearing it is the caller\'s job, not this method\'s', () async {
       final store = FakeKeyValueStore();
-      await SecureStorage(store: store).saveSession(_seedSession);
+      await _seed(store);
 
       final mock = MockClient((request) async => _json({
             'error': {
@@ -157,6 +165,47 @@ void main() {
       expect(stillThere, isNotNull);
       expect(stillThere!.accessToken, 'stale-access-token');
       expect(stillThere.refreshToken, 'old-refresh-token');
+    });
+
+    test('a session whose device key is gone is over: nothing is sent, no key is created (F7.2)',
+        () async {
+      final store = FakeKeyValueStore();
+      await SecureStorage(store: store).saveSession(_seedSession); // no key
+      var sent = false;
+      final auth = _authRepository(MockClient((_) async {
+        sent = true;
+        return http.Response('{}', 200);
+      }), store);
+      await expectLater(auth.refreshSession(), throwsA(isA<SessionEndedException>()));
+      expect(sent, isFalse);
+      expect(await SecureStorage(store: store).loadDeviceKeyPair(), isNull,
+          reason: 'a new key could only make signatures the server rejects forever');
+    });
+
+    test('a renewal that completes after sign-out does not resurrect the session (F7.2)', () async {
+      final store = FakeKeyValueStore();
+      await _seed(store);
+      late final AuthRepository auth;
+      auth = _authRepository(MockClient((request) async {
+        await auth.signOut(); // the user signs out while the renewal is on the wire
+        return _json({'access_token': 'late', 'refresh_token': 'late-refresh', 'expires_in_s': 900}, 200);
+      }), store);
+      await expectLater(auth.refreshSession(), throwsA(isA<SessionEndedException>()));
+      expect(await auth.currentSession(), isNull);
+    });
+
+    test('a renewal that completes after a NEW sign-in does not overwrite it (F7.2)', () async {
+      final store = FakeKeyValueStore();
+      await _seed(store);
+      late final AuthRepository auth;
+      auth = _authRepository(MockClient((request) async {
+        await SecureStorage(store: store).saveSession(const StoredSession(
+          accessToken: 'new-sign-in', refreshToken: 'new-refresh', tenantId: 't2',
+          userId: 'u2', deviceId: 'd2', role: 'OWNER', seqPrefix: 'B'));
+        return _json({'access_token': 'late', 'refresh_token': 'late-refresh', 'expires_in_s': 900}, 200);
+      }), store);
+      await expectLater(auth.refreshSession(), throwsA(isA<SessionEndedException>()));
+      expect((await auth.currentSession())!.refreshToken, 'new-refresh');
     });
   });
 

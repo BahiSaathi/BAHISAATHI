@@ -520,56 +520,168 @@ class TestDeviceAssertions:
 
 
 class TestRefreshRotation:
-    def test_refresh_rotates_and_the_old_token_stops_working(
+    """Rotation, theft detection and the one-time lost-response grace (F7.2, D-055).
+
+    The grace replaced the strict rule "any re-presented replaced token burns the family"
+    by the owner's decision: a token re-presented once, from its own device, within
+    REFRESH_REUSE_GRACE_S, while its replacement is still unused, is a lost renewal
+    response, not theft. Every other re-presentation still burns the family -- each of
+    those cases keeps its own test below.
+    """
+
+    @staticmethod
+    def _renew(settings, tenant_id, raw, device_id):
+        with tenant_session(tenant_id) as db:
+            return auth_service.refresh_tokens(
+                db, settings, tenant_id=tenant_id, raw_refresh=raw, device_id=device_id
+            )
+
+    @staticmethod
+    def _usable(tenant_id):
+        """Tokens that could still renew: neither replaced nor revoked."""
+        with tenant_session(tenant_id) as db:
+            return db.execute(
+                select(RefreshToken).where(
+                    RefreshToken.tenant_id == tenant_id,
+                    RefreshToken.revoked_at.is_(None),
+                    RefreshToken.rotated_at.is_(None),
+                )
+            ).scalars().all()
+
+    @staticmethod
+    def _live(tenant_id):
+        """Tokens not revoked (a replaced token is not revoked until theft is detected)."""
+        with tenant_session(tenant_id) as db:
+            return db.execute(
+                select(RefreshToken).where(
+                    RefreshToken.tenant_id == tenant_id, RefreshToken.revoked_at.is_(None)
+                )
+            ).scalars().all()
+
+    def _expect_family_burned(self, settings, tenant_id, raw, device_id, reason):
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, raw, device_id)
+        assert exc_info.value.code == ErrorCode.AUTH_INVALID
+        assert exc_info.value.details["reason"] == reason
+        assert self._live(tenant_id) == [], "no token of the family may survive theft"
+
+    def test_refresh_rotates_and_the_new_token_works(
         self, settings, make_shop, device_keypair
     ):
         tenant_id, _, phone = make_shop()
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
 
-        with tenant_session(tenant_id) as db:
-            access, new_refresh = auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
-            )
+        access, new_refresh = self._renew(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id
+        )
         assert new_refresh != signed_in.refresh_token
         assert security.decode_access_token(access, settings.jwt_secret).tenant_id == tenant_id
+        self._renew(settings, tenant_id, new_refresh, signed_in.device_id)
 
-        # The new one works.
-        with tenant_session(tenant_id) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=new_refresh
-            )
-
-    def test_reusing_a_rotated_token_burns_the_whole_family(
+    def test_a_lost_response_is_reissued_once_and_the_unused_replacement_dies(
         self, settings, make_shop, device_keypair
     ):
-        """Reuse means the token leaked.
-
-        Refusing only that one call would leave the thief's copy usable, so the entire
-        family is revoked and the legitimate device has to sign in again. That is the
-        right trade: an inconvenience against a live session in someone else's hands.
-        """
         tenant_id, _, phone = make_shop()
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
+        _, lost = self._renew(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id
+        )
 
+        # The phone never got `lost` and re-presents its old token within the window.
+        _, fresh = self._renew(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id
+        )
+        assert fresh not in (lost, signed_in.refresh_token)
+        with pytest.raises(AppError) as exc_info:  # the response nobody received
+            self._renew(settings, tenant_id, lost, signed_in.device_id)
+        assert exc_info.value.code == ErrorCode.AUTH_INVALID
+        self._renew(settings, tenant_id, fresh, signed_in.device_id)  # the phone carries on
         with tenant_session(tenant_id) as db:
-            _, second = auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
-            )
+            graced = db.execute(text(
+                f"SELECT count(*) FROM {_q('audit_log')} WHERE tenant_id = :t "
+                "AND action = 'REFRESH_GRACE_REISSUED'"), {"t": tenant_id}).scalar_one()
+        assert graced == 1
 
-        # Replay the first (already rotated) token.
-        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
-            )
-        assert exc_info.value.details["reason"] == "token_reuse_detected"
+    def test_the_grace_is_one_time(self, settings, make_shop, device_keypair):
+        tenant_id, _, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+        self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        # The lost-response grace, used once:
+        self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        self._expect_family_burned(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id,
+            "token_reuse_detected",
+        )
 
-        # And the honest device's current token is now dead too.
-        with pytest.raises(AppError), tenant_session(tenant_id) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=second
+    def test_reusing_a_token_whose_replacement_was_used_burns_the_whole_family(
+        self, settings, make_shop, device_keypair
+    ):
+        """The replacement was used, so the phone did receive it: an old copy coming back
+        means the token leaked. Refusing only that call would leave the thief's copy
+        usable, so the entire family is revoked and the device must sign in again."""
+        tenant_id, _, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+        _, second = self._renew(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id
+        )
+        self._renew(settings, tenant_id, second, signed_in.device_id)  # replacement used
+        self._expect_family_burned(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id,
+            "token_reuse_detected",
+        )
+
+    def test_reuse_after_the_grace_window_burns_the_whole_family(
+        self, settings, make_shop, device_keypair
+    ):
+        tenant_id, _, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+        self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        with tenant_session(tenant_id) as db:
+            db.execute(
+                text(f"UPDATE {_q('refresh_token')} SET rotated_at = rotated_at - :late "
+                     "WHERE rotated_at IS NOT NULL"),
+                {"late": dt.timedelta(seconds=auth_service.REFRESH_REUSE_GRACE_S + 1)},
             )
+        self._expect_family_burned(
+            settings, tenant_id, signed_in.refresh_token, signed_in.device_id,
+            "token_reuse_detected",
+        )
+
+    def test_a_token_presented_by_another_device_burns_the_family(
+        self, settings, make_shop, device_keypair
+    ):
+        """Previously any enrolled device of the shop could renew another device's token."""
+        tenant_id, _, phone = make_shop()
+        _, der_a = device_keypair()
+        _, der_b = device_keypair()
+        phone_a = _sign_in(settings, phone, der_a)
+        phone_b = _sign_in(settings, phone, der_b)
+        assert phone_a.device_id != phone_b.device_id
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, phone_a.refresh_token, phone_b.device_id)
+        assert exc_info.value.details["reason"] == "device_mismatch"
+        with pytest.raises(AppError):  # A's own token is dead too
+            self._renew(settings, tenant_id, phone_a.refresh_token, phone_a.device_id)
+        # B's own session (a different family) is untouched.
+        self._renew(settings, tenant_id, phone_b.refresh_token, phone_b.device_id)
+
+    def test_a_replaced_token_from_another_device_gets_no_grace(
+        self, settings, make_shop, device_keypair
+    ):
+        tenant_id, _, phone = make_shop()
+        _, der_a = device_keypair()
+        _, der_b = device_keypair()
+        phone_a = _sign_in(settings, phone, der_a)
+        phone_b = _sign_in(settings, phone, der_b)
+        self._renew(settings, tenant_id, phone_a.refresh_token, phone_a.device_id)
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, phone_a.refresh_token, phone_b.device_id)
+        assert exc_info.value.details["reason"] == "device_mismatch"
 
     def test_expired_refresh_is_refused(self, settings, make_shop, device_keypair):
         tenant_id, _, phone = make_shop()
@@ -581,10 +693,8 @@ class TestRefreshRotation:
                 text(f"UPDATE {_q('refresh_token')} SET expires_at = :past"),
                 {"past": dt.datetime.now(dt.UTC) - dt.timedelta(days=1)},
             )
-        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
-            )
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
         assert exc_info.value.details["reason"] == "refresh_expired"
 
     def test_refresh_token_from_another_shop_is_invisible(
@@ -596,10 +706,8 @@ class TestRefreshRotation:
         _, der = device_keypair()
         signed_in_a = _sign_in(settings, phone_a, der)
 
-        with pytest.raises(AppError) as exc_info, tenant_session(tenant_b) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_b, raw_refresh=signed_in_a.refresh_token
-            )
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_b, signed_in_a.refresh_token, signed_in_a.device_id)
         assert exc_info.value.code == ErrorCode.AUTH_INVALID
 
     def test_revoked_refresh_token_cannot_refresh(
@@ -614,21 +722,20 @@ class TestRefreshRotation:
                 db, tenant_id=tenant_id, device_id=signed_in.device_id, by_user_id=owner_id
             )
 
-        with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
-            auth_service.refresh_tokens(
-                db, settings, tenant_id=tenant_id, raw_refresh=signed_in.refresh_token
-            )
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
         assert exc_info.value.code == ErrorCode.AUTH_INVALID
 
-    def test_concurrent_refresh_reuse_is_detected(
+    def test_two_concurrent_renewals_of_one_token_leave_exactly_one_live_token(
         self, settings, make_shop, device_keypair
     ) -> None:
-        """The concurrent counterpart to `test_reusing_a_rotated_token_burns_the_whole_family`.
+        """Two threads present the same, still-unreplaced token at the same time.
 
-        Two threads present the exact same, still-unrotated refresh token at the same
-        time. This is what `SELECT ... FOR UPDATE` in `refresh_tokens()` exists to
-        serialise -- it is exercised here against real PostgreSQL row locking, not a
-        mock, because that locking behaviour is the entire thing under test.
+        `SELECT ... FOR UPDATE` serialises them against real PostgreSQL row locking. The
+        second sees a replacement that is unused and seconds old -- exactly the lost-
+        response shape -- so it is reissued and the first's replacement revoked. What
+        must hold: no error, no divergent chains (exactly one live token), and that one
+        live token is the one the later request returned.
         """
         tenant_id, _, phone = make_shop()
         _, der = device_keypair()
@@ -646,16 +753,12 @@ class TestRefreshRotation:
                         settings,
                         tenant_id=tenant_id,
                         raw_refresh=signed_in.refresh_token,
+                        device_id=signed_in.device_id,
                     )
                 results[name] = ("success", access, new_refresh)
             except AppError as exc:
                 results[name] = ("error", exc.code, exc.details)
             except Exception:
-                # Anything other than AppError (a deadlock, a broken barrier, a
-                # connection error) must be surfaced, not lost: a bare `except
-                # AppError` would leave `results[name]` unset and report a
-                # misleading "did not complete in time" for what is actually an
-                # unrelated crash.
                 results[name] = ("unexpected", traceback.format_exc())
 
         t1 = threading.Thread(target=attempt, args=("A",))
@@ -667,27 +770,134 @@ class TestRefreshRotation:
 
         outcomes = [results.get("A"), results.get("B")]
         assert all(outcomes), f"a thread did not complete in time: {outcomes}"
-        unexpected = [o for o in outcomes if o[0] == "unexpected"]
-        assert not unexpected, "unexpected exception in a thread:\n" + "\n".join(
-            o[1] for o in unexpected
-        )
-        successes = [o for o in outcomes if o[0] == "success"]
-        errors = [o for o in outcomes if o[0] == "error"]
-        assert len(successes) == 1, f"expected exactly one success, got {outcomes}"
-        assert len(errors) == 1, f"expected exactly one failure, got {outcomes}"
-        assert errors[0][1] == ErrorCode.AUTH_INVALID
-        assert errors[0][2].get("reason") == "token_reuse_detected"
+        assert not [o for o in outcomes if o[0] != "success"], outcomes
+        live = self._usable(tenant_id)
+        assert len(live) == 1, "exactly one usable token: no divergent chains"
+        returned = {o[2] for o in outcomes}
+        live_ok = [
+            raw for raw in returned
+            if live[0].token_hash == auth_service._hash_token(raw)
+        ]
+        assert len(live_ok) == 1, "the surviving token is one a request actually returned"
 
-        # Family revocation must be real, not just reported: the winning request's
-        # own brand-new replacement token must not survive it either.
+
+class TestRefreshReviewFixes:
+    """Fixes from the independent F7.2 review."""
+
+    _renew = staticmethod(TestRefreshRotation._renew)
+
+    def test_renewal_is_refused_once_the_device_belongs_to_another_user(
+        self, settings, make_shop, device_keypair, admin_session
+    ):
+        from bahisaathi.tenancy import service as shop_service
+
+        tenant_id, owner_id, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
         with tenant_session(tenant_id) as db:
-            live = db.execute(
-                select(RefreshToken).where(
-                    RefreshToken.tenant_id == tenant_id,
-                    RefreshToken.revoked_at.is_(None),
-                )
-            ).scalars().all()
-        assert live == [], "no divergent active token chain may survive detected reuse"
+            helper_id = shop_service.add_helper(
+                db, settings, tenant_id=tenant_id, by_user_id=owner_id,
+                phone="9811100042", display_name="Helper",
+            )
+        # A profile switch on a shared counter phone moves the device to the helper.
+        admin_session.execute(
+            text(f"UPDATE {_q('device')} SET user_id = :h WHERE id = :d"),
+            {"h": helper_id, "d": signed_in.device_id},
+        )
+        admin_session.commit()
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        assert exc_info.value.details["reason"] == "device_user_changed", (
+            "renewal must never silently bring the owner back"
+        )
+
+    def test_the_grace_path_still_refuses_an_expired_token_and_a_revoked_device(
+        self, settings, make_shop, device_keypair
+    ):
+        tenant_id, owner_id, phone = make_shop()
+        _, der = device_keypair()
+        signed_in = _sign_in(settings, phone, der)
+        self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        with tenant_session(tenant_id) as db:
+            db.execute(
+                text(f"UPDATE {_q('refresh_token')} SET expires_at = :past "
+                     "WHERE generation = 1"),
+                {"past": dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)},
+            )
+        with pytest.raises(AppError) as exc_info:
+            self._renew(settings, tenant_id, signed_in.refresh_token, signed_in.device_id)
+        assert exc_info.value.details.get("reason") == "refresh_expired"
+
+        tenant_b, owner_b, phone_b = make_shop("B")
+        _, der_b = device_keypair()
+        signed_b = _sign_in(settings, phone_b, der_b)
+        self._renew(settings, tenant_b, signed_b.refresh_token, signed_b.device_id)
+        with tenant_session(tenant_b) as db:
+            auth_service.revoke_device(
+                db, tenant_id=tenant_b, device_id=signed_b.device_id, by_user_id=owner_b
+            )
+        with pytest.raises(AppError):
+            self._renew(settings, tenant_b, signed_b.refresh_token, signed_b.device_id)
+
+    def test_the_audit_records_who_presented_and_what_the_grace_discarded(
+        self, settings, make_shop, device_keypair
+    ):
+        tenant_id, _, phone = make_shop()
+        _, der_a = device_keypair()
+        _, der_b = device_keypair()
+        a = _sign_in(settings, phone, der_a)
+        b = _sign_in(settings, phone, der_b)
+        self._renew(settings, tenant_id, b.refresh_token, b.device_id)
+        self._renew(settings, tenant_id, b.refresh_token, b.device_id)  # grace
+        with pytest.raises(AppError):
+            self._renew(settings, tenant_id, a.refresh_token, b.device_id)  # mismatch
+        with tenant_session(tenant_id) as db:
+            rows = dict(db.execute(text(
+                f"SELECT action, detail FROM {_q('audit_log')} WHERE tenant_id = :t "
+                "AND action IN ('REFRESH_GRACE_REISSUED', 'REFRESH_REUSE_DETECTED')"),
+                {"t": tenant_id}).all())
+        assert {"revoked_replacement_id", "revoked_replacement_generation", "age_s"} <= set(
+            rows["REFRESH_GRACE_REISSUED"])
+        assert rows["REFRESH_REUSE_DETECTED"]["presented_by_device_id"] == str(b.device_id)
+
+    def test_a_replaced_token_and_its_replacement_presented_together_do_not_deadlock(
+        self, settings, make_shop, device_keypair
+    ):
+        """T's replacement (r1) was used, so T is always theft; r1's own replacement is
+        unused and seconds old, so r1 alone would be a lost-response grace. Whichever runs
+        first, locking the whole family in one order means they serialise rather than
+        deadlock -- and T's theft leaves no usable token in the family."""
+        tenant_id, _, phone = make_shop()
+        _, der = device_keypair()
+        s = _sign_in(settings, phone, der)
+        _, r1 = self._renew(settings, tenant_id, s.refresh_token, s.device_id)
+        self._renew(settings, tenant_id, r1, s.device_id)  # r1 used -> both rotated
+        barrier = threading.Barrier(2)
+        results: dict[str, object] = {}
+
+        def go(name, raw):
+            try:
+                with tenant_session(tenant_id) as db:
+                    barrier.wait(timeout=5)
+                    auth_service.refresh_tokens(
+                        db, settings, tenant_id=tenant_id, raw_refresh=raw,
+                        device_id=s.device_id,
+                    )
+                results[name] = "success"
+            except AppError as exc:
+                results[name] = exc.code
+            except Exception:
+                results[name] = traceback.format_exc()
+
+        threads = [threading.Thread(target=go, args=("T", s.refresh_token)),
+                   threading.Thread(target=go, args=("R", r1))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+        assert results.get("T") == ErrorCode.AUTH_INVALID, results
+        assert results.get("R") in ("success", ErrorCode.AUTH_INVALID), results  # no deadlock
+        assert TestRefreshRotation._usable(tenant_id) == []
 
 
 class TestPin:

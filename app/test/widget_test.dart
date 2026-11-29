@@ -266,7 +266,9 @@ void main() {
     /// would have left it -- without going through a real sign-in, since
     /// these tests are about what happens on the *next* cold start, not
     /// about sign-in itself.
-    Future<void> seedSession(FakeKeyValueStore store) {
+    Future<void> seedSession(FakeKeyValueStore store) async {
+      // As sign-in leaves it: the device key exists before the session does.
+      await SecureStorage(store: store).loadOrCreateDeviceKeyPair();
       return SecureStorage(store: store).saveSession(const StoredSession(
         accessToken: 'stale-access-token',
         refreshToken: 'old-refresh-token',
@@ -397,6 +399,100 @@ void main() {
 
       // The rejected session must actually be gone, not just bypassed —
       // otherwise the *next* relaunch would try (and fail) to resume again.
+      expect(await authRepository.currentSession(), isNull);
+    });
+
+    testWidgets(
+        'opening the app without internet keeps the session and the device key, '
+        'and offers a retry that resumes (F7.2)', (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+      final key = await SecureStorage(store: store).loadOrCreateDeviceKeyPair();
+
+      var online = false;
+      final mock = MockClient((request) async {
+        if (!online) throw http.ClientException('no network');
+        if (request.url.path == '/v1/auth/refresh') {
+          return _json({
+            'access_token': 'fresh-access-token',
+            'refresh_token': 'fresh-refresh-token',
+            'expires_in_s': 900,
+          }, 200);
+        }
+        if (request.url.path == '/v1/bootstrap') {
+          return _json({
+            'shop': {'id': '2', 'name': 'Sharma Kirana'},
+            'users': [
+              {'id': '3', 'role': 'OWNER', 'display_name': 'Owner', 'has_pin': false}
+            ],
+            'devices': [],
+            'policy_version': 0,
+            'schema_version': '0011_least_privilege',
+            'server_seq': 0,
+            'customers': [],
+            'products': [],
+            'suppliers': [],
+          }, 200);
+        }
+        if (request.url.path == '/v1/dashboard/summary') {
+          return _json({'total_paise': 0, 'money_in_paise': 0, 'money_out_paise': 0}, 200);
+        }
+        if (request.url.path == '/v1/customers') return _json(<Map<String, Object?>>[], 200);
+        return http.Response('not found', 404);
+      });
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+
+      await tester.pumpWidget(BahiSaathiApp(
+        authRepository: authRepository,
+        ledgerRepository: _ledgerRepoWith(mock),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Server se jud nahi paaye'), findsOneWidget);
+      expect(find.byType(WelcomeScreen), findsNothing, reason: 'offline is not signed out');
+      expect((await authRepository.currentSession())?.refreshToken, 'old-refresh-token');
+      final sameKey = await SecureStorage(store: store).loadOrCreateDeviceKeyPair();
+      expect(sameKey.publicKeyDerBase64(), key.publicKeyDerBase64(),
+          reason: 'the device identity survives being offline');
+
+      online = true;
+      await tester.tap(find.text('Dobara koshish karein'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DashboardScreen), findsOneWidget);
+      expect((await authRepository.currentSession())?.refreshToken, 'fresh-refresh-token');
+    });
+
+    testWidgets(
+        'a wrong phone clock says so, and the offline screen always offers a way out (F7.2 review)',
+        (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+      final mock = MockClient((request) async => _json({
+            'error': {
+              'code': 'DEVICE_ASSERTION_INVALID',
+              'message_en': 'This device could not be verified.',
+              'message_hi': 'Yeh device verify nahi hua.',
+              'details': {'reason': 'assertion timestamp outside +/-120s window'},
+            },
+          }, 401));
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+      await tester.pumpWidget(BahiSaathiApp(authRepository: authRepository, ledgerRepository: _ledgerRepoWith(mock)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Phone ka samay galat lag raha hai'), findsOneWidget);
+      expect(await authRepository.currentSession(), isNotNull, reason: 'a clock problem is not a sign-out');
+
+      await tester.tap(find.text('Sign out karke dobara sign in karein'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(find.byType(WelcomeScreen), findsOneWidget);
       expect(await authRepository.currentSession(), isNull);
     });
 

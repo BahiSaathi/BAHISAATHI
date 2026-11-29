@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'core/api_client.dart';
 import 'core/auth_repository.dart';
 import 'core/ledger_repository.dart';
+import 'core/session_manager.dart';
 import 'screens/login_screen.dart';
 import 'screens/shop_setup_screen.dart';
 import 'screens/welcome_screen.dart';
@@ -28,6 +29,7 @@ class _BahiSaathiAppState extends State<BahiSaathiApp> {
       widget.authRepository ?? AuthRepository();
   late final LedgerRepository _ledger =
       widget.ledgerRepository ?? LedgerRepository();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void dispose() {
@@ -42,13 +44,15 @@ class _BahiSaathiAppState extends State<BahiSaathiApp> {
       title: 'BahiSaathi',
       debugShowCheckedModeBanner: false,
       theme: buildBahiTheme(),
-      home: _RootNavigator(authRepository: _auth, ledgerRepository: _ledger),
+      scaffoldMessengerKey: _messenger,
+      home: _RootNavigator(authRepository: _auth, ledgerRepository: _ledger, messenger: _messenger),
     );
   }
 }
 
 enum _Screen {
   resuming,
+  offline,
   welcome,
   login,
   shopSetup,
@@ -61,10 +65,15 @@ enum _Screen {
 /// when there were only four. Once signed in, everything else is handled
 /// by `AppShell`'s own nested `Navigator`, not by this switch.
 class _RootNavigator extends StatefulWidget {
-  const _RootNavigator({required this.authRepository, required this.ledgerRepository});
+  const _RootNavigator({
+    required this.authRepository,
+    required this.ledgerRepository,
+    required this.messenger,
+  });
 
   final AuthRepository authRepository;
   final LedgerRepository ledgerRepository;
+  final GlobalKey<ScaffoldMessengerState> messenger;
 
   @override
   State<_RootNavigator> createState() => _RootNavigatorState();
@@ -75,10 +84,41 @@ class _RootNavigatorState extends State<_RootNavigator> {
   String? _phoneForLogin;
   String? _accessTokenForSignedIn;
 
+  /// Why the cold start could not resume (shown on the offline screen).
+  Object? _resumeError;
+
+  /// One session lifecycle for the whole app (F7.2): every authenticated
+  /// request takes its token from here, so a token that expires mid-session
+  /// is renewed — once, shared — instead of failing every screen.
+  late final SessionManager _session = SessionManager(
+    authRepository: widget.authRepository,
+    onSessionEnded: _sessionEnded,
+  );
+
   @override
   void initState() {
     super.initState();
+    widget.authRepository.tokenSource = _session;
+    widget.ledgerRepository.tokenSource = _session;
     _resumeSession();
+  }
+
+  /// The server ended the session (revoked device, expired or reused token):
+  /// storage is already cleared; say so plainly and go back to the start.
+  void _sessionEnded(String reason) {
+    if (!mounted) return;
+    final wasInUse = _screen == _Screen.shell;
+    setState(() {
+      _accessTokenForSignedIn = null;
+      _screen = _Screen.welcome;
+    });
+    // Mid-use, the shopkeeper needs to know why they are back at the start. On a
+    // cold start the app simply opens at Welcome, as it always has (no banner).
+    if (wasInUse) {
+      widget.messenger.currentState?.showSnackBar(const SnackBar(
+        content: Text('Aapka session khatam ho gaya — kripya dobara sign in karein.'),
+      ));
+    }
   }
 
   /// Runs once, before anything is shown: a cold start with a saved session
@@ -86,32 +126,51 @@ class _RootNavigatorState extends State<_RootNavigator> {
   /// again every time the app is reopened.
   ///
   /// The saved access token is never trusted directly — it lives only 15
-  /// minutes (`ACCESS_TOKEN_TTL_S`) and a relaunch is very likely to be well
-  /// past that — so a live one is always fetched first via
-  /// `AuthRepository.refreshSession()`. Any failure (an expired or revoked
-  /// refresh token, a revoked device, no network, anything at all) is
-  /// treated identically: the stored session is cleared and the app falls
-  /// back to Welcome, indistinguishable from a fresh install. There is no
-  /// error state to show here — a confusing failure on a simple cold start
-  /// would be worse than silently asking the shopkeeper to sign in again.
+  /// minutes (`ACCESS_TOKEN_TTL_S`) — so a live one is fetched first.
+  ///
+  /// Only a server refusal (expired, revoked or reused token; revoked device)
+  /// ends the session and returns to Welcome. Being offline, or a server
+  /// error, does NOT: it used to sign out and wipe the device key, so opening
+  /// the app without internet registered a brand-new device at the next
+  /// sign-in (F7.2). Now the session and key are kept, and the shopkeeper is
+  /// offered a retry.
   Future<void> _resumeSession() async {
-    final session = await widget.authRepository.currentSession();
-    if (session == null) {
-      if (mounted) setState(() => _screen = _Screen.welcome);
-      return;
-    }
+    if (mounted && _screen != _Screen.resuming) setState(() => _screen = _Screen.resuming);
     try {
-      final refreshed = await widget.authRepository.refreshSession();
+      final token = await _session.resume();
       if (!mounted) return;
       setState(() {
-        _accessTokenForSignedIn = refreshed.accessToken;
+        _accessTokenForSignedIn = token;
         _screen = _Screen.shell;
       });
-    } catch (_) {
-      await widget.authRepository.signOut();
+    } on SessionEndedException {
       if (!mounted) return;
       setState(() => _screen = _Screen.welcome);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _resumeError = e;
+        _screen = _Screen.offline;
+      });
     }
+  }
+
+  Future<void> _signOutFromOffline() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Sign out karein?'),
+        content: const Text('Dobara aane ke liye OTP lagega. Server par aapka hisaab surakshit rehta hai.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign out')),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    _session.reset();
+    await widget.authRepository.signOut();
+    if (mounted) setState(() => _screen = _Screen.welcome);
   }
 
   @override
@@ -121,6 +180,55 @@ class _RootNavigatorState extends State<_RootNavigator> {
         return const BahiLoadingView(
           title: 'Getting your business details…',
           subtitle: 'This takes just a few seconds',
+        );
+
+      case _Screen.offline:
+        final error = _resumeError;
+        final clockWrong = error is ApiException &&
+            error.code == 'DEVICE_ASSERTION_INVALID' &&
+            '${error.details['reason']}'.contains('timestamp');
+        final serverSaidNo = error is ApiException && !clockWrong;
+        return Scaffold(
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(BahiSpacing.lg),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.wifi_off_rounded, size: 48, color: BahiColors.muted),
+                  const SizedBox(height: BahiSpacing.md),
+                  Text(
+                    clockWrong ? 'Phone ka samay galat lag raha hai' : 'Server se jud nahi paaye',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: BahiSpacing.sm),
+                  Text(
+                    clockWrong
+                        ? 'Phone ki settings mein "automatic date & time" chalu karein, phir dobara koshish karein.'
+                        : serverSaidNo
+                            ? 'Server ne abhi session nahi maana. Dobara koshish karein, ya sign out karke sign in karein.'
+                            : 'Internet check karke dobara koshish karein. Aap sign in hi rahenge.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 16, color: BahiColors.muted),
+                  ),
+                  const SizedBox(height: BahiSpacing.lg),
+                  BahiPill(
+                    label: 'Dobara koshish karein',
+                    style: BahiPillStyle.filled,
+                    onPressed: _resumeSession,
+                  ),
+                  const SizedBox(height: BahiSpacing.sm),
+                  // Always a way out: a failure that retrying cannot fix must
+                  // never trap the shopkeeper on this screen (F7.2 review).
+                  TextButton(
+                    onPressed: _signOutFromOffline,
+                    child: const Text('Sign out karke dobara sign in karein'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         );
 
       case _Screen.welcome:
@@ -135,6 +243,7 @@ class _RootNavigatorState extends State<_RootNavigator> {
           onBack: () => setState(() => _screen = _Screen.welcome),
           onCreateShop: () => setState(() => _screen = _Screen.shopSetup),
           onSignedIn: (SignInResult result) => setState(() {
+            _session.adopt(result.accessToken);
             _accessTokenForSignedIn = result.accessToken;
             _screen = _Screen.shell;
           }),
@@ -156,6 +265,7 @@ class _RootNavigatorState extends State<_RootNavigator> {
           ledgerRepository: widget.ledgerRepository,
           accessToken: _accessTokenForSignedIn!,
           onSignOut: () => setState(() {
+            _session.reset();
             _accessTokenForSignedIn = null;
             _phoneForLogin = null;
             _screen = _Screen.welcome;

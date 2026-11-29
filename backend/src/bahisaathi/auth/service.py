@@ -24,6 +24,7 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -60,6 +61,10 @@ __all__ = [
 ]
 
 REFRESH_TTL_DAYS = 60
+# A lost renewal response (owner decision D-055, F7.2): the token just replaced may be
+# re-presented once, from its own device, within this window, while its replacement is
+# still unused. Anything else that re-presents a replaced token is treated as theft.
+REFRESH_REUSE_GRACE_S = 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,8 +463,20 @@ def refresh_tokens(
     *,
     tenant_id: uuid.UUID,
     raw_refresh: str,
+    device_id: uuid.UUID,
 ) -> tuple[str, str]:
     """Rotate a refresh token. The caller must already have verified the device assertion.
+
+    `device_id` is the device whose signature the caller verified. A token is only ever
+    renewed by the device it was issued to; one presented by any other device has leaked,
+    and the whole family is revoked (F7.2, D-055).
+
+    **Lost renewal response (D-055).** If this token was already replaced, but the
+    replacement has never been used, was issued within `REFRESH_REUSE_GRACE_S`, and this
+    is the same device, the phone most likely never received the replacement: the unused
+    replacement is revoked and a fresh pair is issued, once (the fresh pair takes the
+    next generation, so the replaced token's replacement can never qualify again). Every
+    other re-presentation of a replaced token is theft, as before.
 
     The session must arrive scoped to `tenant_id`, which the caller takes from the
     presented token.
@@ -487,20 +504,65 @@ def refresh_tokens(
     every existing check and branch exactly as it was; only the initial read changed.
     """
     token = session.execute(
-        select(RefreshToken)
-        .where(
+        select(RefreshToken).where(
             RefreshToken.tenant_id == tenant_id,
             RefreshToken.token_hash == _hash_token(raw_refresh),
         )
-        .with_for_update()
     ).scalar_one_or_none()
     if token is None:
         raise AppError(ErrorCode.AUTH_INVALID)
+    # Lock the WHOLE family, in one fixed order (generation), before deciding anything:
+    # renewal, the lost-response grace and theft revocation all touch several rows of a
+    # family, and taking them in one order means two of them can never deadlock
+    # (independent review, F7.2). Then re-read this token's latest committed state.
+    session.execute(
+        select(RefreshToken.id)
+        .where(
+            RefreshToken.tenant_id == tenant_id,
+            RefreshToken.family_id == token.family_id,
+        )
+        .order_by(RefreshToken.generation, RefreshToken.id)
+        .with_for_update()
+    ).all()
+    session.refresh(token)
 
     if token.revoked_at is not None:
         raise AppError(ErrorCode.AUTH_INVALID)
 
+    if token.device_id != device_id:
+        # Signed by a different device than the one this token belongs to: it leaked.
+        _revoke_family(
+            session,
+            token,
+            reason="token_presented_by_another_device",
+            presented_by=device_id,
+        )
+        _persist_then_fail(
+            session,
+            AppError(ErrorCode.AUTH_INVALID, details={"reason": "device_mismatch"}),
+        )
+
+    grace_from: RefreshToken | None = None
     if token.rotated_at is not None:
+        replacement = session.execute(
+            select(RefreshToken)
+            .where(
+                RefreshToken.tenant_id == tenant_id,
+                RefreshToken.family_id == token.family_id,
+                RefreshToken.generation == token.generation + 1,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if (
+            replacement is not None
+            and replacement.rotated_at is None
+            and replacement.revoked_at is None
+            and replacement.device_id == token.device_id
+            and utcnow() - token.rotated_at <= dt.timedelta(seconds=REFRESH_REUSE_GRACE_S)
+        ):
+            grace_from = replacement
+
+    if token.rotated_at is not None and grace_from is None:
         # This token was already exchanged. Someone is using an old copy, which means
         # it leaked. Burn the whole family rather than refusing just this call.
         session.execute(
@@ -542,8 +604,26 @@ def refresh_tokens(
     user = session.get(AppUser, (tenant_id, token.user_id))
     if user is None or user.status != UserStatus.ACTIVE:
         raise AppError(ErrorCode.FORBIDDEN, details={"reason": "user_not_active"})
+    if device.user_id != token.user_id:
+        # The device now belongs to someone else (a profile switch on a shared counter
+        # phone). Renewing would silently bring the token's original user back -- with
+        # their permissions and no PIN. The session ends instead (F7.2 review).
+        raise AppError(ErrorCode.AUTH_INVALID, details={"reason": "device_user_changed"})
 
-    token.rotated_at = utcnow()
+    grace_detail: dict[str, Any] = {}
+    if grace_from is not None:
+        # The replacement the phone never received is discarded, so it cannot be used by
+        # anyone who did receive it; the fresh pair skips its generation.
+        grace_from.revoked_at = utcnow()
+        generation = grace_from.generation + 1
+        grace_detail = {
+            "revoked_replacement_id": str(grace_from.id),
+            "revoked_replacement_generation": grace_from.generation,
+            "age_s": int((utcnow() - token.rotated_at).total_seconds()),
+        }
+    else:
+        token.rotated_at = utcnow()
+        generation = token.generation + 1
     access, new_raw = _issue_token_pair(
         session,
         settings,
@@ -552,17 +632,52 @@ def refresh_tokens(
         device=device,
         reauth_at=None,  # a refresh is not an authentication event
         family_id=token.family_id,
-        generation=token.generation + 1,
+        generation=generation,
     )
     audit.record(
         session,
         tenant_id=tenant_id,
-        action=AuditAction.TOKEN_REFRESHED,
+        action=(
+            AuditAction.REFRESH_GRACE_REISSUED
+            if grace_from is not None
+            else AuditAction.TOKEN_REFRESHED
+        ),
         actor_user_id=user.id,
         actor_device_id=device.id,
-        detail={"generation": token.generation + 1},
+        detail={"generation": generation, **grace_detail},
     )
     return access, new_raw
+
+
+def _revoke_family(
+    session: Session,
+    token: RefreshToken,
+    *,
+    reason: str,
+    presented_by: uuid.UUID | None = None,
+) -> None:
+    """Revoke every live token of this token's family and audit why (theft)."""
+    session.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.tenant_id == token.tenant_id,
+            RefreshToken.family_id == token.family_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=utcnow())
+    )
+    audit.record(
+        session,
+        tenant_id=token.tenant_id,
+        action=AuditAction.REFRESH_REUSE_DETECTED,
+        decision=Decision.DENY,
+        deny_reason=reason,
+        actor_user_id=token.user_id,
+        actor_device_id=token.device_id,
+        target_type="refresh_family",
+        target_id=str(token.family_id),
+        detail={"presented_by_device_id": str(presented_by)} if presented_by else None,
+    )
 
 
 # ------------------------------------------------------------------- PIN
