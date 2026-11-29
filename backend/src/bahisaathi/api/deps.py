@@ -12,7 +12,6 @@ Two rules this file exists to enforce:
 from __future__ import annotations
 
 import base64
-import datetime as dt
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -142,19 +141,18 @@ def _assert_within_offline_grace(session: Session, device: Device) -> None:
     """A device that has not synced for too long loses access.
 
     This is how revocation reaches a device that simply stays offline: it cannot be
-    told it was revoked, so instead its own silence expires it.
+    told it was revoked, so instead its own silence expires it. The same rule, by the
+    same database clock, as token renewal (`auth.service.offline_limit_exceeded`, F7.3).
     """
-    from bahisaathi.tenancy.models import Shop
+    from bahisaathi.auth.service import offline_limit_exceeded
 
-    if device.last_sync_at is None:
-        return
-    shop = session.get(Shop, device.tenant_id)
-    if shop is None:
-        return
-    if utcnow() - device.last_sync_at > dt.timedelta(days=shop.max_offline_days):
+    exceeded, days = offline_limit_exceeded(
+        session, tenant_id=device.tenant_id, device_id=device.id
+    )
+    if exceeded:
         raise AppError(
             ErrorCode.AUTH_INVALID,
-            details={"reason": "offline_grace_expired", "days": shop.max_offline_days},
+            details={"reason": "offline_limit_exceeded", "days": days},
         )
 
 

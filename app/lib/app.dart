@@ -108,6 +108,20 @@ class _RootNavigatorState extends State<_RootNavigator> {
   void _sessionEnded(String reason) {
     if (!mounted) return;
     final wasInUse = _screen == _Screen.shell;
+    if (reason == kOfflineLimitExceeded) {
+      // Offline too long: say exactly that, and go straight to OTP sign-in. The
+      // device key and local data were kept (F7.3).
+      setState(() {
+        _accessTokenForSignedIn = null;
+        _screen = _Screen.login;
+      });
+      widget.messenger.currentState?.showSnackBar(const SnackBar(
+        duration: Duration(seconds: 8),
+        content: Text('Aap kaafi din se offline the. Suraksha ke liye OTP se dobara sign in '
+            'karein — aapka hisaab server par surakshit hai.'),
+      ));
+      return;
+    }
     setState(() {
       _accessTokenForSignedIn = null;
       _screen = _Screen.welcome;
@@ -145,7 +159,9 @@ class _RootNavigatorState extends State<_RootNavigator> {
       });
     } on SessionEndedException {
       if (!mounted) return;
-      setState(() => _screen = _Screen.welcome);
+      // `_sessionEnded` may already have chosen where to go (offline limit ->
+      // Login); only fall back to Welcome if it did not.
+      if (_screen == _Screen.resuming) setState(() => _screen = _Screen.welcome);
     } catch (e) {
       if (!mounted) return;
       setState(() {

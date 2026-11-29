@@ -8,6 +8,39 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ## F7 Security hardening — 30 November 2026
 
+### D-056 F7.3 `max_offline_days` cannot be bypassed by renewal — **Accepted** (owner's decision), reviewed, awaiting commit approval
+- **Decision (owner):** a device that has gone longer than the shop's `max_offline_days`
+  without contact must complete a fresh OTP sign-in before it can renew its session.
+- **Root cause:** the limit was checked only on access tokens (`deps.py`), and
+  `/v1/auth/refresh` never checked it while resetting `last_sync_at` on every success. A
+  device returning after weeks offline must renew first (access tokens live 15 minutes),
+  so the renewal both skipped the check and reset the clock. Sign-in never set
+  `last_sync_at`, and a NULL value was skipped entirely.
+- **Semantics:** offline time = database `now()` − the device's last contact
+  (`last_sync_at`, or `created_at` if it has never had one). Contact = a successful OTP
+  sign-in or token renewal, recorded with the database clock only after every check has
+  passed. Exceeded iff offline time > `max_offline_days` × 24 h (exactly at the limit is
+  allowed). Neither the phone's clock nor the app server's clock takes part. The same
+  rule applies to renewal (normal and lost-response-grace paths) and to access tokens.
+- **On refusal:** `AUTH_INVALID` with reason `offline_limit_exceeded` (and `days`); the
+  token family is revoked and that is committed, so retries, a grace-shaped retry or a
+  stolen copy cannot continue; the refusal is not contact, so repeated attempts cannot
+  extend anything. A fresh OTP sign-in with the same device key reuses the same device row
+  (same bill-number prefix) and restarts the clock. No migration: the columns exist.
+- **App:** this ending clears only the session — the device key and every other local
+  record are kept (`SecureStorage.clearSession`) — explains that OTP is required, and goes
+  straight to Login, on a cold start or mid-use. Every other session end is unchanged
+  (clears everything). Nothing is retried: the refused request never happened.
+- **Order (independent review):** for a token presented by its own live device, the
+  offline check runs before the revoked/reuse/expiry checks. Otherwise a phone away longer
+  than the refresh token's 60 days, or retrying after a lost refusal (family already
+  revoked), heard a different reason and the app wiped its device key. Every other refusal
+  keeps its previous order and response. Known, accepted: `now()` is transaction-start
+  time (stricter by at most a lock wait); `shop.max_offline_days` has no `CHECK (> 0)`
+  constraint, but no API can set it and a bad value fails closed.
+- The original F7 plan shifts by one: owner/helper access control is now F7.4, lost
+  responses on money screens F7.5, ledger integrity and reversals F7.6.
+
 ### D-055 F7.2 Session lifecycle: shared renewal, safe resend, lost-response grace — **Accepted** (owner's decision on the grace), awaiting commit approval
 - **Lost renewal response: one-time 60-second grace** (owner). A refresh token that was
   already replaced may be re-presented ONCE, by its own device (verified signature),

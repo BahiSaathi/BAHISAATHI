@@ -496,6 +496,34 @@ void main() {
       expect(await authRepository.currentSession(), isNull);
     });
 
+    testWidgets(
+        'a device offline past the limit opens at Login with an explanation, keeping its device key (F7.3)',
+        (tester) async {
+      final store = FakeKeyValueStore();
+      await seedSession(store);
+      final key = await SecureStorage(store: store).loadDeviceKeyPair();
+      final mock = MockClient((request) async => _json({
+            'error': {
+              'code': 'AUTH_INVALID',
+              'message_en': 'Your session has ended.',
+              'message_hi': 'Session khatam.',
+              'details': {'reason': 'offline_limit_exceeded', 'days': 14},
+            },
+          }, 401));
+      final authRepository = AuthRepository(
+        apiClient: BahiApiClient(client: mock, baseUrl: kApiBaseUrl),
+        secureStorage: SecureStorage(store: store),
+      );
+      await tester.pumpWidget(BahiSaathiApp(authRepository: authRepository, ledgerRepository: _ledgerRepoWith(mock)));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsOneWidget, reason: 'straight to OTP sign-in');
+      expect(find.textContaining('OTP se dobara sign in'), findsOneWidget);
+      expect(await authRepository.currentSession(), isNull);
+      final kept = await SecureStorage(store: store).loadDeviceKeyPair();
+      expect(kept?.publicKeyDerBase64(), key!.publicKeyDerBase64());
+    });
+
     testWidgets('with no saved session at all, startup is unchanged: '
         'straight to Welcome, and refresh is never attempted', (tester) async {
       var anyRequestSent = false;

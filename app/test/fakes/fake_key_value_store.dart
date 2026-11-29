@@ -14,5 +14,11 @@ class FakeKeyValueStore implements KeyValueStore {
   Future<void> write(String key, String value) async => _values[key] = value;
 
   @override
+  Future<void> delete(String key) async => _values.remove(key);
+
+  @override
   Future<void> deleteAll() async => _values.clear();
+
+  /// Every key currently stored (tests assert what survives a sign-out).
+  Set<String> get keys => _values.keys.toSet();
 }

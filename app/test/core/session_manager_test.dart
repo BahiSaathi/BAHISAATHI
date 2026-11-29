@@ -331,6 +331,80 @@ void main() {
         reason: 'the late token belongs to the session that was reset');
   });
 
+  group('offline limit (F7.3)', () {
+    http.Response offlineRefusal() => _error('AUTH_INVALID', 401, {'reason': 'offline_limit_exceeded', 'days': 14});
+
+    test('ends only the session: device key and other local data survive, and nothing loops', () async {
+      final h = _Harness((request) async {
+        if (request.url.path == '/v1/auth/refresh') return offlineRefusal();
+        return offlineRefusal(); // the access-token check says the same
+      });
+      await h.start();
+      // The app keeps no local records in secure storage today; this stands for any
+      // non-session key (e.g. future pending entries) -- only session keys may go.
+      await h.store.write('bahi.other_local_record', 'x');
+      final key = await SecureStorage(store: h.store).loadDeviceKeyPair();
+
+      await expectLater(h.ledger.listCustomers('ignored'), throwsA(isA<SessionEndedException>()));
+      await expectLater(h.ledger.listCustomers('ignored'), throwsA(isA<SessionEndedException>()));
+
+      expect(h.ended, ['offline_limit_exceeded']);
+      expect(await h.saved(), isNull, reason: 'the session is over');
+      final kept = await SecureStorage(store: h.store).loadDeviceKeyPair();
+      expect(kept?.publicKeyDerBase64(), key!.publicKeyDerBase64(), reason: 'same phone, same device');
+      expect(h.store.keys, contains('bahi.other_local_record'), reason: 'only session keys are cleared');
+      expect(h.refreshCalls, 1, reason: 'no renewal loop');
+    });
+
+    test('a money write is not retried after the session ends', () async {
+      final writes = <http.Request>[];
+      final h = _Harness((request) async {
+        if (request.url.path == '/v1/auth/refresh') return offlineRefusal();
+        writes.add(request);
+        return offlineRefusal();
+      });
+      await h.start();
+      await expectLater(
+        h.ledger.payOut(accessToken: 'ignored', supplierId: 's1', amountPaise: 500, method: 'CASH',
+            occurredAt: DateTime.utc(2026, 11, 30), businessDate: '2026-11-30', idempotencyKey: 'key-1'),
+        throwsA(isA<SessionEndedException>()),
+      );
+      expect(writes, hasLength(1), reason: 'refused before it happened; never sent again');
+    });
+
+    test('the OTP sign-in that follows uses the same device key', () async {
+      String? sentKey;
+      final h = _Harness((request) async {
+        if (request.url.path == '/v1/auth/refresh') return offlineRefusal();
+        if (request.url.path == '/v1/auth/otp/verify') {
+          sentKey = (jsonDecode(request.body) as Map<String, dynamic>)['device_public_key_b64'] as String;
+          return _json({
+            'access_token': _freshToken, 'refresh_token': 'r2', 'expires_in_s': 900, 'tenant_id': 't',
+            'user_id': 'u', 'device_id': 'd', 'role': 'OWNER', 'seq_prefix': 'A', 'needs_pin_setup': false,
+          }, 200);
+        }
+        return offlineRefusal();
+      });
+      await h.start();
+      final key = await SecureStorage(store: h.store).loadDeviceKeyPair();
+      await expectLater(h.ledger.listCustomers('ignored'), throwsA(isA<SessionEndedException>()));
+      await h.auth.verifyOtpAndSignIn(requestId: 'r', code: '123456', phone: '9876543210');
+      expect(sentKey, key!.publicKeyDerBase64());
+    });
+
+    test('any other session end still clears everything (unchanged)', () async {
+      final h = _Harness((request) async {
+        if (request.url.path == '/v1/auth/refresh') {
+          return _error('AUTH_INVALID', 401, {'reason': 'token_reuse_detected'});
+        }
+        return _error('AUTH_INVALID', 401);
+      });
+      await h.start();
+      await expectLater(h.ledger.listCustomers('ignored'), throwsA(isA<SessionEndedException>()));
+      expect(await SecureStorage(store: h.store).loadDeviceKeyPair(), isNull);
+    });
+  });
+
   test('a revoked device ends the session from any request', () async {
     final h = _Harness((request) async => _error('DEVICE_REVOKED', 403));
     await h.start();

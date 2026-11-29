@@ -13,14 +13,26 @@ Updated: 29 November 2026
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
 | F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
 | F6 Business details on the server (D-052) | **Done, approved, independently reviewed, on hosted (`0010`)** | `70b4a32` |
-| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 reviewed, tested locally, awaiting commit approval (D-055); F7.3–F7.5 not started** (one commit per step) | `ee006c3` (F7.1) |
+| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 committed `e8954ed` (D-055); F7.3 offline-limit enforcement reviewed, awaiting commit approval (D-056); F7.4 RBAC, F7.5 lost responses, F7.6 integrity/reversals not started** (one commit per step) | `ee006c3` (F7.1) |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
 | F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F7.2 "Session lifecycle" — reviewed, awaiting commit approval
+## Latest: F7.3 "Offline limit" — reviewed, awaiting commit approval
+
+No migration. Backend **550 passed, 1 skipped** (+16 `tests/test_offline_limit.py`:
+boundary at exactly 14 × 24 h, before/after, repeated and concurrent renewals, grace,
+stolen token, device/user mismatch, OTP recovery on the same device, legacy NULL contact,
+HTTP, a 61-day-old expired token and a retry after a lost refusal still hear
+`offline_limit_exceeded`); Flutter **172/172** (+5: session-only clear keeping key and local data, no loop, no
+money-write retry, same key at OTP, Login on cold start). Mutation checks 13/13 (server 9,
+app 4). Independent review: 1 MEDIUM (reason pre-empted -> device key wiped), fixed;
+LOW schema-name, weak sign-in test, overstated app test fixed; 2 LOW accepted (D-056). Live against dev: sign-in records contact; after 15 days offline renewal refused
+with `offline_limit_exceeded`, retry refused, clock untouched.
+
+## F7.2 "Session lifecycle" — APPROVED, committed `e8954ed`
 
 After the independent review (no critical/high; M1–M4, L5, L6, L9 fixed — D-055): backend
 **534 passed, 1 skipped**, Flutter **167/167**; 18/18 mutation checks caught across the

@@ -21,6 +21,7 @@ import 'device_identity.dart';
 abstract class KeyValueStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
+  Future<void> delete(String key);
   Future<void> deleteAll();
 }
 
@@ -34,6 +35,9 @@ class _FlutterSecureKeyValueStore implements KeyValueStore {
   @override
   Future<void> write(String key, String value) =>
       _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: key);
 
   @override
   Future<void> deleteAll() => _storage.deleteAll();
@@ -151,4 +155,13 @@ class SecureStorage {
   /// Signs this device all the way out: clears the session AND the device
   /// key. After this, the next sign-in registers as a new device.
   Future<void> clearAll() => _store.deleteAll();
+
+  /// Ends only the session: the device key and everything else stored on the
+  /// phone stay. Used when the server requires a fresh OTP sign-in (offline
+  /// limit, F7.3): the same phone signs back in as the same device.
+  Future<void> clearSession() async {
+    for (final key in const [_kAccessToken, _kRefreshToken, _kTenantId, _kUserId, _kDeviceId, _kRole, _kSeqPrefix]) {
+      await _store.delete(key);
+    }
+  }
 }

@@ -176,7 +176,6 @@ async def refresh(
             raw_refresh=payload.refresh_token,
             device_id=device_id,
         )
-        device.last_sync_at = utcnow()
         return s.RefreshOut(
             access_token=access,
             refresh_token=new_refresh,

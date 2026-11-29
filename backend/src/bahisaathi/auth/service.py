@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from bahisaathi.audit import service as audit
@@ -37,7 +37,7 @@ from bahisaathi.config import Settings, get_settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
-from bahisaathi.db.base import utcnow
+from bahisaathi.db.base import SCHEMA, utcnow
 from bahisaathi.db.session import set_tenant
 from bahisaathi.tenancy.models import (
     AppUser,
@@ -65,6 +65,38 @@ REFRESH_TTL_DAYS = 60
 # re-presented once, from its own device, within this window, while its replacement is
 # still unused. Anything else that re-presents a replaced token is treated as theft.
 REFRESH_REUSE_GRACE_S = 60
+
+
+def offline_limit_exceeded(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    device_id: uuid.UUID,
+    as_of: dt.datetime | None = None,
+) -> tuple[bool, int]:
+    """Has this device gone longer than the shop's `max_offline_days` without contact?
+
+    (F7.3, D-056.) Contact = a successful sign-in or token renewal, recorded in
+    `device.last_sync_at` by the DATABASE clock; a device that has never renewed counts
+    from when it was registered. The limit is exceeded when
+    `now() - last contact > max_offline_days x 24 h` -- exactly at the limit is still
+    allowed. Both sides of the comparison are database time, so neither the phone's
+    clock nor the app server's can move it. `as_of` exists for boundary tests only.
+    Returns (exceeded, max_offline_days).
+    """
+    row = session.execute(
+        text(
+            "SELECT (COALESCE(CAST(:as_of AS timestamptz), now()) "
+            "        - COALESCE(d.last_sync_at, d.created_at)) "
+            "       > make_interval(days => s.max_offline_days), s.max_offline_days "
+            f"FROM {SCHEMA}.device d JOIN {SCHEMA}.shop s ON s.id = d.tenant_id "
+            "WHERE d.tenant_id = :t AND d.id = :d"
+        ),
+        {"t": tenant_id, "d": device_id, "as_of": as_of},
+    ).one_or_none()
+    if row is None:
+        return True, 0
+    return bool(row[0]), int(row[1])
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +385,8 @@ def _bind_device(
         existing.model = device_info.get("model") or existing.model
         existing.os_version = device_info.get("os_version") or existing.os_version
         existing.app_version = device_info.get("app_version") or existing.app_version
+        # A fresh OTP sign-in is contact: it restarts the offline clock (F7.3).
+        existing.last_sync_at = func.now()
         session.flush()
         return existing
 
@@ -366,6 +400,7 @@ def _bind_device(
         model=device_info.get("model"),
         os_version=device_info.get("os_version"),
         app_version=device_info.get("app_version"),
+        last_sync_at=func.now(),
     )
     session.add(device)
     session.flush()
@@ -526,6 +561,36 @@ def refresh_tokens(
     ).all()
     session.refresh(token)
 
+    own_device = (
+        session.get(Device, (tenant_id, token.device_id))
+        if token.device_id == device_id
+        else None
+    )
+    if own_device is not None and own_device.revoked_at is None:
+        # Presented by its own live device. The offline limit is decided FIRST -- before
+        # revocation, reuse or expiry -- so a phone past `max_offline_days` always hears
+        # `offline_limit_exceeded`, which is what lets the app keep its device key: also
+        # when its refresh token has meanwhile expired, or when it retries after the
+        # refusal's response was lost and the family is already revoked (F7.3 review).
+        # Every other refusal keeps its own order and response below.
+        exceeded, max_days = offline_limit_exceeded(
+            session, tenant_id=tenant_id, device_id=own_device.id
+        )
+        if exceeded:
+            # Gone longer than the shop allows without contact: only a fresh OTP
+            # sign-in may continue (D-056). The family is revoked and that is
+            # committed, so retries, a lost-response grace or a stolen copy of any
+            # token in it cannot continue either; a refusal never touches
+            # `last_sync_at`, so trying again cannot extend anything.
+            _revoke_family(session, token, reason="offline_limit_exceeded")
+            _persist_then_fail(
+                session,
+                AppError(
+                    ErrorCode.AUTH_INVALID,
+                    details={"reason": "offline_limit_exceeded", "days": max_days},
+                ),
+            )
+
     if token.revoked_at is not None:
         raise AppError(ErrorCode.AUTH_INVALID)
 
@@ -610,6 +675,8 @@ def refresh_tokens(
         # their permissions and no PIN. The session ends instead (F7.2 review).
         raise AppError(ErrorCode.AUTH_INVALID, details={"reason": "device_user_changed"})
 
+    # Contact recorded by the database clock (F7.3), only after every check passed.
+    device.last_sync_at = func.now()
     grace_detail: dict[str, Any] = {}
     if grace_from is not None:
         # The replacement the phone never received is discarded, so it cannot be used by

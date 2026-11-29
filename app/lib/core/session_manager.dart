@@ -22,6 +22,10 @@ const kRenewalRetryDelay = Duration(seconds: 2);
 /// (often a wrong phone clock) — is temporary, and never signs anyone out.
 const _sessionOverCodes = {'AUTH_INVALID', 'DEVICE_REVOKED', 'DEVICE_UNKNOWN', 'FORBIDDEN'};
 
+/// The server's reason when a device was offline longer than the shop allows
+/// (F7.3): a fresh OTP sign-in is required, but this is still the same phone.
+const kOfflineLimitExceeded = 'offline_limit_exceeded';
+
 class SessionManager implements AccessTokenSource {
   SessionManager({
     required AuthRepository authRepository,
@@ -151,7 +155,13 @@ class SessionManager implements AccessTokenSource {
     _epoch++;
     _current = null;
     try {
-      await _auth.signOut();
+      if (reason == kOfflineLimitExceeded) {
+        // Not a security event about this phone: keep its device identity and
+        // every local record; only the session goes (F7.3).
+        await _auth.endSessionKeepingDevice();
+      } else {
+        await _auth.signOut();
+      }
     } finally {
       // Even if clearing storage failed, the app must leave the signed-in UI.
       onSessionEnded(reason);

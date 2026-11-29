@@ -139,5 +139,9 @@ class AuthRepository {
   /// resuming.
   Future<void> signOut() => _storage.clearAll();
 
+  /// Ends the session but keeps the device key and all other local data, so a
+  /// fresh OTP sign-in continues as the same device (F7.3).
+  Future<void> endSessionKeepingDevice() => _storage.clearSession();
+
   void dispose() => _api.close();
 }
