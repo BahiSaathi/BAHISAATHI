@@ -1,13 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/amount_words.dart';
+import '../core/api_client.dart';
 import '../core/business_profile_store.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui_kit.dart';
-import 'business_details_screen.dart';
 
 /// Invoice accent swatches — the app's own palette plus neutrals, never a
 /// second brand. moneyOut red is deliberately absent: on an invoice it
@@ -42,12 +42,20 @@ class InvoicePreviewScreen extends StatefulWidget {
     required this.profile,
     required this.onDone,
     required this.onNewSale,
+    this.onBusinessDetails,
   });
 
   final ActivityEntry entry;
+
+  /// The shop's current details — printed only on an entry that carries none
+  /// of its own. A server sale prints [ActivityEntry.business], the version it
+  /// was issued under (F6, D-052).
   final BusinessProfileStore profile;
   final VoidCallback onDone;
   final VoidCallback onNewSale;
+
+  /// Opens Business Details; null hides the button.
+  final VoidCallback? onBusinessDetails;
 
   @override
   State<InvoicePreviewScreen> createState() => _InvoicePreviewScreenState();
@@ -85,11 +93,12 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
         leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), tooltip: 'Back', onPressed: widget.onDone),
         title: Text('Invoice #${widget.entry.invoiceNo ?? '-'}'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined),
-            tooltip: 'Business details',
-            onPressed: () => showBusinessDetailsSheet(context, widget.profile),
-          ),
+          if (widget.onBusinessDetails != null)
+            IconButton(
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Business details',
+              onPressed: widget.onBusinessDetails,
+            ),
         ],
       ),
       body: Column(
@@ -273,7 +282,13 @@ class _InvoicePaper extends StatelessWidget {
   Widget build(BuildContext context) {
     const small = TextStyle(fontSize: 11, color: BahiColors.muted, letterSpacing: 0.6);
     const body = TextStyle(fontSize: 12.5, color: BahiColors.ink);
-    final name = profile.name.isEmpty ? 'Your shop' : profile.name;
+    // The bill's own details if it has them (a server sale, F6); otherwise today's.
+    final business = entry.business ?? profile.record;
+    final name = business?.businessName ?? (profile.name.isEmpty ? 'Your shop' : profile.name);
+    final phone = BusinessProfileRecord.localPhone(business?.phone1);
+    final address = business?.fullAddress ?? '';
+    final gstin = business?.gstin;
+    final licence = business?.licenceNo;
     final lines = entry.lines;
     final subtotal = lines.fold<int>(0, (s, l) => s + l.amountPaise);
     final adjustments = entry.amountPaise - subtotal;
@@ -328,20 +343,25 @@ class _InvoicePaper extends StatelessWidget {
             color: template == _Template.boldHeader ? Colors.white : accent,
           ),
         ),
-        if (profile.phone1.isNotEmpty)
+        if (phone != null)
           Text(
-            'Phone no.: ${profile.phone1}',
+            'Phone no.: $phone',
             style: small.copyWith(color: template == _Template.boldHeader ? Colors.white70 : null),
           ),
-        if (profile.address.isNotEmpty)
+        if (address.isNotEmpty)
           Text(
-            profile.address,
+            address,
             textAlign: centered ? TextAlign.center : TextAlign.start,
             style: small.copyWith(color: template == _Template.boldHeader ? Colors.white70 : null),
           ),
-        if (profile.gstin.isNotEmpty)
+        if (gstin != null)
           Text(
-            'GSTIN: ${profile.gstin}',
+            'GSTIN: $gstin',
+            style: small.copyWith(color: template == _Template.boldHeader ? Colors.white70 : null),
+          ),
+        if (licence != null)
+          Text(
+            'License no.: $licence',
             style: small.copyWith(color: template == _Template.boldHeader ? Colors.white70 : null),
           ),
         const SizedBox(height: 10),

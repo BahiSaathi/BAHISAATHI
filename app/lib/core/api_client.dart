@@ -375,6 +375,7 @@ class SaleRecord {
     required this.recordedAt,
     this.lines = const [],
     this.customerBalancePaise,
+    this.business,
   });
 
   final String txnId;
@@ -398,6 +399,11 @@ class SaleRecord {
   final String recordedAt;
   final List<SaleLineRecord> lines;
   final int? customerBalancePaise;
+
+  /// The business details this bill was issued under (F6, D-052) — what its
+  /// invoice prints, whatever the shop's details are today. Only on a single
+  /// sale (`GET /v1/sales/{id}`, `POST /v1/sales`), not in lists.
+  final BusinessProfileRecord? business;
 
   /// Money actually received for this bill (cash + digital).
   int get receivedPaise => cashPaise + digitalPaise;
@@ -426,7 +432,92 @@ class SaleRecord {
             .map(SaleLineRecord.fromJson)
             .toList(),
         customerBalancePaise: json['customer_balance_paise'] as int?,
+        business: json['business'] == null
+            ? null
+            : BusinessProfileRecord.fromJson(json['business'] as Map<String, dynamic>),
       );
+}
+
+/// `BusinessProfileOut` (F6): one version of the shop's business details.
+/// Versions are append-only on the server, so a bill can keep the details it
+/// was issued with. Optional fields are null when not set.
+class BusinessProfileRecord {
+  const BusinessProfileRecord({
+    required this.version,
+    required this.businessName,
+    this.ownerName,
+    this.businessType,
+    this.phone1,
+    this.phone2,
+    this.email,
+    this.addressLine,
+    this.city,
+    this.state,
+    this.pinCode,
+    this.licenceNo,
+    this.gstin,
+  });
+
+  final int version;
+  final String businessName;
+  final String? ownerName;
+  final String? businessType;
+
+  /// Stored normalised as `+91XXXXXXXXXX`.
+  final String? phone1;
+  final String? phone2;
+  final String? email;
+  final String? addressLine;
+  final String? city;
+  final String? state;
+  final String? pinCode;
+  final String? licenceNo;
+  final String? gstin;
+
+  /// "Shop 4, Station Road, Pune, Maharashtra 411001" — only the parts set.
+  String get fullAddress {
+    final place = [state, pinCode].whereType<String>().join(' ');
+    return [addressLine, city, if (place.isNotEmpty) place].whereType<String>().join(', ');
+  }
+
+  /// A stored `+91XXXXXXXXXX` as the shopkeeper writes it: 10 digits.
+  static String? localPhone(String? stored) =>
+      stored == null ? null : (stored.startsWith('+91') ? stored.substring(3) : stored);
+
+  factory BusinessProfileRecord.fromJson(Map<String, dynamic> json) => BusinessProfileRecord(
+        version: json['version'] as int,
+        businessName: json['business_name'] as String,
+        ownerName: json['owner_name'] as String?,
+        businessType: json['business_type'] as String?,
+        phone1: json['phone1'] as String?,
+        phone2: json['phone2'] as String?,
+        email: json['email'] as String?,
+        addressLine: json['address_line'] as String?,
+        city: json['city'] as String?,
+        state: json['state'] as String?,
+        pinCode: json['pin_code'] as String?,
+        licenceNo: json['licence_no'] as String?,
+        gstin: json['gstin'] as String?,
+      );
+
+  /// The body of `POST /v1/shop/profile`; empty strings mean "not set".
+  /// [version] goes as `base_version`: the version the form was filled from,
+  /// so a save from stale details is refused (409) instead of overwriting.
+  Map<String, dynamic> toJson() => {
+        'base_version': version,
+        'business_name': businessName,
+        'owner_name': ownerName,
+        'business_type': businessType,
+        'phone1': phone1,
+        'phone2': phone2,
+        'email': email,
+        'address_line': addressLine,
+        'city': city,
+        'state': state,
+        'pin_code': pinCode,
+        'licence_no': licenceNo,
+        'gstin': gstin,
+      };
 }
 
 /// `TransactionOut` from `GET /v1/transactions` — one Daybook entry (F2).
@@ -1304,6 +1395,30 @@ class BahiApiClient {
       deviceKeyPair: deviceKeyPair,
     );
     return RecordTxnResult.fromJson(body);
+  }
+
+  // ------------------------------------------------------ business details (F6)
+
+  /// Both roles may read (a helper prints invoices).
+  Future<BusinessProfileRecord> getBusinessProfile(String accessToken) async =>
+      BusinessProfileRecord.fromJson(await _getJson('/v1/shop/profile', accessToken: accessToken));
+
+  /// `POST /v1/shop/profile` — owner only (D-052). 201 when a new version was
+  /// written, 200 when nothing differed and the current one is returned.
+  Future<BusinessProfileRecord> saveBusinessProfile({
+    required String accessToken,
+    required BusinessProfileRecord details,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/shop/profile',
+      details.toJson(),
+      accessToken: accessToken,
+      expectedStatus: 201,
+      alsoAccept: 200,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return BusinessProfileRecord.fromJson(body);
   }
 
   // -------------------------------------------------------------- expenses (F5)

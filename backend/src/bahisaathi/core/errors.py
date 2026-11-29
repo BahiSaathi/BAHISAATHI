@@ -31,6 +31,8 @@ class ErrorCode:
     NOT_FOUND = "NOT_FOUND"
     VALIDATION_FAILED = "VALIDATION_FAILED"
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
+    # Saved from details that someone else has since changed (F6 business details).
+    STALE_VERSION = "STALE_VERSION"
     SMS_NOT_CONFIGURED = "SMS_NOT_CONFIGURED"
 
 
@@ -81,6 +83,10 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "This entry was already saved with different details.",
         "यह एंट्री पहले अलग जानकारी के साथ सेव हो चुकी है।",
     ),
+    ErrorCode.STALE_VERSION: (
+        "These details were changed from another phone. Check the latest and save again.",
+        "यह जानकारी दूसरे फ़ोन से बदली गई है। नई जानकारी देखकर फिर से सेव करें।",
+    ),
     ErrorCode.SMS_NOT_CONFIGURED: (
         "SMS delivery is not configured on this server.",
         "इस सर्वर पर SMS भेजना सेट नहीं है।",
@@ -106,6 +112,7 @@ _STATUS: dict[str, int] = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.VALIDATION_FAILED: 422,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
+    ErrorCode.STALE_VERSION: 409,
     ErrorCode.SMS_NOT_CONFIGURED: 503,
 }
 

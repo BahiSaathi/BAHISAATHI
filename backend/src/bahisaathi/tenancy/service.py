@@ -51,6 +51,12 @@ def create_shop_with_owner(
     """
     from bahisaathi.tenancy.models import Shop  # local: avoids a cycle at import time
 
+    # One clean name for the shop row and its business details (F6): a blank or
+    # whitespace-only name would print an empty invoice header.
+    shop_name = " ".join(str(shop_name).split())
+    if not shop_name or len(shop_name) > 120:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "shop_name"})
+
     try:
         normalised = security.normalise_phone(owner_phone)
     except ValueError as exc:
@@ -96,6 +102,10 @@ def create_shop_with_owner(
     from bahisaathi.expenses.service import seed_builtin_categories  # local: import cycle
 
     seed_builtin_categories(session, tenant_id=tenant_id)
+    # ...and version 1 of its business details (F6, D-052): the name, nothing else yet.
+    from bahisaathi.tenancy.profile import seed_profile
+
+    seed_profile(session, tenant_id=tenant_id, business_name=shop_name, owner_id=owner_id)
 
     recovery_code = security.generate_recovery_code()
     audit.record(
@@ -243,7 +253,7 @@ def bootstrap_snapshot(
         # tells a device its cached copy is stale. Until then it is a fixed placeholder
         # rather than a value pretending to describe a policy that does not exist yet.
         "policy_version": 0,
-        "schema_version": "0009_expenses",
+        "schema_version": "0010_business_profile",
         "server_seq": server_seq,
         "customers": [
             {

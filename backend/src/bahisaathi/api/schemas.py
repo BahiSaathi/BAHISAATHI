@@ -141,7 +141,8 @@ class PinVerifyOut(Strict):
 
 
 class CreateShopIn(Strict):
-    shop_name: str = Field(min_length=1, max_length=200)
+    # 120: the longest business name a profile (and an invoice) holds (F6, D-052).
+    shop_name: str = Field(min_length=1, max_length=120)
     owner_phone: str = Field(min_length=10, max_length=20)
     owner_name: str = Field(min_length=1, max_length=120)
 
@@ -374,10 +375,50 @@ class TransactionOut(Strict):
     note: str | None
 
 
+class BusinessProfileIn(Strict):
+    """F6 business details. Every field but the name is optional; empty means not set."""
+
+    business_name: str = Field(min_length=1, max_length=120)
+    # The version this form was filled from; a stale one is refused with 409 (review, F6).
+    base_version: int = Field(ge=1)
+    owner_name: str | None = Field(default=None, max_length=80)
+    business_type: str | None = Field(default=None, max_length=60)
+    phone1: str | None = Field(default=None, max_length=20)
+    phone2: str | None = Field(default=None, max_length=20)
+    email: str | None = Field(default=None, max_length=120)
+    address_line: str | None = Field(default=None, max_length=200)
+    city: str | None = Field(default=None, max_length=60)
+    state: str | None = Field(default=None, max_length=60)
+    pin_code: str | None = Field(default=None, max_length=6)
+    licence_no: str | None = Field(default=None, max_length=60)
+    # Room for spaces ("27 AAPFU 0939F1ZV"), which the service removes before checking.
+    gstin: str | None = Field(default=None, max_length=20)
+
+
+class BusinessProfileOut(Strict):
+    # Versions are append-only; a bill names the version it was issued under (D-052).
+    version: int
+    business_name: str
+    owner_name: str | None
+    business_type: str | None
+    phone1: str | None
+    phone2: str | None
+    email: str | None
+    address_line: str | None
+    city: str | None
+    state: str | None
+    pin_code: str | None
+    licence_no: str | None
+    gstin: str | None
+    updated_at: str
+
+
 class SaleOut(SaleSummaryOut):
     lines: list[SaleLineOut]
     # The customer's udhaar after this sale; null for a walk-in cash sale.
     customer_balance_paise: int | None
+    # The business details as at billing (F6, D-052): what the invoice prints.
+    business: BusinessProfileOut
 
 
 # ------------------------------------------------------------------ items and stock (F3)

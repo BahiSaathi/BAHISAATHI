@@ -340,6 +340,19 @@ class LedgerRepository {
     );
   }
 
+  // ------------------------------------------------------ business details (F6)
+
+  Future<BusinessProfileRecord> getBusinessProfile(String accessToken) =>
+      _api.getBusinessProfile(accessToken);
+
+  Future<BusinessProfileRecord> saveBusinessProfile({
+    required String accessToken,
+    required BusinessProfileRecord details,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.saveBusinessProfile(accessToken: accessToken, details: details, deviceKeyPair: keyPair);
+  }
+
   // -------------------------------------------------------------- expenses (F5)
 
   Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) =>

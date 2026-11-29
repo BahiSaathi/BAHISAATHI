@@ -34,6 +34,7 @@ __all__ = [
     "RefreshToken",
     "Role",
     "Shop",
+    "ShopProfile",
     "UserStatus",
 ]
 
@@ -96,6 +97,52 @@ class Shop(Base):
     audio_retention_days: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default=text("0")
     )
+    created_at: Mapped[dt.datetime] = mapped_column(
+        TZDateTime, nullable=False, server_default=text("now()")
+    )
+
+
+class ShopProfile(Base):
+    """One version of a shop's business details (F6, migration 0010, D-052).
+
+    Append-only (SELECT, INSERT): an edit is a new version, so a bill keeps showing the
+    details it was issued with. The current profile is the highest version.
+    """
+
+    __tablename__ = "shop_profile"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id"], ["shop.id"], name="fk_shop_profile_shop"),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["app_user.tenant_id", "app_user.id"],
+            name="fk_shop_profile_user",
+        ),
+        CheckConstraint("version >= 1", name="ck_shop_profile_version_positive"),
+        CheckConstraint("btrim(business_name) <> ''", name="ck_shop_profile_name_not_blank"),
+        CheckConstraint(
+            "pin_code IS NULL OR pin_code ~ '^[1-9][0-9]{5}$'", name="ck_shop_profile_pin_code"
+        ),
+        CheckConstraint(
+            "gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'", name="ck_shop_profile_gstin"
+        ),
+        {"comment": "Append-only versions of a shop's business details. SELECT, INSERT only."},
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    business_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    owner_name: Mapped[str | None] = mapped_column(String(80))
+    business_type: Mapped[str | None] = mapped_column(String(60))
+    phone1: Mapped[str | None] = mapped_column(String(13))
+    phone2: Mapped[str | None] = mapped_column(String(13))
+    email: Mapped[str | None] = mapped_column(String(120))
+    address_line: Mapped[str | None] = mapped_column(String(200))
+    city: Mapped[str | None] = mapped_column(String(60))
+    state: Mapped[str | None] = mapped_column(String(60))
+    pin_code: Mapped[str | None] = mapped_column(String(6))
+    licence_no: Mapped[str | None] = mapped_column(String(60))
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     created_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")
     )

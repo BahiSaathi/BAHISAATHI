@@ -110,7 +110,12 @@ class _MoreTabState extends State<MoreTab> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              widget.profile.industry.isEmpty ? 'Business details bharein' : widget.profile.industry,
+                              widget.profile.record == null && widget.profile.loadError != null
+                                  // Not "fill in your details": they may well exist.
+                                  ? 'Details load nahi hui — dobara dekhne ke liye tap karein'
+                                  : widget.profile.businessType.isEmpty
+                                      ? 'Business details bharein'
+                                      : widget.profile.businessType,
                               style: const TextStyle(fontSize: 15, color: BahiColors.muted),
                             ),
                           ],

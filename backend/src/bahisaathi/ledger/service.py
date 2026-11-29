@@ -53,6 +53,7 @@ from bahisaathi.ledger.models import (
 )
 from bahisaathi.purchasing.models import Purchase, Supplier, SupplierPayment
 from bahisaathi.sync.models import EnvelopeResult, SyncEnvelope
+from bahisaathi.tenancy import profile as shop_profile
 from bahisaathi.tenancy.models import Device
 
 __all__ = [
@@ -605,6 +606,7 @@ def record_udhaar(
             cash_paise=0,
             digital_paise=0,
             credit_paise=amount,
+            profile_version=shop_profile.current_version(session, tenant_id=tenant_id),
         )
     )
     session.add(
@@ -1102,6 +1104,8 @@ def create_sale(
             discount_paise=discount,
             bill_number=bill_number,
             has_lines=True,
+            # The business details this bill is issued under, frozen with it (F6, D-052).
+            profile_version=shop_profile.current_version(session, tenant_id=tenant_id),
         )
     )
     # `sale` must exist before its lines (non-deferrable FK), same reason as _add_txn.
@@ -1275,6 +1279,12 @@ def get_sale(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> di
     ]
     result["customer_balance_paise"] = (
         _customer_balance(session, tenant_id, sale.customer_id) if sale.customer_id else None
+    )
+    # The details the bill was issued under; a sale from before F6 shows version 1.
+    result["business"] = shop_profile.profile_dict(
+        shop_profile.profile_version(
+            session, tenant_id=tenant_id, version=sale.profile_version or 1
+        )
     )
     return result
 

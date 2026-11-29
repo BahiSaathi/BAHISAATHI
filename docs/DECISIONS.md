@@ -6,6 +6,57 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F6 Business details — 29 November 2026
+
+### D-052 Business details on the server, versioned; a bill keeps its details — **Accepted** (owner's decisions on four points)
+Migration `0010_business_profile`: `shop_profile` — append-only versions (SELECT/INSERT
+only, RLS forced), one row per save — and a nullable `sale.profile_version` (composite FK).
+- **A bill shows the details as at billing** (owner). Saving appends version N+1; every
+  sale (itemised or plain udhaar) records the version current when it was issued, and
+  `GET /v1/sales/{id}` returns that version as `business`, which the invoice prints. A sale
+  from before F6 has NULL and shows version 1, which the migration seeds for every existing
+  shop from `shop.name` with everything else empty — what the server actually knew.
+  Details typed on a phone before F6 were device-only and session-only; they were never
+  on the server, so they are not migrated.
+- **Fields: today's form plus a full address** (owner): business name (required), owner
+  name, business type, phone 1 and 2, email, address line, city, state, PIN code, shop
+  licence number, GSTIN (optional). Not settings: currency (INR) and time zone
+  (Asia/Kolkata — `business_date` depends on it); app language stays per device.
+- **Bill numbering unchanged** (owner): A-12 per device. **No logo in F6** (owner): it
+  needs file storage, to be decided with any other uploads.
+- Only the owner saves (`POST /v1/shop/profile`, device-signed, 403 for a helper); both
+  roles read (`GET /v1/shop/profile`) because a helper prints invoices. The shop is the
+  session's, never the request's (`extra="forbid"` refuses a `tenant_id` in the body).
+- Implementation choices (mine): validation is strict where a wrong value would be printed
+  on a customer's bill — GSTIN shape, state code and the GSTN check digit; Indian mobile
+  numbers, stored normalised `+91XXXXXXXXXX`; PIN code `[1-9]\d{5}`; state from the 36
+  states/UTs. No cross-check of the GSTIN's state code against the chosen state (merged UT
+  codes make that a false-rejection risk). Saving identical details writes no version (200).
+  Concurrent saves are serialised by a per-shop advisory lock. `shop.name` follows the
+  business name so sign-in and bootstrap show the same name. The audit row lists which
+  fields changed, not their values (those are on the version row). Business contact
+  details are stored readable: they exist to be printed on every invoice.
+- **Independent review (separate reviewer agent, 29 Nov 2026): no critical or high
+  findings.** Fixed: (medium) a save from stale details could silently write old values
+  back over newer ones from another of the owner's phones — every save now carries
+  `base_version`, refused with `STALE_VERSION` (409) under the per-shop lock if anyone has
+  saved since, and the form re-reads the server copy whenever it opens and reloads on 409;
+  (low) lengths are checked after normalising (a lowercased email can grow) and control
+  characters are refused, so neither reaches the database as a 500; phones must use ASCII
+  digits (Devanagari digits passed `isdigit`); a GSTIN typed with spaces is accepted;
+  `shop.name` is compared with the shop row itself, so it can never drift from the
+  business name, and creating a shop cleans the name once and refuses a blank one (the
+  schema limit is now 120, matching the profile); a `CHECK` refuses a blank business name;
+  the migration seed cleans names the same way and runs with `row_security = off`, so it
+  fails instead of silently seeding through a filter; schema-level 422s name their field
+  in the app; More says when the details failed to load rather than "fill them in"; the
+  advisory lock uses a "PROF" tag like the others. Downgrade of `0010` destroys the
+  version history (a re-upgrade shows every bill as version 1) — dev only, never hosted.
+- Found on the emulator, not F6's to fix: the app refreshes its access token only at start
+  and resume, so after an idle stretch any screen's write gets 401 until the app restarts.
+  Pre-existing since Milestone 3; for F7's session handling. F6's own part — the error
+  showing at the end of a long form, out of sight — is fixed (shown beside Save).
+
 ## F5 Expenses — 29 November 2026
 
 ### D-051 Expenses: owner only, paid when recorded, per-shop categories — **Accepted** (owner's decisions on four points)

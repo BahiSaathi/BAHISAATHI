@@ -69,6 +69,8 @@ stale data — credit limits above all. See §4.
 | Record expense (**F5, built**) | No | Yes | voice, app | T1 | allowed |
 | **NEW (F5)** View expenses / expense totals | No | Yes | app | T0 | server_only |
 | **NEW (F5)** Add an expense category | No | Yes | app | T0 | server_only |
+| **NEW (F6)** View business details (printed on invoices) | Yes | Yes | app | T0 | allowed |
+| **NEW (F6)** Change business details | No | Yes | app only | T0 | server_only |
 | Draft customer reminder / dealer order | Draft only | Yes | voice, app | T1 draft | allowed |
 | Send customer reminder / dealer order | No | Yes | app only | T3 | server_only |
 | **NEW** Request correction of an entry | Yes | Yes | app only | T1 | allowed |

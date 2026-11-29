@@ -197,6 +197,9 @@ def _sale_out(sale: dict) -> s.SaleOut:
             for line in sale["lines"]
         ],
         customer_balance_paise=sale["customer_balance_paise"],
+        business=s.BusinessProfileOut(
+            **{**sale["business"], "updated_at": sale["business"]["updated_at"].isoformat()}
+        ),
     )
 
 

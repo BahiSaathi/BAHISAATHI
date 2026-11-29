@@ -158,4 +158,4 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0009_expenses"}
+    return {"status": "ready", "schema_version": "0010_business_profile"}

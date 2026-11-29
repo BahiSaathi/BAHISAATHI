@@ -26,6 +26,7 @@ from sqlalchemy import (
     Date,
     ForeignKeyConstraint,
     Index,
+    Integer,
     LargeBinary,
     Numeric,
     SmallInteger,
@@ -325,6 +326,11 @@ class Sale(Base):
             "credit_paise = 0 OR customer_id IS NOT NULL",
             name="ck_sale_credit_requires_customer",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "profile_version"],
+            ["shop_profile.tenant_id", "shop_profile.version"],
+            name="fk_sale_profile_version",
+        ),
         {"comment": "Append-only. App role has SELECT, INSERT only."},
     )
 
@@ -352,6 +358,9 @@ class Sale(Base):
     has_lines: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # The business-details version this bill was issued under (F6, D-052). NULL for a
+    # sale from before F6: it shows version 1.
+    profile_version: Mapped[int | None] = mapped_column(Integer)
 
 
 class SaleLine(Base):

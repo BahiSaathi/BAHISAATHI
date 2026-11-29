@@ -78,6 +78,7 @@ class ActivityEntry {
     required this.businessDate,
     required this.createdAt,
     required this.postedToLedger,
+    this.business,
   });
 
   /// A sale exactly as the server stored it: amounts, bill number and lines
@@ -101,6 +102,7 @@ class ActivityEntry {
         note: sale.note,
         businessDate: sale.businessDate,
         createdAt: DateTime.parse(sale.occurredAt).toLocal(),
+        business: sale.business,
         postedToLedger: true,
       );
 
@@ -157,6 +159,10 @@ class ActivityEntry {
   /// types in "Create New Bill" that have no backend yet — those are tracked
   /// locally for this session and never touch the real ledger.
   final bool postedToLedger;
+
+  /// For a server sale: the business details it was issued under (F6), which
+  /// its invoice prints. Null for anything else.
+  final BusinessProfileRecord? business;
 
   int get balancePaise => amountPaise - receivedPaise;
 

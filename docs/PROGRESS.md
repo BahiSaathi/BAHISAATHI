@@ -11,16 +11,69 @@ Updated: 29 November 2026
 | F2 Server-backed Daybook (D-048) | **Done, approved** | `b66cdfb` |
 | F3 Items / stock on the server (D-049) | **Done, approved, on hosted (`0007`)** | `3bc334c` |
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
-| F5 Expenses (owner-only, D-051) | **TESTED LOCALLY — USER APPROVAL REQUIRED** (not committed; `0009` local only) | — |
-| F6 Business details on the server | NOT STARTED | — |
+| F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
+| F6 Business details on the server (D-052) | **TESTED LOCALLY, INDEPENDENTLY REVIEWED — USER APPROVAL REQUIRED** (not committed; `0010` local only) | — |
 | F7 PIN / owner gating (incl. helper scoping of reads, reversals) | NOT STARTED | — |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
-| F5 | done | done | `0009` local dev + test DB; hosted still `0008` | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
+| F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F5 "Expenses" — built and tested locally, awaiting the owner's review
+## Latest: F6 "Business details" — reviewed and tested locally, awaiting the owner's approval
+
+After the independent review (no critical/high; fixes in D-052): backend **474 passed,
+1 skipped** (32 in `tests/test_business.py`), Flutter **148/148** (10 in
+`business_test.dart`); every fix fails its test when removed. Final `0010` probed on a
+throwaway DB with shops (names cleaned in the seed) and re-applied on dev; F6 smoke
+dry-run on dev **16/16** (incl. a stale save → 409). Emulator: the form re-reads on open,
+and a save with its base version wrote version 2 (201).
+
+The first build, before the review:
+
+Owner decisions (D-052): bills keep the details as at billing (versioned profile); today's
+form plus a full address; numbering unchanged; no logo.
+
+Built: migration `0010_business_profile` (append-only `shop_profile` versions, version 1
+seeded per shop with a guard; `sale.profile_version` + composite FK); `tenancy/profile.py`
+(strict validation incl. GSTIN check digit, no-op on identical save, per-shop lock,
+`shop.name` kept in step, audit of changed field names); `GET/POST /v1/shop/profile`
+(both roles read, owner saves, signed); every sale records its version and
+`GET /v1/sales/{id}` returns it as `business`. App: Business Details is server-backed
+(owner edits, helper read-only, state picker, errors beside Save); invoices print the
+bill's own details; More card from the server.
+
+Verified (29 Nov 2026): backend **465 passed, 1 skipped** (+23 `tests/test_business.py`),
+ruff clean; mutation checks (no owner check, identical save appends, bill shows the latest
+details, no GSTIN check digit, no per-shop lock) each caught. Flutter analyze clean,
+**144/144** (+6 `test/screens/business_test.dart`); invoice-precedence and helper-Save
+mutations caught. Dev DB `0009 → 0010 → 0009 → 0010` (5 shops → 5 profiles; 6 older sales
+NULL → version 1). Emulator (owner, Demo Kirana): form loaded version 1 from the server →
+owner name, type, phone saved → version 2 (201, phone stored `+919876543210`, attributed
+to the owner); More card updated; pre-F6 invoice A-3 still prints version 1 (no phone).
+
+## F5 "Expenses" — APPROVED, committed `3780bef`, on hosted
+
+**Hosted at `0009_expenses` (29 Nov 2026)**, owner-authorised, same protocol: read-only
+pre-flight (project ref, revision `0008`, existing kinds and accounts inside the widened
+CHECKs, `gen_random_uuid()` available, every txn balances, no colliding objects); offline
+SQL reviewed (two CHECKs re-created as supersets, two tables, seed + guard, RLS/grants —
+no DROP TABLE/TRUNCATE/DELETE); `pg_dump` backup
+`C:\Users\KIIT0001\bahisaathi_backups\hosted_bahi_pre0009_20261129-204246.sql` (sha256
+`007b47f3…6127`) restored into a scratch DB with 0 errors and identical counts, and `0009`
+rehearsed on that restored copy (13 shops × 10 categories) before hosted; only
+`alembic upgrade 0009_expenses` run. Post-check: RLS forced + tenant policies on both
+tables, `expense` SELECT/INSERT only, `expense_category` no DELETE, constraints and widened
+CHECKs present, deferred triggers intact, every one of 13 shops has exactly the ten
+built-ins. Hosted smoke **24/24** (tenants `SMOKE TEST F5 A/B` + a helper): helper 403 on
+every expense route, owner cash and UPI expenses, replay/409, custom category 201/200,
+whole-filter summary on a 1-row page, cursor, owner/helper Daybook, dashboard, malformed
+and unsigned refused, isolation (404s), and — read-only on the smoke tenant — postings
+`+EXPENSE 20000 / -CASH 20000`, two expense rows, every txn balances. Outside the F5 smoke
+shops every count is unchanged (txn 18, ledger_line 39, …; no expenses, no custom
+categories).
+
+The record of the build:
 
 Owner decisions (D-051): built-in categories plus owner-added ones; paid when recorded
 (CASH/DIGITAL); reversal deferred to F7; helpers see no expenses (Daybook rows hidden now,

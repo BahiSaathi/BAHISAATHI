@@ -56,6 +56,7 @@ TENANT_TABLES = [
     "product_cost_state",
     "expense_category",
     "expense",
+    "shop_profile",
 ]
 
 

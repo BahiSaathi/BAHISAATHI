@@ -87,7 +87,18 @@ class _AppShellState extends State<AppShell> {
     widget.authRepository.currentSession().then((session) {
       if (mounted) _isOwner.value = session?.role == 'OWNER';
     });
+    // The shop's business details from the server (F6); the More card and the
+    // form read them, and a failed load is shown there with a retry.
+    _profile.load(widget.ledgerRepository, widget.accessToken);
   }
+
+  void _openBusinessDetails() => showBusinessDetailsSheet(
+        context,
+        _profile,
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        isOwner: _isOwner.value,
+      );
 
   @override
   void dispose() {
@@ -215,6 +226,7 @@ class _AppShellState extends State<AppShell> {
       profile: _profile,
       onDone: _pop,
       onNewSale: () => _replace(_newSale()),
+      onBusinessDetails: _openBusinessDetails,
     );
   }
 
@@ -430,7 +442,7 @@ class _AppShellState extends State<AppShell> {
         valueListenable: _isOwner,
         builder: (context, isOwner, _) => MoreTab(
           profile: _profile,
-          onBusinessDetails: () => showBusinessDetailsSheet(context, _profile),
+          onBusinessDetails: _openBusinessDetails,
           onDaybook: _openDaybook,
           onSaleReport: _openSaleReport,
           // Owner only (D-051): a helper has no expense list to open.

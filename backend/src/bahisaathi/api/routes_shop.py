@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
 
 from bahisaathi.api import schemas as s
@@ -14,9 +14,13 @@ from bahisaathi.api.deps import (
     get_settings_dep,
     require_owner,
     system_db,
+    verify_request_assertion,
 )
 from bahisaathi.config import Settings
+from bahisaathi.core.errors import AppError, ErrorCode
+from bahisaathi.tenancy import profile as shop_profile
 from bahisaathi.tenancy import service as shop_service
+from bahisaathi.tenancy.models import Role
 
 router = APIRouter(prefix="/v1", tags=["shop"])
 
@@ -53,6 +57,43 @@ def bootstrap(caller: Caller = Depends(current_caller)) -> dict[str, Any]:
     return shop_service.bootstrap_snapshot(
         caller.session, tenant_id=caller.tenant_id, user_id=caller.user_id
     )
+
+
+def _profile_out(p: dict[str, Any]) -> s.BusinessProfileOut:
+    return s.BusinessProfileOut(**{**p, "updated_at": p["updated_at"].isoformat()})
+
+
+@router.get("/shop/profile", response_model=s.BusinessProfileOut)
+def get_profile(caller: Caller = Depends(current_caller)) -> s.BusinessProfileOut:
+    """The current business details. Both roles: a helper prints invoices (D-052)."""
+    return _profile_out(
+        shop_profile.profile_dict(
+            shop_profile.current_profile(caller.session, tenant_id=caller.tenant_id)
+        )
+    )
+
+
+@router.post("/shop/profile", response_model=s.BusinessProfileOut, status_code=201)
+def save_profile(
+    payload: s.BusinessProfileIn,
+    response: Response,
+    caller: Caller = Depends(verify_request_assertion),
+) -> s.BusinessProfileOut:
+    """Owner only (D-052). Appends a new version (201), or returns the current one
+    unchanged (200) when nothing differs. The shop is the caller's, never the body's."""
+    if not caller.is_owner:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    profile, changed = shop_profile.save_profile(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        fields=payload.model_dump(exclude={"base_version"}),
+        base_version=payload.base_version,
+    )
+    if not changed:
+        response.status_code = 200
+    return _profile_out(profile)
 
 
 @router.post("/users", response_model=s.AddHelperOut, status_code=201)
