@@ -62,7 +62,10 @@ class _PartiesTabState extends State<PartiesTab> {
 
   void _refresh() {
     if (!mounted) return;
-    setState(() => _customers = widget.ledgerRepository.listCustomers(widget.accessToken));
+    // A block body: an arrow would return the Future from setState's callback.
+    setState(() {
+      _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+    });
   }
 
   bool _matches(String name, String? phone) {

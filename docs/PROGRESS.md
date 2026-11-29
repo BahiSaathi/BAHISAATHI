@@ -2,7 +2,44 @@
 
 Updated: 29 November 2026
 
-## Latest: F1 "Sales, done properly" — APPROVED by the owner, applied to hosted
+## Feature tracker (29 Nov 2026)
+
+| Feature | Status | Commit |
+|---|---|---|
+| F1 Sales (one SALE txn, split settlement, lines, bill numbers) | **Done, approved, on hosted** | `4edf488` backend, `5a82608` app |
+| Android system back fix (D-047) | **Done** | `54dd019` |
+| F2 Server-backed Daybook (D-048) | **Done, approved** | `feat(daybook): server-backed daybook and bills` |
+| F3 Items / stock on the server | **Next — planning** | — |
+| F4 Suppliers / purchases | Not started | — |
+| F5 Expenses (owner-only) | Not started | — |
+| F6 Business details on the server | Not started | — |
+| F7 PIN / owner gating (incl. helper scoping of reads) | Not started | — |
+| F8 Remaining bill types (now LOCAL-only) | Not started | — |
+
+## F2 "Server-backed Daybook" — APPROVED and committed
+
+`GET /v1/transactions` (read-only, no migration) lists sales, udhaar, payments and opening
+balances newest first; Daybook and Bills read it, so payments survive an app restart. Entry
+money figures come from the same ledger lines as the dashboard, so a day's list always adds
+up to its header. Opening balances are listed (labelled); helper scoping is F7's. D-048.
+
+Verified: backend **334 passed, 1 skipped** (+7 in `tests/test_daybook.py`; mutation check
+— counting non-cash lines as money in — fails 3 of them); Flutter **104/104** (+8 in
+`test/screens/daybook_and_bills_test.dart`, incl. an app-restart case); emulator: payment
+recorded, app force-stopped, Daybook and Bills still show it and reconcile (₹30 + ₹50 = ₹80
+Money In); hosted smoke **8/8** with tenants `SMOKE TEST F2 A/B` (rows remain, append-only).
+
+Owner review fix: Bills' "Today's sales" was summed from its 100-entry list and could silently
+understate a busy day; it now shows the server's full-day figure, and both capped lists say
+when they hit their cap. A test with 100 listed sales against a larger day total fails on the
+old code.
+
+Found and fixed during F2: `setState(() => _future = load())` returned a Future from the
+setState callback (Flutter rejects it) in Bills and Sale Report refresh (F1 code), the Parties
+refresh (UI rebuild) and the invoice retry — Bills/Parties threw on every refresh after a
+write in debug builds. Regression test for Parties fails against the old code.
+
+## F1 "Sales, done properly" — APPROVED by the owner, applied to hosted
 
 Work now runs feature by feature (F1…F8) under the owner's engineering brief. F1 status:
 **approved (29 Nov 2026) and applied to hosted.** Decisions: D-043 (owner), D-044–D-046.
@@ -56,7 +93,7 @@ message; 6 of them fail against the unfixed code) and verified on the emulator w
 hardware BACK events. Flutter suite 96/96.
 
 **Open issues found during F1 (not fixed — out of F1's scope):**
-- Payments still show in Daybook/Bills from a session-only list (F2 moves this to the server).
+- ~~Payments shown from a session-only list~~ — resolved by F2 (server-backed Daybook).
 - Dashboard/sales reads are open to helpers (owner-only gating is F7); `POST /v1/shops`
   unauthenticated (M9); local Items stock is still device-only (F3).
 

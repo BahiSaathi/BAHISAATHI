@@ -96,6 +96,28 @@ class ActivityEntry {
         postedToLedger: true,
       );
 
+  /// A Daybook entry exactly as the server reports it (`GET /v1/transactions`).
+  /// [kind] keeps the server's value (`SALE`, `PAYMENT_IN`, `OPENING`), and
+  /// what was received is the server's money-in figure, never recomputed.
+  factory ActivityEntry.fromTransaction(TransactionRecord t) => ActivityEntry(
+        id: t.txnId,
+        kind: t.kind,
+        partyName: t.partyName ?? (t.kind == 'SALE' ? 'Cash sale' : '—'),
+        amountPaise: t.totalPaise,
+        receivedPaise: t.moneyInPaise,
+        invoiceNo: t.billNumber,
+        method: t.method ??
+            switch (t.settlement) {
+              'CASH' => 'CASH',
+              'DIGITAL' => 'DIGITAL',
+              _ => null,
+            },
+        note: t.note,
+        businessDate: t.businessDate,
+        createdAt: DateTime.parse(t.occurredAt).toLocal(),
+        postedToLedger: true,
+      );
+
   final String id;
   final String kind;
   final String partyName;
@@ -129,11 +151,14 @@ class ActivityEntry {
   bool get isCashSale => kind == 'SALE' && amountPaise > 0 && receivedPaise >= amountPaise;
 }
 
-/// Session-local record of entries created through the app that have no
-/// server list to read from yet: payments and udhaar until the Daybook reads
-/// the server ledger (F2), and the bill types with no backend at all.
-/// Sales are NOT kept here — they are read from `GET /v1/sales`.
-/// Deliberately in-memory only (no `hive`/`sqflite`): it resets on restart.
+/// Session-local record of the bill types in "Create New Bill" that have no
+/// backend yet (Sale Return, Purchase, Expense, …; F8) — they are shown with
+/// a LOCAL chip and never touch the real ledger.
+///
+/// Nothing real is kept here: sales, udhaar, payments and opening balances
+/// are read from the server (`GET /v1/transactions`, `GET /v1/sales`), so
+/// they survive an app restart. Deliberately in-memory only (no
+/// `hive`/`sqflite`): it resets on restart.
 class RecentActivityStore extends ChangeNotifier {
   final List<ActivityEntry> _entries = [];
 

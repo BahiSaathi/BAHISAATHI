@@ -66,7 +66,6 @@ class RecordPaymentScreen extends StatefulWidget {
     required this.currentBalancePaise,
     required this.onSaved,
     required this.onBack,
-    this.onRecorded,
   });
 
   final LedgerRepository ledgerRepository;
@@ -79,10 +78,6 @@ class RecordPaymentScreen extends StatefulWidget {
 
   final VoidCallback onSaved;
   final VoidCallback onBack;
-
-  /// Told what was written, after the server confirmed it and before
-  /// [onSaved] — lets the shell list it in Bills and Daybook.
-  final void Function(int amountPaise, String method, String? note, String businessDate)? onRecorded;
 
   @override
   State<RecordPaymentScreen> createState() => _RecordPaymentScreenState();
@@ -183,7 +178,6 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
         businessDate: pending.businessDate,
         idempotencyKey: pending.idempotencyKey,
       );
-      widget.onRecorded?.call(pending.amountPaise, pending.method, pending.note, pending.businessDate);
       widget.onSaved();
     } on ApiException catch (e) {
       setState(() {

@@ -115,24 +115,6 @@ class _AppShellState extends State<AppShell> {
     ));
   }
 
-  /// Payments have no server list yet (F2), so the Daybook and Bills show
-  /// this session's from here. Udhaar needs no such copy: it is a SALE on the
-  /// server and `GET /v1/sales` lists it.
-  void _recordPaymentLocally(String customerName, int amountPaise, String method, String? note, String businessDate) {
-    _activity.add(ActivityEntry(
-      id: 'payment-${DateTime.now().microsecondsSinceEpoch}',
-      kind: 'PAYMENT_IN',
-      partyName: customerName,
-      amountPaise: amountPaise,
-      receivedPaise: amountPaise,
-      method: method,
-      note: note,
-      businessDate: businessDate,
-      createdAt: DateTime.now(),
-      postedToLedger: true,
-    ));
-  }
-
   Widget _udhaarScreen(CustomerSummary customer, int balancePaise, {required VoidCallback onSaved}) {
     return RecordUdhaarScreen(
       ledgerRepository: widget.ledgerRepository,
@@ -155,7 +137,6 @@ class _AppShellState extends State<AppShell> {
       customerId: customer.id,
       customerName: customer.name,
       currentBalancePaise: balancePaise,
-      onRecorded: (amount, method, note, date) => _recordPaymentLocally(customer.name, amount, method, note, date),
       onSaved: () {
         _changed();
         onSaved();
@@ -440,7 +421,9 @@ class _SaleInvoiceRouteState extends State<_SaleInvoiceRoute> {
                       const Text('Bill load nahi hua.', style: TextStyle(fontSize: 17)),
                       const SizedBox(height: 12),
                       OutlinedButton(
-                        onPressed: () => setState(() => _sale = widget.load()),
+                        onPressed: () => setState(() {
+                          _sale = widget.load();
+                        }),
                         child: const Text('Dobara koshish karein'),
                       ),
                     ],

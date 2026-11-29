@@ -19,6 +19,7 @@ String activityLabel(ActivityEntry e) {
   return switch (e.kind) {
     'SALE' => 'SALE',
     'PAYMENT_IN' => 'PAYMENT IN',
+    'OPENING' => 'OPENING BALANCE',
     'PAYMENT_OUT' => 'PAYMENT OUT',
     'SALE_RETURN' => 'SALE RETURN',
     'SALE_ORDER' => 'SALE ORDER',
@@ -35,10 +36,11 @@ String activityLabel(ActivityEntry e) {
 /// One day's book, as the reference: a date strip, the day's real totals
 /// from `GET /v1/dashboard/summary`, then the entries made on that date.
 ///
-/// The totals and the day's sales are the server's (`GET /v1/sales` for
-/// that business date). Payments still come from this session's records
-/// until a server list of a day's transactions exists (F2), and the screen
-/// says so rather than implying the list is complete.
+/// The totals and every entry — sales, udhaar, payments, opening balances —
+/// are the server's (`GET /v1/transactions` for that business date), so the
+/// book is the same after an app restart and on every device, and its entries
+/// add up to its header (both are read from the same ledger lines). The only
+/// local entries are bill types with no backend yet, shown with a LOCAL chip.
 class DaybookScreen extends StatefulWidget {
   const DaybookScreen({
     super.key,
@@ -57,18 +59,23 @@ class DaybookScreen extends StatefulWidget {
   State<DaybookScreen> createState() => _DaybookScreenState();
 }
 
+/// The most entries one day's book asks for (the server's cap). The header
+/// totals always cover the whole day, so a longer day is said to be cut short
+/// rather than shown as a list that silently does not add up.
+const _dayLimit = 500;
+
 class _DaybookScreenState extends State<DaybookScreen> {
   late final DateTime _today = istCalendarToday();
   late DateTime _date = _today;
   late Future<DashboardSummary> _summary = _load();
-  late Future<List<SaleRecord>> _sales = _loadSales();
+  late Future<List<TransactionRecord>> _entries = _loadEntries();
 
   Future<DashboardSummary> _load() =>
       widget.ledgerRepository.dashboardSummary(widget.accessToken, formatBusinessDate(_date));
 
-  Future<List<SaleRecord>> _loadSales() {
+  Future<List<TransactionRecord>> _loadEntries() {
     final day = formatBusinessDate(_date);
-    return widget.ledgerRepository.listSales(widget.accessToken, from: day, to: day, limit: 500);
+    return widget.ledgerRepository.listTransactions(widget.accessToken, from: day, to: day, limit: _dayLimit);
   }
 
   void _setDate(DateTime date) {
@@ -76,7 +83,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
     setState(() {
       _date = date;
       _summary = _load();
-      _sales = _loadSales();
+      _entries = _loadEntries();
     });
   }
 
@@ -93,9 +100,9 @@ class _DaybookScreenState extends State<DaybookScreen> {
   @override
   Widget build(BuildContext context) {
     final isToday = _date == _today;
-    // Only what has no server list yet; sales come from `_sales` below.
+    // Only bill types with no backend yet; everything real comes from `_entries`.
     final localEntries =
-        widget.activityStore.forBusinessDate(formatBusinessDate(_date)).where((e) => e.kind != 'SALE');
+        widget.activityStore.forBusinessDate(formatBusinessDate(_date)).where((e) => !e.postedToLedger);
 
     return Scaffold(
       appBar: AppBar(
@@ -172,8 +179,8 @@ class _DaybookScreenState extends State<DaybookScreen> {
             },
           ),
           const SizedBox(height: BahiSpacing.md),
-          FutureBuilder<List<SaleRecord>>(
-            future: _sales,
+          FutureBuilder<List<TransactionRecord>>(
+            future: _entries,
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
                 return const Padding(
@@ -182,7 +189,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
                 );
               }
               final entries = [
-                for (final s in snapshot.data ?? const <SaleRecord>[]) ActivityEntry.fromSale(s),
+                for (final t in snapshot.data ?? const <TransactionRecord>[]) ActivityEntry.fromTransaction(t),
                 ...localEntries,
               ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
               return Column(
@@ -192,7 +199,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
                     const Padding(
                       padding: EdgeInsets.only(bottom: BahiSpacing.md),
                       child: Text(
-                        'Is din ki sales load nahi hui.',
+                        'Is din ki entries load nahi hui.',
                         style: TextStyle(color: BahiColors.moneyOut),
                       ),
                     ),
@@ -210,8 +217,10 @@ class _DaybookScreenState extends State<DaybookScreen> {
                       _EntryCard(entry: e),
                       const SizedBox(height: BahiSpacing.sm + 4),
                     ],
-                  const Text(
-                    'Totals aur sales server se hain. Payments ki list abhi sirf is session ki hai.',
+                  Text(
+                    'Totals aur entries server se hain.'
+                    '${(snapshot.data?.length ?? 0) >= _dayLimit ? ' List mein sabse naye $_dayLimit entries dikh rahi hain — din mein aur bhi ho sakti hain; upar ke totals poore din ke hain.' : ''}'
+                    '${localEntries.isEmpty ? '' : ' LOCAL wale bill abhi sirf is phone par hain.'}',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13, color: BahiColors.muted),
                   ),

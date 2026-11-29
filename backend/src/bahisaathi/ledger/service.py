@@ -61,6 +61,7 @@ __all__ = [
     "line_total_paise",
     "list_customers",
     "list_sales",
+    "list_transactions",
     "record_payment",
     "record_udhaar",
 ]
@@ -1206,6 +1207,123 @@ def list_sales(
         query.order_by(Txn.recorded_at.desc()).limit(max(1, min(limit, 500)))
     ).all()
     return [_sale_summary(sale, txn, customer) for sale, txn, customer in rows]
+
+
+# ------------------------------------------------------------------- daybook (F2)
+
+_MONEY_ACCOUNTS = (AccountKind.CASH, AccountKind.DIGITAL)
+
+
+def list_transactions(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Every transaction (sale, udhaar, payment, opening balance), newest first.
+
+    The Daybook and Bills read this instead of a list kept on the device. Each entry's
+    money figures are taken from its own ledger lines -- `money_in_paise` /
+    `money_out_paise` are its positive / negative CASH and DIGITAL lines, exactly the
+    lines `dashboard_summary` sums -- so a day's entries always add up to that day's
+    header totals, and nothing here is recomputed from client-supplied figures.
+
+    `udhaar_change_paise` is the signed sum of the entry's AR lines: what it added to
+    (+) or took off (-) customers' khata. `total_paise` is the bill total for a sale,
+    the amount for a payment, and the opening balance for an `OPENING` entry (signed:
+    negative when the shop owes the customer).
+    """
+    query = select(Txn).where(Txn.tenant_id == tenant_id)
+    if date_from is not None:
+        query = query.where(Txn.business_date >= date_from)
+    if date_to is not None:
+        query = query.where(Txn.business_date <= date_to)
+    txns = session.execute(
+        query.order_by(Txn.recorded_at.desc(), Txn.id.desc()).limit(max(1, min(limit, 500)))
+    ).scalars().all()
+    if not txns:
+        return []
+    ids = [t.id for t in txns]
+
+    lines: dict[uuid.UUID, list[LedgerLine]] = {i: [] for i in ids}
+    for line in session.execute(
+        select(LedgerLine).where(LedgerLine.tenant_id == tenant_id, LedgerLine.txn_id.in_(ids))
+    ).scalars():
+        lines[line.txn_id].append(line)
+    sales = {
+        s.txn_id: s
+        for s in session.execute(
+            select(Sale).where(Sale.tenant_id == tenant_id, Sale.txn_id.in_(ids))
+        ).scalars()
+    }
+    payments = {
+        p.txn_id: p
+        for p in session.execute(
+            select(Payment).where(Payment.tenant_id == tenant_id, Payment.txn_id.in_(ids))
+        ).scalars()
+    }
+
+    def party_of(txn: Txn) -> uuid.UUID | None:
+        if txn.id in sales:
+            return sales[txn.id].customer_id
+        if txn.id in payments:
+            return payments[txn.id].party_id
+        ar = [ln.party_id for ln in lines[txn.id] if ln.account_kind == AccountKind.AR]
+        return ar[0] if ar else None
+
+    party_ids = {p for p in (party_of(t) for t in txns) if p is not None}
+    names = (
+        dict(
+            session.execute(
+                select(Customer.id, Customer.name).where(
+                    Customer.tenant_id == tenant_id, Customer.id.in_(party_ids)
+                )
+            ).all()
+        )
+        if party_ids
+        else {}
+    )
+
+    entries: list[dict[str, Any]] = []
+    for txn in txns:
+        own = lines[txn.id]
+        money = [ln.amount_paise for ln in own if ln.account_kind in _MONEY_ACCOUNTS]
+        udhaar = sum(ln.amount_paise for ln in own if ln.account_kind == AccountKind.AR)
+        sale = sales.get(txn.id)
+        payment = payments.get(txn.id)
+        if sale is not None:
+            total = sale.total_paise
+        elif payment is not None:
+            total = payment.amount_paise
+        elif txn.kind == TxnKind.OPENING:
+            total = udhaar
+        else:
+            # A kind with no extension row yet (e.g. a future REVERSAL): its debit side.
+            total = sum(ln.amount_paise for ln in own if ln.amount_paise > 0)
+        party_id = party_of(txn)
+        entries.append(
+            {
+                "txn_id": txn.id,
+                "kind": txn.kind,
+                "business_date": txn.business_date,
+                "occurred_at": txn.occurred_at,
+                "recorded_at": txn.recorded_at,
+                "party_id": party_id,
+                "party_name": names.get(party_id) if party_id else None,
+                "bill_number": sale.bill_number if sale else None,
+                "has_lines": bool(sale and sale.has_lines),
+                "settlement": sale.settlement if sale else None,
+                "method": payment.method if payment else None,
+                "total_paise": total,
+                "money_in_paise": sum(a for a in money if a > 0),
+                "money_out_paise": sum(-a for a in money if a < 0),
+                "udhaar_change_paise": udhaar,
+                "note": txn.note,
+            }
+        )
+    return entries
 
 
 # --------------------------------------------------------------------- dashboard

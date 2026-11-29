@@ -418,6 +418,75 @@ class SaleRecord {
       );
 }
 
+/// `TransactionOut` from `GET /v1/transactions` — one Daybook entry (F2).
+///
+/// Every money figure is the server's, read from the entry's own ledger
+/// lines: a day's [moneyInPaise] always add up to that day's dashboard
+/// Money In, because both come from the same lines.
+class TransactionRecord {
+  const TransactionRecord({
+    required this.txnId,
+    required this.kind,
+    required this.businessDate,
+    required this.occurredAt,
+    required this.recordedAt,
+    required this.partyId,
+    required this.partyName,
+    required this.billNumber,
+    required this.hasLines,
+    required this.settlement,
+    required this.method,
+    required this.totalPaise,
+    required this.moneyInPaise,
+    required this.moneyOutPaise,
+    required this.udhaarChangePaise,
+    required this.note,
+  });
+
+  final String txnId;
+
+  /// `SALE` (an itemised bill or plain udhaar), `PAYMENT_IN`, `OPENING`.
+  final String kind;
+  final String businessDate;
+  final String occurredAt;
+  final String recordedAt;
+  final String? partyId;
+  final String? partyName;
+  final String? billNumber;
+  final bool hasLines;
+  final String? settlement;
+  final String? method;
+
+  /// Bill total for a sale, the amount for a payment, the (signed) opening
+  /// balance for an `OPENING` entry.
+  final int totalPaise;
+  final int moneyInPaise;
+  final int moneyOutPaise;
+
+  /// Signed: + added to customers' khata, − taken off it.
+  final int udhaarChangePaise;
+  final String? note;
+
+  factory TransactionRecord.fromJson(Map<String, dynamic> json) => TransactionRecord(
+        txnId: json['txn_id'] as String,
+        kind: json['kind'] as String,
+        businessDate: json['business_date'] as String,
+        occurredAt: json['occurred_at'] as String,
+        recordedAt: json['recorded_at'] as String,
+        partyId: json['party_id'] as String?,
+        partyName: json['party_name'] as String?,
+        billNumber: json['bill_number'] as String?,
+        hasLines: json['has_lines'] as bool,
+        settlement: json['settlement'] as String?,
+        method: json['method'] as String?,
+        totalPaise: json['total_paise'] as int,
+        moneyInPaise: json['money_in_paise'] as int,
+        moneyOutPaise: json['money_out_paise'] as int,
+        udhaarChangePaise: json['udhaar_change_paise'] as int,
+        note: json['note'] as String?,
+      );
+}
+
 class BahiApiClient {
   BahiApiClient({http.Client? client, String? baseUrl})
       : _client = client ?? http.Client(),
@@ -716,6 +785,26 @@ class BahiApiClient {
         : '/v1/sales?${Uri(queryParameters: query).query}';
     final list = await _getJsonList(path, accessToken: accessToken);
     return list.map(SaleRecord.fromJson).toList();
+  }
+
+  /// `GET /v1/transactions` — every transaction (sales, udhaar, payments,
+  /// opening balances), newest first, optionally by business-date range.
+  Future<List<TransactionRecord>> listTransactions(
+    String accessToken, {
+    String? from,
+    String? to,
+    int? limit,
+  }) async {
+    final query = <String, String>{
+      'from': ?from,
+      'to': ?to,
+      'limit': ?limit?.toString(),
+    };
+    final path = query.isEmpty
+        ? '/v1/transactions'
+        : '/v1/transactions?${Uri(queryParameters: query).query}';
+    final list = await _getJsonList(path, accessToken: accessToken);
+    return list.map(TransactionRecord.fromJson).toList();
   }
 
   /// `GET /v1/sales/{txnId}` — one bill with its lines.

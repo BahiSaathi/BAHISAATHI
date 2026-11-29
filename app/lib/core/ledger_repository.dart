@@ -177,6 +177,14 @@ class LedgerRepository {
         limit: limit,
       );
 
+  Future<List<TransactionRecord>> listTransactions(
+    String accessToken, {
+    String? from,
+    String? to,
+    int? limit,
+  }) =>
+      _api.listTransactions(accessToken, from: from, to: to, limit: limit);
+
   Future<SaleRecord> getSale(String accessToken, String txnId) =>
       _api.getSale(accessToken, txnId);
 

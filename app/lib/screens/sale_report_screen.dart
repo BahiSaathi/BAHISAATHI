@@ -173,7 +173,11 @@ class _SaleReportScreenState extends State<SaleReportScreen> {
     );
   }
 
-  void _reload() => setState(() => _sales = _load());
+  // A block body: an arrow here would return the Future from setState's
+  // callback, which Flutter rejects.
+  void _reload() => setState(() {
+        _sales = _load();
+      });
 
   Future<void> _pickDate() async {
     final today = istCalendarToday();

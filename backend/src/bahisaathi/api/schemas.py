@@ -340,6 +340,29 @@ class SaleSummaryOut(Strict):
     recorded_at: str
 
 
+class TransactionOut(Strict):
+    """One Daybook entry (F2). Money figures come from the entry's own ledger lines."""
+
+    txn_id: uuid.UUID
+    # SALE (itemised bill or udhaar), PAYMENT_IN, OPENING, REVERSAL.
+    kind: str
+    business_date: dt.date
+    occurred_at: str
+    recorded_at: str
+    party_id: uuid.UUID | None
+    party_name: str | None
+    bill_number: str | None
+    has_lines: bool
+    settlement: str | None
+    method: str | None
+    total_paise: int
+    money_in_paise: int
+    money_out_paise: int
+    # Signed: + added to customers' khata, - taken off it.
+    udhaar_change_paise: int
+    note: str | None
+
+
 class SaleOut(SaleSummaryOut):
     lines: list[SaleLineOut]
     # The customer's udhaar after this sale; null for a walk-in cash sale.

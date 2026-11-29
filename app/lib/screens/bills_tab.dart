@@ -15,16 +15,16 @@ enum _BillFilter { all, sales, purchase, other }
 const _salesKinds = {'SALE', 'PAYMENT_IN', 'SALE_RETURN', 'DELIVERY_CHALLAN', 'ESTIMATE', 'SALE_ORDER'};
 const _purchaseKinds = {'PURCHASE', 'PAYMENT_OUT', 'PURCHASE_RETURN', 'PURCHASE_ORDER'};
 
-/// How many recent sales the tab shows; Sale Report has the full history.
-const _recentSalesLimit = 100;
+/// How many recent entries the tab shows; Sale Report has the full sales history.
+const _recentLimit = 100;
 
 /// The Bills tab, newest first, filterable by group, with "Create New Bill"
 /// as the main action.
 ///
-/// Sales come from the server (`GET /v1/sales`) and open as invoices. Bill
-/// types with no backend yet, and payments until the Daybook reads the
-/// server ledger, come from this session's [RecentActivityStore] and carry
-/// a LOCAL chip where they are not real records.
+/// Sales, udhaar, payments and opening balances come from the server
+/// (`GET /v1/transactions`), so the list is the same after a restart;
+/// itemised sales open as invoices. Only the bill types with no backend yet
+/// come from this session's [RecentActivityStore], with a LOCAL chip.
 class BillsTab extends StatefulWidget {
   const BillsTab({
     super.key,
@@ -53,10 +53,18 @@ class BillsTab extends StatefulWidget {
 
 class _BillsTabState extends State<BillsTab> {
   _BillFilter _filter = _BillFilter.all;
-  late Future<List<SaleRecord>> _sales = _load();
+  late Future<List<TransactionRecord>> _entries = _load();
 
-  Future<List<SaleRecord>> _load() =>
-      widget.ledgerRepository.listSales(widget.accessToken, limit: _recentSalesLimit);
+  /// Today's sales come from the server's full-day figure (the same one Home
+  /// shows), never summed from [_entries]: that list stops at [_recentLimit],
+  /// so a sum over it would silently understate a busy day.
+  late Future<DashboardSummary> _today = _loadToday();
+
+  Future<List<TransactionRecord>> _load() =>
+      widget.ledgerRepository.listTransactions(widget.accessToken, limit: _recentLimit);
+
+  Future<DashboardSummary> _loadToday() =>
+      widget.ledgerRepository.dashboardSummary(widget.accessToken, businessDateNowIst());
 
   @override
   void initState() {
@@ -74,7 +82,12 @@ class _BillsTabState extends State<BillsTab> {
 
   void _onChanged() => setState(() {});
 
-  void _reload() => setState(() => _sales = _load());
+  // A block body: an arrow here would return the Future from setState's
+  // callback, which Flutter rejects.
+  void _reload() => setState(() {
+        _entries = _load();
+        _today = _loadToday();
+      });
 
   bool _include(ActivityEntry e) => switch (_filter) {
         _BillFilter.all => true,
@@ -85,25 +98,23 @@ class _BillsTabState extends State<BillsTab> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<SaleRecord>>(
-      future: _sales,
+    return FutureBuilder<List<TransactionRecord>>(
+      future: _entries,
       builder: (context, snapshot) => _scaffold(context, snapshot),
     );
   }
 
-  Widget _scaffold(BuildContext context, AsyncSnapshot<List<SaleRecord>> snapshot) {
-    final serverSales = snapshot.data ?? const <SaleRecord>[];
-    final sales = {for (final s in serverSales) s.txnId: s};
-    // Sales are the server's; the local store contributes only what has no
-    // server list yet, so nothing is counted twice.
+  Widget _scaffold(BuildContext context, AsyncSnapshot<List<TransactionRecord>> snapshot) {
+    final server = snapshot.data ?? const <TransactionRecord>[];
+    final byId = {for (final t in server) t.txnId: t};
+    // Everything real is the server's; the local store contributes only the
+    // bill types with no backend, so nothing is counted twice.
     final all = [
-      for (final s in serverSales) ActivityEntry.fromSale(s),
-      ...widget.activityStore.entries.where((e) => e.kind != 'SALE'),
+      for (final t in server) ActivityEntry.fromTransaction(t),
+      ...widget.activityStore.entries.where((e) => !e.postedToLedger),
     ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final shown = all.where(_include).toList();
-    final today = businessDateNowIst();
-    final salesToday =
-        serverSales.where((s) => s.businessDate == today).fold(0, (sum, s) => sum + s.totalPaise);
+    final truncated = server.length >= _recentLimit;
     final loading = snapshot.connectionState != ConnectionState.done;
 
     return Scaffold(
@@ -139,9 +150,12 @@ class _BillsTabState extends State<BillsTab> {
                         style: TextStyle(fontSize: 15, letterSpacing: 1.2, fontWeight: FontWeight.w600),
                       ),
                     ),
-                    Text(
-                      loading || snapshot.hasError ? '…' : '₹${formatPaiseAsRupees(salesToday)}',
-                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: BahiColors.brand),
+                    FutureBuilder<DashboardSummary>(
+                      future: _today,
+                      builder: (context, today) => Text(
+                        today.hasData ? '₹${formatPaiseAsRupees(today.data!.totalPaise)}' : '…',
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: BahiColors.brand),
+                      ),
                     ),
                   ],
                 ),
@@ -184,7 +198,7 @@ class _BillsTabState extends State<BillsTab> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Sales load nahi hui — neeche sirf is session ki entries hain.',
+                        'Entries load nahi hui — neeche sirf is phone ke LOCAL bill hain.',
                         style: TextStyle(fontSize: 15, color: BahiColors.moneyOut),
                       ),
                     ),
@@ -216,10 +230,16 @@ class _BillsTabState extends State<BillsTab> {
               for (final e in shown) ...[
                 BillCard(
                   entry: e,
-                  onOpen: (sales[e.id]?.hasLines ?? false) ? () => widget.onOpenSale(e.id) : null,
+                  onOpen: (byId[e.id]?.hasLines ?? false) ? () => widget.onOpenSale(e.id) : null,
                 ),
                 const SizedBox(height: BahiSpacing.sm + 4),
               ],
+            if (truncated)
+              const Text(
+                'Yahan sabse naye $_recentLimit entries hain. Purani entries Daybook mein din chunkar dekhein.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: BahiColors.muted),
+              ),
           ],
         ),
       ),

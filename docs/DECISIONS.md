@@ -6,6 +6,26 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ---
 
+## F2 Server-backed Daybook — 29 November 2026
+
+### D-048 The Daybook is read from the server; its entries reconcile with its header — **Accepted** (owner's decisions on two points)
+`GET /v1/transactions?from=&to=&limit=` (read-only, newest first, `limit` 1–500) lists every
+transaction — itemised sales, udhaar, payments, opening balances. Daybook and Bills read it;
+payments are no longer copied into a session-only list, so both screens are identical after
+an app restart and on every device.
+- Each entry's `money_in_paise` / `money_out_paise` are its own CASH/DIGITAL ledger lines —
+  the same lines `dashboard_summary` sums — so a day's entries always add up to that day's
+  header. A test enforces it, including on hosted.
+- **Opening balances are listed**, labelled `OPENING BALANCE`, moving no money and adding
+  nothing to Sales (owner's choice, 29 Nov 2026).
+- **Helper scoping is deferred to F7** with the other reads (owner's choice): the endpoint
+  uses `current_caller` like `/v1/sales` and the dashboard.
+- Totals never come from a capped list. The Daybook header and Bills' "Today's sales" are the
+  server's full-day `dashboard_summary`; the lists are capped (Daybook 500 per day, Bills 100
+  most recent) and say so when they reach the cap ("there may be more"), so a busy day is
+  never silently understated. (Bills previously summed its 100-entry list — fixed in review.)
+- `RecentActivityStore` now holds only the bill types with no backend (F8), marked LOCAL.
+
 ## Android back fix — 29 November 2026
 
 ### D-047 System back mirrors each screen's back arrow; only Home and Welcome exit the app — **Accepted**

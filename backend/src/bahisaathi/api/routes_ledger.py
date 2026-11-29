@@ -247,6 +247,37 @@ def get_sale(txn_id: uuid.UUID, caller: Caller = Depends(current_caller)) -> s.S
     return _sale_out(sale)
 
 
+@router.get("/transactions", response_model=list[s.TransactionOut])
+def list_transactions(
+    date_from: dt.date | None = Query(default=None, alias="from"),
+    date_to: dt.date | None = Query(default=None, alias="to"),
+    limit: int = Query(default=200, ge=1, le=500),
+    caller: Caller = Depends(current_caller),
+) -> list[s.TransactionOut]:
+    """The Daybook: every transaction, newest first, by business date (F2).
+
+    Read-only, so `current_caller`, like `/sales` and the dashboard. Helper scoping of
+    these reads is F7's, applied to all of them together (owner decision, 29 Nov 2026).
+    """
+    entries = ledger_service.list_transactions(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+    )
+    return [
+        s.TransactionOut(
+            **{
+                **e,
+                "occurred_at": e["occurred_at"].isoformat(),
+                "recorded_at": e["recorded_at"].isoformat(),
+            }
+        )
+        for e in entries
+    ]
+
+
 @router.get("/dashboard/summary", response_model=s.DashboardSummaryOut)
 def dashboard_summary(
     business_date: dt.date | None = Query(default=None),
