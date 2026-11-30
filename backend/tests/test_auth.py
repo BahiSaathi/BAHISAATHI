@@ -24,6 +24,7 @@ from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.db.base import SCHEMA
 from bahisaathi.db.session import system_session, tenant_session
 from bahisaathi.tenancy.models import Device, DeviceKind, RefreshToken
+from tests.factories import owner_session
 from tests.factories import sign_assertion as _sign
 
 # Needs a real PostgreSQL -- see conftest.py's `database` fixture (skipped by default;
@@ -413,7 +414,7 @@ class TestDeviceBinding:
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
 
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             auth_service.revoke_device(
                 db, tenant_id=tenant_id, device_id=signed_in.device_id, by_user_id=owner_id
             )
@@ -429,7 +430,7 @@ class TestDeviceBinding:
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
 
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             auth_service.revoke_device(
                 db, tenant_id=tenant_id, device_id=signed_in.device_id, by_user_id=owner_id
             )
@@ -717,7 +718,7 @@ class TestRefreshRotation:
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
 
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             auth_service.revoke_device(
                 db, tenant_id=tenant_id, device_id=signed_in.device_id, by_user_id=owner_id
             )
@@ -794,7 +795,7 @@ class TestRefreshReviewFixes:
         tenant_id, owner_id, phone = make_shop()
         _, der = device_keypair()
         signed_in = _sign_in(settings, phone, der)
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             helper_id = shop_service.add_helper(
                 db, settings, tenant_id=tenant_id, by_user_id=owner_id,
                 phone="9811100042", display_name="Helper",
@@ -832,7 +833,7 @@ class TestRefreshReviewFixes:
         _, der_b = device_keypair()
         signed_b = _sign_in(settings, phone_b, der_b)
         self._renew(settings, tenant_b, signed_b.refresh_token, signed_b.device_id)
-        with tenant_session(tenant_b) as db:
+        with owner_session(tenant_b) as db:
             auth_service.revoke_device(
                 db, tenant_id=tenant_b, device_id=signed_b.device_id, by_user_id=owner_b
             )

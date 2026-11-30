@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -16,7 +17,7 @@ from bahisaathi.config import Settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
-from bahisaathi.db.session import set_tenant
+from bahisaathi.db.session import set_role, set_tenant
 from bahisaathi.ledger import service as ledger_service
 from bahisaathi.sync.models import ChangeLog
 from bahisaathi.tenancy.models import AppUser, Device, Role, UserStatus
@@ -78,6 +79,9 @@ def create_shop_with_owner(
     # role. The isolation suite is what surfaced this.
     tenant_id = uuid7()
     set_tenant(session, tenant_id)
+    # The OTP-verified creator becomes the owner; the database lets only an owner add
+    # a user (F7.4).
+    set_role(session, Role.OWNER)
 
     session.add(Shop(id=tenant_id, name=shop_name))
     session.flush()
@@ -108,6 +112,9 @@ def create_shop_with_owner(
     seed_profile(session, tenant_id=tenant_id, business_name=shop_name, owner_id=owner_id)
 
     recovery_code = security.generate_recovery_code()
+    # Stored hashed (F7.4): until now the docstring above promised this and nothing did it.
+    shop_row = session.get(Shop, tenant_id)
+    set_recovery_code(shop_row, recovery_code)
     audit.record(
         session,
         tenant_id=tenant_id,
@@ -120,6 +127,13 @@ def create_shop_with_owner(
     return CreatedShop(
         tenant_id=tenant_id, owner_user_id=owner_id, recovery_code=recovery_code
     )
+
+
+def set_recovery_code(shop, code: str) -> None:
+    """Keep only a salted hash of the owner's recovery code."""
+    salt = secrets.token_bytes(16)
+    shop.recovery_salt = salt
+    shop.recovery_hash = security.hash_recovery_code(code, salt)
 
 
 def add_helper(
@@ -194,11 +208,16 @@ def bootstrap_snapshot(
     if shop is None:
         raise AppError(ErrorCode.NOT_FOUND)
 
-    users = session.execute(
-        select(AppUser).where(
-            AppUser.tenant_id == tenant_id, AppUser.status == UserStatus.ACTIVE
-        )
-    ).scalars()
+    from bahisaathi.auth.service import pin_reset_state  # local: import cycle
+
+    users = list(
+        session.execute(
+            select(AppUser).where(
+                AppUser.tenant_id == tenant_id, AppUser.status == UserStatus.ACTIVE
+            )
+        ).scalars()
+    )
+    owners = [u for u in users if u.role == Role.OWNER]
     devices = session.execute(
         select(Device).where(Device.tenant_id == tenant_id, Device.revoked_at.is_(None))
     ).scalars()
@@ -252,14 +271,19 @@ def bootstrap_snapshot(
         # Milestone 5 generates the policy from policy/permissions.yaml and this version
         # tells a device its cached copy is stale. Until then it is a fixed placeholder
         # rather than a value pretending to describe a policy that does not exist yet.
+        # A pending no-code PIN reset is shown on every phone of the shop (F7.4).
+        "pin_reset": next(
+            (state for u in owners if (state := pin_reset_state(u)) is not None), None
+        ),
         "policy_version": 0,
-        "schema_version": "0011_least_privilege",
+        "schema_version": "0012_owner_only_rules",
         "server_seq": server_seq,
         "customers": [
             {
                 "id": str(c["id"]),
                 "name": c["name"],
-                "balance_paise": c["balance_paise"],
+                # Integer paise on the wire (CLAUDE.md rule 2), never a string.
+                "balance_paise": int(c["balance_paise"]),
             }
             for c in ledger_service.list_customers(session, tenant_id=tenant_id)
         ],

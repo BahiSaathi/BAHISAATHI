@@ -57,6 +57,15 @@ class SessionManager implements AccessTokenSource {
     _ended = false;
   }
 
+  /// The PIN check minted a token with a fresh re-auth stamp (F7.4): use it
+  /// for what follows. Not a new session, so the epoch stays; a renewal
+  /// already in flight may replace it with an unstamped one, which only means
+  /// the PIN is asked for again.
+  @override
+  void useReauthenticated(String accessToken) {
+    if (!_ended) _current = accessToken;
+  }
+
   /// Forget everything (a sign-out the user chose).
   void reset() {
     _epoch++;

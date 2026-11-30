@@ -13,14 +13,30 @@ Updated: 29 November 2026
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
 | F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
 | F6 Business details on the server (D-052) | **Done, approved, independently reviewed, on hosted (`0010`)** | `70b4a32` |
-| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 committed `e8954ed` (D-055); F7.3 offline-limit enforcement reviewed, awaiting commit approval (D-056); F7.4 RBAC, F7.5 lost responses, F7.6 integrity/reversals not started** (one commit per step) | `ee006c3` (F7.1) |
+| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 committed `e8954ed` (D-055); F7.3 offline limit committed `8c098eb` (D-056); F7.4 owner/helper access reviewed, awaiting commit approval (D-058, migration `0012` not on hosted); F7.5 lost responses, F7.6 integrity/reversals not started; voice V1 after F7.5 (D-057)** (one commit per step) | `ee006c3` (F7.1) |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
 | F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F7.3 "Offline limit" — reviewed, awaiting commit approval
+## Latest: F7.4 "Owner and helper access" — reviewed, awaiting commit approval
+
+Migration **`0012_owner_only_rules`** (local test DB; round-trip upgrade → downgrade →
+upgrade verified on a scratch DB: 7 restrictive policies + 3 triggers, then 0, then 7 + 3).
+After two reviews: backend **602 passed, 1 skipped**, Flutter **188/188**, mutation
+checks **41/41** (server 33, app 8); earlier: review findings
+fixed and the owner's decisions on them built (strict PIN, recovery-code reset, item cost
+hidden) — see D-058. Before the review: backend **577 passed, 1 skipped** (+29 `tests/test_roles.py`: every owner write refused by
+the database with the API checks switched off; helper selling/buying still works; no role =
+refused; helper cannot change roles; counter view for customers, own entries of today,
+purchases and suppliers; dashboard/devices owner only; PIN window; a route census that
+fails on any unclassified route; every owner route refuses a helper). Service tests that act
+as the owner now say so (`tests/factories/sessions.py`). Flutter **181/181** (+9
+`test/screens/roles_test.dart`, +PIN offer after owner sign-in). Mutation checks
+**22/22** (server 14, app 8). Not yet on hosted: needs separate authorisation after commit.
+
+## F7.3 "Offline limit" — APPROVED, committed `8c098eb`
 
 No migration. Backend **550 passed, 1 skipped** (+16 `tests/test_offline_limit.py`:
 boundary at exactly 14 × 24 h, before/after, repeated and concurrent renewals, grace,

@@ -90,6 +90,9 @@ class _RootNavigatorState extends State<_RootNavigator> {
   /// One session lifecycle for the whole app (F7.2): every authenticated
   /// request takes its token from here, so a token that expires mid-session
   /// is renewed — once, shared — instead of failing every screen.
+  /// Set by a sign-in that reported no PIN for an owner; read once by the shell.
+  bool _offerPinSetup = false;
+
   late final SessionManager _session = SessionManager(
     authRepository: widget.authRepository,
     onSessionEnded: _sessionEnded,
@@ -261,6 +264,9 @@ class _RootNavigatorState extends State<_RootNavigator> {
           onSignedIn: (SignInResult result) => setState(() {
             _session.adopt(result.accessToken);
             _accessTokenForSignedIn = result.accessToken;
+            // An owner with no PIN is offered one straight away (F7.4): it is
+            // asked for before adding a helper or removing a phone.
+            _offerPinSetup = result.needsPinSetup && result.role == 'OWNER';
             _screen = _Screen.shell;
           }),
         );
@@ -276,10 +282,13 @@ class _RootNavigatorState extends State<_RootNavigator> {
         );
 
       case _Screen.shell:
+        final offerPin = _offerPinSetup;
+        _offerPinSetup = false; // offered once, on this sign-in only
         return AppShell(
           authRepository: widget.authRepository,
           ledgerRepository: widget.ledgerRepository,
           accessToken: _accessTokenForSignedIn!,
+          offerPinSetup: offerPin,
           onSignOut: () => setState(() {
             _session.reset();
             _accessTokenForSignedIn = null;

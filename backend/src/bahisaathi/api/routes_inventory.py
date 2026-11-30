@@ -19,7 +19,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from bahisaathi.api import schemas as s
-from bahisaathi.api.deps import Caller, current_caller, verify_request_assertion
+from bahisaathi.api.deps import (
+    Caller,
+    counter_scope,
+    current_caller,
+    verify_request_assertion,
+)
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.inventory import service as inventory
 from bahisaathi.tenancy.models import Role
@@ -37,13 +42,14 @@ def _qty_str(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _product_out(p: dict[str, Any]) -> s.ProductOut:
+def _product_out(p: dict[str, Any], caller: Caller) -> s.ProductOut:
     return s.ProductOut(
         id=p["id"],
         name=p["name"],
         unit=p["unit"],
         sale_price_paise=p["sale_price_paise"],
-        purchase_price_paise=p["purchase_price_paise"],
+        # Cost, and so the margin, is the owner's (F7.4 review LOW-3, owner decision).
+        purchase_price_paise=p["purchase_price_paise"] if caller.is_owner else None,
         low_stock_qty=_qty_str(p["low_stock_qty"]),
         stock_qty=str(p["stock_qty"]),
         is_negative=p["is_negative"],
@@ -54,13 +60,13 @@ def _product_out(p: dict[str, Any]) -> s.ProductOut:
     )
 
 
-def _movement_out(m: dict[str, Any]) -> s.StockMovementOut:
+def _movement_out(m: dict[str, Any], caller: Caller) -> s.StockMovementOut:
     return s.StockMovementOut(
         id=m["id"],
         txn_id=m["txn_id"],
         reason=m["reason"],
         qty_base=str(m["qty_base"]),
-        unit_cost_paise=m["unit_cost_paise"],
+        unit_cost_paise=m["unit_cost_paise"] if caller.is_owner else None,  # cost: owner
         note=m["note"],
         business_date=m["business_date"],
         occurred_at=m["occurred_at"].isoformat(),
@@ -87,7 +93,7 @@ def create_product(
         business_date=payload.business_date,
         idempotency_key=payload.idempotency_key,
     )
-    return _product_out(product)
+    return _product_out(product, caller)
 
 
 @router.get("/products", response_model=list[s.ProductOut])
@@ -98,7 +104,7 @@ def list_products(
     products = inventory.list_products(
         caller.session, tenant_id=caller.tenant_id, include_archived=include_archived
     )
-    return [_product_out(p) for p in products]
+    return [_product_out(p, caller) for p in products]
 
 
 @router.get("/products/{product_id}", response_model=s.ProductOut)
@@ -108,7 +114,8 @@ def get_product(
     return _product_out(
         inventory.get_product(
             caller.session, tenant_id=caller.tenant_id, product_id=product_id
-        )
+        ),
+        caller,
     )
 
 
@@ -129,7 +136,7 @@ def update_product(
         product_id=product_id,
         **changes,
     )
-    return _product_out(product)
+    return _product_out(product, caller)
 
 
 @router.post(
@@ -158,7 +165,8 @@ def adjust_stock(
         idempotency_key=payload.idempotency_key,
     )
     return s.StockAdjustmentOut(
-        movement=_movement_out(result["movement"]), product=_product_out(result["product"])
+        movement=_movement_out(result["movement"], caller),
+        product=_product_out(result["product"], caller),
     )
 
 
@@ -168,7 +176,14 @@ def list_movements(
     limit: int = Query(default=100, ge=1, le=500),
     caller: Caller = Depends(current_caller),
 ) -> list[s.StockMovementOut]:
+    # A helper sees only their own movements of today (counter view; F7.4 review).
+    scope = counter_scope(caller, None, None)
     movements = inventory.list_movements(
-        caller.session, tenant_id=caller.tenant_id, product_id=product_id, limit=limit
+        caller.session,
+        tenant_id=caller.tenant_id,
+        product_id=product_id,
+        limit=limit,
+        actor_user_id=scope.actor_user_id,
+        business_date=scope.date_from,
     )
-    return [_movement_out(m) for m in movements]
+    return [_movement_out(m, caller) for m in movements]

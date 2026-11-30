@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -11,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from bahisaathi.api import (
     routes_auth,
@@ -63,6 +65,28 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         "app_error code=%s path=%s status=%s", exc.code, request.url.path, exc.status_code
     )
     return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+
+
+# Migration 0012's refusals, and only those: its trigger says "owner only:", and every one
+# of its policies has "owner" in its name. Any other 42501 -- a tenant-isolation policy or
+# a missing grant (append-only tables) -- is a bug, reported as a 500 and logged with its
+# traceback, never dressed up as a permission answer (F7.4 review MEDIUM-3).
+_OWNER_RULE = re.compile(r'owner only:|policy "[a-z_]*owner[a-z_]*"')
+
+
+@app.exception_handler(DBAPIError)
+async def database_error_handler(request: Request, exc: DBAPIError) -> JSONResponse:
+    """The database refused a write as not allowed (SQLSTATE 42501).
+
+    That is the F7.4 owner-only rules (migration 0012) catching what the API check should
+    already have refused -- reported as the 403 it is, not as a server fault. Any other
+    database error is an ordinary 500, handled exactly as before.
+    """
+    if getattr(exc.orig, "sqlstate", None) == "42501" and _OWNER_RULE.search(str(exc.orig)):
+        logger.warning("db_refused path=%s", request.url.path)
+        error = AppError(ErrorCode.FORBIDDEN, details={"reason": "owner_only"})
+        return JSONResponse(status_code=error.status_code, content=error.to_dict())
+    return await unhandled_error_handler(request, exc)
 
 
 @app.exception_handler(RequestValidationError)
@@ -158,4 +182,4 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0011_least_privilege"}
+    return {"status": "ready", "schema_version": "0012_owner_only_rules"}

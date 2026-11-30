@@ -32,12 +32,15 @@ __all__ = [
     "generate_recovery_code",
     "hash_otp_code",
     "hash_pin",
+    "hash_recovery_code",
     "issue_access_token",
     "load_device_public_key",
     "normalise_phone",
+    "normalise_recovery_code",
     "verify_device_assertion",
     "verify_otp_code",
     "verify_pin",
+    "verify_recovery_code",
 ]
 
 _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
@@ -120,6 +123,22 @@ def hash_otp_code(code: str, salt: bytes) -> bytes:
 
 def verify_otp_code(code: str, salt: bytes, expected: bytes) -> bool:
     return hmac.compare_digest(hash_otp_code(code, salt), expected)
+
+
+def normalise_recovery_code(code: str) -> str:
+    """As typed: any case, spaces or hyphens. Letters I/O are read as 1/0's lookalikes
+    are not in the alphabet, so nothing else is guessed."""
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
+def hash_recovery_code(code: str, salt: bytes) -> bytes:
+    return hashlib.pbkdf2_hmac(
+        "sha256", normalise_recovery_code(code).encode("utf-8"), salt, 200_000
+    )
+
+
+def verify_recovery_code(code: str, salt: bytes, expected: bytes) -> bool:
+    return hmac.compare_digest(hash_recovery_code(code, salt), expected)
 
 
 def generate_recovery_code() -> str:

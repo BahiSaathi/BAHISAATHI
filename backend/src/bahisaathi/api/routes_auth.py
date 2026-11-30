@@ -16,6 +16,7 @@ from bahisaathi.api.deps import (
     get_otp_sender,
     get_settings_dep,
     require_owner,
+    require_owner_reauth_signed,
     system_db,
     verify_request_assertion,
 )
@@ -189,7 +190,66 @@ def set_pin(
     caller: Caller = Depends(verify_request_assertion),
 ) -> None:
     auth_service.set_pin(
-        caller.session, tenant_id=caller.tenant_id, user_id=caller.user_id, pin=payload.pin
+        caller.session,
+        tenant_id=caller.tenant_id,
+        user_id=caller.user_id,
+        pin=payload.pin,
+        current_pin=payload.current_pin,
+    )
+
+
+@router.post("/pin/reset", status_code=204, response_model=None)
+def reset_pin(
+    payload: s.PinResetIn,
+    caller: Caller = Depends(verify_request_assertion),
+) -> None:
+    """The owner forgot the PIN: the recovery code sets a new one (F7.4). Device-signed;
+    attempts and lockout shared with PIN checks."""
+    auth_service.reset_pin_with_recovery_code(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        user_id=caller.user_id,
+        recovery_code=payload.recovery_code,
+        new_pin=payload.new_pin,
+    )
+
+
+@router.post("/pin/reset-request", response_model=s.PinResetStateOut, status_code=201)
+def request_pin_reset(
+    caller: Caller = Depends(verify_request_assertion),
+) -> s.PinResetStateOut:
+    """No PIN and no recovery code: a reset that takes effect after 24 hours, shown on
+    every phone of the shop and cancellable by the owner (F7.4, owner decision)."""
+    return s.PinResetStateOut(
+        **auth_service.request_pin_reset(
+            caller.session,
+            tenant_id=caller.tenant_id,
+            user_id=caller.user_id,
+            device_id=caller.device_id,
+        )
+    )
+
+
+@router.post("/pin/reset-cancel", status_code=204, response_model=None)
+def cancel_pin_reset(caller: Caller = Depends(verify_request_assertion)) -> None:
+    auth_service.cancel_pin_reset(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        user_id=caller.user_id,
+        device_id=caller.device_id,
+    )
+
+
+@router.post("/recovery-code", response_model=s.RecoveryCodeOut, status_code=201)
+def create_recovery_code(
+    caller: Caller = Depends(require_owner_reauth_signed),
+) -> s.RecoveryCodeOut:
+    """A new recovery code, shown once; the old one stops working. Owner only, with a
+    fresh PIN check (F7.4)."""
+    return s.RecoveryCodeOut(
+        recovery_code=auth_service.new_recovery_code(
+            caller.session, tenant_id=caller.tenant_id, user_id=caller.user_id
+        )
     )
 
 
@@ -225,7 +285,8 @@ def verify_pin(
 
 
 @router.get("/devices", response_model=list[s.DeviceOut])
-def list_devices(caller: Caller = Depends(current_caller)) -> list[s.DeviceOut]:
+def list_devices(caller: Caller = Depends(require_owner)) -> list[s.DeviceOut]:
+    """Owner only: device management (D-053)."""
     devices = caller.session.execute(
         select(Device).where(Device.tenant_id == caller.tenant_id).order_by(Device.created_at)
     ).scalars()
@@ -237,6 +298,10 @@ def list_devices(caller: Caller = Depends(current_caller)) -> list[s.DeviceOut]:
             model=d.model,
             last_sync_at=d.last_sync_at.isoformat() if d.last_sync_at else None,
             revoked_at=d.revoked_at.isoformat() if d.revoked_at else None,
+            switch_fail_count=d.switch_fail_count,
+            switch_locked_until=(
+                d.switch_locked_until.isoformat() if d.switch_locked_until else None
+            ),
         )
         for d in devices
     ]
@@ -245,15 +310,10 @@ def list_devices(caller: Caller = Depends(current_caller)) -> list[s.DeviceOut]:
 @router.post("/devices/{device_id}/revoke", status_code=204, response_model=None)
 def revoke_device(
     device_id: uuid.UUID,
-    caller: Caller = Depends(require_owner),
+    caller: Caller = Depends(require_owner_reauth_signed),
 ) -> None:
-    """Owner-only.
-
-    Not behind `require_reauth` yet: the PIN flow lands with the owner-controls work in
-    Milestone 5, and gating it now would make the endpoint untestable without the
-    screens that set the stamp. Recorded in PROGRESS.md as a Milestone 5 item rather
-    than left as a silent gap.
-    """
+    """Owner only, with the PIN re-entered within the re-check window (F7.4, D-058), and
+    device-signed: a bearer token alone never writes."""
     auth_service.revoke_device(
         caller.session,
         tenant_id=caller.tenant_id,
@@ -292,10 +352,13 @@ def switch_profile(
     if target.pin_hash is None:
         raise AppError(ErrorCode.VALIDATION_FAILED, details={"reason": "target_has_no_pin"})
 
-    if not auth_service.verify_pin_for_user(
-        caller.session, tenant_id=caller.tenant_id, user_id=target_user_id, pin=payload.pin
-    ):
-        raise AppError(ErrorCode.PIN_INVALID)
+    auth_service.check_switch_pin(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        device=device,
+        target=target,
+        pin=payload.pin,
+    )
 
     device.user_id = target_user_id
     audit.record(

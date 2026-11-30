@@ -19,7 +19,7 @@ from bahisaathi.auth import service as auth_service
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.db.session import tenant_session
 from bahisaathi.tenancy.models import Device, RefreshToken
-from tests.factories import next_phone
+from tests.factories import next_phone, owner_session
 from tests.test_api import _onboard
 from tests.test_auth import _q, _sign_in
 from tests.test_session import _renew as _http_renew
@@ -209,7 +209,7 @@ def test_the_device_user_mismatch_check_still_applies(settings, signed_in, admin
     from bahisaathi.tenancy import service as shop_service
 
     tenant_id, _, _, s = signed_in
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         owner = db.execute(select(Device.user_id).where(Device.id == s.device_id)).scalar_one()
         helper = shop_service.add_helper(db, settings, tenant_id=tenant_id, by_user_id=owner,
                                          phone=next_phone(), display_name="Helper")

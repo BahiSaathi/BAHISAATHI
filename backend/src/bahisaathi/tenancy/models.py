@@ -97,6 +97,10 @@ class Shop(Base):
     audio_retention_days: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default=text("0")
     )
+    # The owner's recovery code, hashed (F7.4, migration 0012). NULL for shops created
+    # before it was stored, until the owner makes a new code.
+    recovery_salt: Mapped[bytes | None] = mapped_column(LargeBinary)
+    recovery_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")
     )
@@ -179,6 +183,13 @@ class AppUser(Base):
         SmallInteger, nullable=False, server_default=text("0")
     )
     pin_locked_until: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
+    # F7.4 (migration 0012): the recovery code's own attempt counter, so wrong PINs --
+    # anyone's -- never block recovery; and a pending no-code PIN reset (24 h, visible).
+    recovery_fail_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=text("0")
+    )
+    recovery_locked_until: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
+    pin_reset_requested_at: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'ACTIVE'")
     )
@@ -222,6 +233,12 @@ class Device(Base):
     )
     revoked_at: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     revoked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    # F7.4: wrong PINs typed into "switch profile" on this phone lock this phone's
+    # switching, never the account being switched to (migration 0012).
+    switch_fail_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=text("0")
+    )
+    switch_locked_until: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
 
 
 class AssertionNonce(Base):

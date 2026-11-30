@@ -8,6 +8,7 @@ import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bahi_entity_row.dart';
+import '../widgets/pin_check.dart' show formatResetTime;
 import '../widgets/ui_kit.dart';
 
 enum _Period { today, week, month }
@@ -38,7 +39,12 @@ class DashboardScreen extends StatefulWidget {
     required this.onPaymentIn,
     required this.onItems,
     required this.onHelp,
+    this.isOwner = true,
   });
+
+  /// A helper's Home has no shop totals, no dues list and no Sale Report
+  /// (counter view, D-053); those calls are not even made.
+  final bool isOwner;
 
   final AuthRepository authRepository;
   final LedgerRepository ledgerRepository;
@@ -79,14 +85,73 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final Map<_Period, Future<_PeriodTotals>> _totals = {};
   _Period _period = _Period.today;
 
+  Future<Map<String, dynamic>> _loadBootstrap() =>
+      widget.authRepository.bootstrap(widget.accessToken).then((data) {
+        final shop = data['shop'] as Map<String, dynamic>;
+        widget.onShopLoaded(shop['name'] as String);
+        return data;
+      });
+
+  bool _cancelling = false;
+
+  /// The owner stops a pending PIN reset they did not ask for (F7.4).
+  Future<void> _cancelPinReset() async {
+    setState(() => _cancelling = true);
+    try {
+      await widget.ledgerRepository.cancelPinReset(widget.accessToken);
+      if (!mounted) return;
+      setState(() => _bootstrap = _loadBootstrap());
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Reset roka nahi ja saka. Internet dekh kar dobara koshish karein.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cancelling = false);
+    }
+  }
+
+  /// A pending no-code PIN reset is shown on every phone of the shop (F7.4),
+  /// so a reset nobody asked for is noticed; only the owner can stop it.
+  Widget _pinResetBanner(PinResetState reset) {
+    return Card(
+      color: BahiColors.moneyOut.withValues(alpha: 0.08),
+      child: Padding(
+        padding: const EdgeInsets.all(BahiSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Maalik ka PIN reset hone wala hai',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: BahiColors.moneyOut),
+            ),
+            const SizedBox(height: BahiSpacing.xs),
+            Text(
+              widget.isOwner
+                  ? '${formatResetTime(reset.effectiveAt)} ke baad bina purane PIN ke naya PIN ban sakega. '
+                      'Agar yeh aapne nahi kiya, abhi rokein.'
+                  : '${formatResetTime(reset.effectiveAt)} ke baad lagu hoga. Agar maalik ne yeh nahi '
+                      'kiya, unhe turant batayein.',
+              style: const TextStyle(fontSize: 15),
+            ),
+            if (widget.isOwner) ...[
+              const SizedBox(height: BahiSpacing.sm),
+              OutlinedButton(
+                onPressed: _cancelling ? null : _cancelPinReset,
+                child: const Text('Reset rokein'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    _bootstrap = widget.authRepository.bootstrap(widget.accessToken).then((data) {
-      final shop = data['shop'] as Map<String, dynamic>;
-      widget.onShopLoaded(shop['name'] as String);
-      return data;
-    });
+    _bootstrap = _loadBootstrap();
     _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
     widget.dataVersion.addListener(_refresh);
   }
@@ -151,9 +216,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   _header(shopName),
                   const SizedBox(height: BahiSpacing.md),
-                  _salesCard(),
+                  if (PinResetState.fromJson(snapshot.data!['pin_reset']) case final reset?) ...[
+                    _pinResetBanner(reset),
+                    const SizedBox(height: BahiSpacing.md),
+                  ],
+                  widget.isOwner ? _salesCard() : _counterCard(),
                   const SizedBox(height: BahiSpacing.md),
                   _quickLinks(),
+                  if (widget.isOwner) ...[
                   const SizedBox(height: BahiSpacing.lg),
                   Row(
                     children: [
@@ -168,6 +238,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                   const SizedBox(height: BahiSpacing.xs),
                   _dueCustomers(),
+                  ],
                 ],
               ),
             );
@@ -212,6 +283,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
           onPressed: widget.onHelp,
         ),
       ],
+    );
+  }
+
+  Widget _counterCard() {
+    return const Card(
+      child: Padding(
+        padding: EdgeInsets.all(BahiSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Counter', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            SizedBox(height: BahiSpacing.xs),
+            Text(
+              'Aap bikri, udhaar aur payment likh sakte hain. Dukaan ki kul bikri '
+              'aur sabka baaki hisaab maalik dekhte hain.',
+              style: TextStyle(fontSize: 16, color: BahiColors.muted),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -298,7 +389,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _quickLinks() {
     final links = <(IconData, String, Color, VoidCallback)>[
       (Icons.menu_book_rounded, 'Daybook', BahiColors.brand, widget.onDaybook),
-      (Icons.bar_chart_rounded, 'Sale Report', BahiColors.brand, widget.onSaleReport),
+      if (widget.isOwner) (Icons.bar_chart_rounded, 'Sale Report', BahiColors.brand, widget.onSaleReport),
       (Icons.person_add_alt_1_rounded, 'Add Customer', BahiColors.brand, widget.onAddCustomer),
       (Icons.south_west_rounded, 'Payment In', BahiColors.moneyIn, widget.onPaymentIn),
       (Icons.north_east_rounded, 'Udhaar', BahiColors.moneyOut, widget.onRecordUdhaarNoCustomerSelected),
@@ -360,8 +451,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             style: const TextStyle(color: BahiColors.moneyOut, fontSize: 14),
           );
         }
-        final due = snapshot.data!.where((c) => c.balancePaise != 0).toList()
-          ..sort((a, b) => b.balancePaise.abs().compareTo(a.balancePaise.abs()));
+        // Only the owner's list carries balances (counter view, F7.4).
+        final due = snapshot.data!.where((c) => (c.balancePaise ?? 0) != 0).toList()
+          ..sort((a, b) => b.balancePaise!.abs().compareTo(a.balancePaise!.abs()));
         final top = due.take(5).toList();
         if (top.isEmpty) {
           return const Card(
@@ -380,7 +472,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               BahiEntityRow(
                 title: customer.name,
                 subtitle: customer.phone,
-                amountPaise: customer.balancePaise,
+                amountPaise: customer.balancePaise!,
                 positiveLabel: "You'll Get",
                 negativeLabel: "You'll Give",
                 onTap: () => widget.onSelectCustomer(customer),

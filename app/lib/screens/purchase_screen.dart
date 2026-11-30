@@ -244,9 +244,10 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                   for (final s in suppliers)
                     DropdownMenuItem<String?>(
                       value: s.id,
-                      child: Text(s.balancePaise == 0
+                      // No dues for a helper (counter view, F7.4): the name only.
+                      child: Text(s.balancePaise == null || s.balancePaise == 0
                           ? s.name
-                          : '${s.name} · dena ₹${formatPaiseAsRupees(s.balancePaise)}'),
+                          : '${s.name} · dena ₹${formatPaiseAsRupees(s.balancePaise!)}'),
                     ),
                 ],
                 onChanged: (id) => setState(() {

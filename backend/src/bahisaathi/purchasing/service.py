@@ -19,7 +19,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from bahisaathi.audit import service as audit
@@ -324,12 +324,18 @@ def _purchase_dict(session: Session, purchase: Purchase, txn: Txn) -> dict[str, 
 
 
 def get_purchase(
-    session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    txn_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     row = session.execute(
         select(Purchase, Txn)
         .join(Txn, (Txn.tenant_id == Purchase.tenant_id) & (Txn.id == Purchase.txn_id))
         .where(Purchase.tenant_id == tenant_id, Purchase.txn_id == txn_id)
+        # A helper sees only their own purchases (counter view, F7.4).
+        .where(true() if actor_user_id is None else Txn.actor_user_id == actor_user_id)
     ).one_or_none()
     if row is None:
         raise AppError(ErrorCode.NOT_FOUND, details={"field": "txn_id"})
@@ -373,6 +379,7 @@ def list_purchases(
     date_to: dt.date | None = None,
     supplier_id: uuid.UUID | None = None,
     limit: int = 200,
+    actor_user_id: uuid.UUID | None = None,
 ) -> list[dict[str, Any]]:
     query = (
         select(Purchase, Txn)
@@ -385,6 +392,8 @@ def list_purchases(
         query = query.where(Txn.business_date <= date_to)
     if supplier_id is not None:
         query = query.where(Purchase.supplier_id == supplier_id)
+    if actor_user_id is not None:  # counter view: one person's own entries (F7.4)
+        query = query.where(Txn.actor_user_id == actor_user_id)
     rows = session.execute(
         query.order_by(Txn.recorded_at.desc(), Txn.id.desc()).limit(max(1, min(limit, 500)))
     ).all()

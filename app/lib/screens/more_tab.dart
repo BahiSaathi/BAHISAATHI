@@ -15,6 +15,7 @@ class MoreTab extends StatefulWidget {
     required this.onDaybook,
     required this.onSaleReport,
     this.onExpenses,
+    this.onTeam,
     required this.onHelp,
     required this.onSignOut,
   });
@@ -22,10 +23,14 @@ class MoreTab extends StatefulWidget {
   final BusinessProfileStore profile;
   final VoidCallback onBusinessDetails;
   final VoidCallback onDaybook;
-  final VoidCallback onSaleReport;
+  /// Null for a helper: the sale report is the owner's (counter view, D-053).
+  final VoidCallback? onSaleReport;
 
   /// Null for a helper: expenses are owner only (D-051).
   final VoidCallback? onExpenses;
+
+  /// Null for a helper: helpers and phones are the owner's to manage (F7.4).
+  final VoidCallback? onTeam;
   final VoidCallback onHelp;
   final Future<void> Function() onSignOut;
 
@@ -134,8 +139,10 @@ class _MoreTabState extends State<MoreTab> {
                   tile(Icons.storefront_outlined, 'Business details', widget.onBusinessDetails),
                   const Divider(height: 1, color: BahiColors.cardBorder),
                   tile(Icons.menu_book_rounded, 'Daybook', widget.onDaybook),
-                  const Divider(height: 1, color: BahiColors.cardBorder),
-                  tile(Icons.bar_chart_rounded, 'Sale Report', widget.onSaleReport),
+                  if (widget.onSaleReport != null) ...[
+                    const Divider(height: 1, color: BahiColors.cardBorder),
+                    tile(Icons.bar_chart_rounded, 'Sale Report', widget.onSaleReport!),
+                  ],
                   if (widget.onExpenses != null) ...[
                     const Divider(height: 1, color: BahiColors.cardBorder),
                     tile(
@@ -144,6 +151,10 @@ class _MoreTabState extends State<MoreTab> {
                       widget.onExpenses!,
                       tint: BahiColors.moneyOut,
                     ),
+                  ],
+                  if (widget.onTeam != null) ...[
+                    const Divider(height: 1, color: BahiColors.cardBorder),
+                    tile(Icons.groups_2_outlined, 'Helpers aur phones', widget.onTeam!),
                   ],
                   const Divider(height: 1, color: BahiColors.cardBorder),
                   tile(Icons.school_outlined, 'Bill banana seekhein', widget.onHelp),

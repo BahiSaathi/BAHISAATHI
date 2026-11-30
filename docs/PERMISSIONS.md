@@ -75,7 +75,10 @@ stale data — credit limits above all. See §4.
 | Send customer reminder / dealer order | No | Yes | app only | T3 | server_only |
 | **NEW** Request correction of an entry | Yes | Yes | app only | T1 | allowed |
 | **NEW** Approve a pending action | No | Yes | app only | T2 | server_only |
-| **NEW** View own-shift entries | Yes | Yes | app only | T0 | allowed |
+| **NEW** View own-shift entries (**F7.4, built:** a helper's own entries of today) | Yes | Yes | app only | T0 | allowed |
+| **NEW (F7.4)** Customer list without balances; one customer's balance | Yes | Yes | app | T0 | allowed |
+| **NEW (F7.4)** A customer's history, all-customer dues, shop totals, supplier dues | No | Yes | app | T0 | server_only |
+| **NEW (F7.4)** See the shop's phones | No | Yes | app only | T0 | server_only |
 
 ### Owner's authenticated app only — never by voice
 
@@ -88,6 +91,10 @@ stale data — credit limits above all. See §4.
 | Change security settings | No | Yes | T2 + reauth |
 | Enrol or delete a voice profile | No | Yes | T2 + reauth + consent |
 | Export or delete shop data (DPDP) | No | Yes | T2 + reauth |
+
+**F7.4 (D-058), built:** adding a helper and removing a phone need the owner role and a
+PIN check within the window; the database itself refuses a helper's owner-only writes
+(migration `0012`), behind the API check.
 
 Re-authentication uses a 5-minute window, so an owner reviewing reports is not re-entering a PIN
 for every tap, but a phone left on the counter does not stay unlocked into the reports.

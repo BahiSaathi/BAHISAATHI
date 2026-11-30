@@ -37,12 +37,16 @@ __all__ = [
     "app_engine",
     "connect_args",
     "current_tenant",
+    "set_role",
     "set_tenant",
     "system_session",
     "tenant_session",
 ]
 
 TENANT_GUC = "app.tenant_id"
+# The caller's server-verified role, transaction-local like the tenant (F7.4, D-058).
+# Owner-only writes are refused by the database unless this is 'OWNER'.
+ROLE_GUC = "app.role"
 
 # psycopg prepares a statement server-side once it has seen it a few times
 # (prepare_threshold defaults to 5). Supabase's pooler in transaction mode does not
@@ -136,6 +140,17 @@ def set_tenant(session: Session, tenant_id: uuid.UUID) -> None:
     )
 
 
+def set_role(session: Session, role: str) -> None:
+    """Record the caller's role for this transaction (F7.4).
+
+    Only ever the role the server verified -- read from `app_user`, never from the
+    request. With none set, the database refuses every owner-only write (migration 0012).
+    """
+    session.execute(
+        text("SELECT set_config(:guc, :value, true)"), {"guc": ROLE_GUC, "value": role}
+    )
+
+
 def current_tenant(session: Session) -> uuid.UUID | None:
     raw = session.execute(
         text("SELECT current_setting(:guc, true)"), {"guc": TENANT_GUC}
@@ -144,14 +159,17 @@ def current_tenant(session: Session) -> uuid.UUID | None:
 
 
 @contextmanager
-def tenant_session(tenant_id: uuid.UUID) -> Iterator[Session]:
+def tenant_session(tenant_id: uuid.UUID, role: str | None = None) -> Iterator[Session]:
     """A transaction scoped to one shop, as the RLS-bound application role.
 
-    Everything a signed-in user does goes through here.
+    Everything a signed-in user does goes through here. `role`, when the caller's role is
+    already known, is set at once; `current_caller` sets it after verifying the user.
     """
     session = _maker(app_engine())()
     try:
         set_tenant(session, tenant_id)
+        if role is not None:
+            set_role(session, role)
         yield session
         session.commit()
     except Exception:

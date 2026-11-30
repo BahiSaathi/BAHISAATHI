@@ -19,14 +19,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from bahisaathi.core.errors import AppError, ErrorCode
-from bahisaathi.db.session import tenant_session
 from bahisaathi.inventory import service as inventory
 from bahisaathi.inventory.models import ProductCostState, StockMovement
 from bahisaathi.ledger import service as ledger_service
 from bahisaathi.ledger.models import AccountKind, LedgerLine, SaleLine, Txn, TxnKind
 from bahisaathi.purchasing import service as purchasing
 from bahisaathi.purchasing.models import PurchaseLine
-from tests.factories import next_phone
+from tests.factories import next_phone, owner_session
 from tests.test_inventory import _adjust, _item, _signed
 from tests.test_sales import (
     DAY,
@@ -47,7 +46,7 @@ WHEN = dt.datetime(2026, 11, 28, 11, 0, tzinfo=dt.UTC)
 def _supplier(
     settings, tenant_id, owner_id, device_id, name="Gupta Traders", opening=0, key=None
 ):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return purchasing.create_supplier(
             db,
             settings,
@@ -74,7 +73,7 @@ def _buy(
     bill_no=None,
     day=DAY,
 ):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return purchasing.create_purchase(
             db,
             tenant_id=tenant_id,
@@ -97,7 +96,7 @@ def _line(product_id, qty="10", cost=9_000):
 
 
 def _postings(tenant_id, txn_id):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return [
             tuple(r)
             for r in db.execute(
@@ -109,7 +108,7 @@ def _postings(tenant_id, txn_id):
 
 
 def _account_balance(tenant_id, account):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return int(
             db.execute(
                 select(func.coalesce(func.sum(LedgerLine.amount_paise), 0)).where(
@@ -120,7 +119,7 @@ def _account_balance(tenant_id, account):
 
 
 def _state(tenant_id, product_id) -> ProductCostState:
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         s = db.get(ProductCostState, (tenant_id, product_id))
         db.expunge(s)
         return s
@@ -128,7 +127,7 @@ def _state(tenant_id, product_id) -> ProductCostState:
 
 def _assert_books_conserved(tenant_id):
     """INVENTORY = SUM(pool values); costed + uncosted = SUM(movements), every item."""
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         states = (
             db.execute(select(ProductCostState).where(ProductCostState.tenant_id == tenant_id))
             .scalars()
@@ -169,7 +168,7 @@ def test_a_supplier_with_dues_from_before_posts_ap_against_owner_equity(make_sho
 
     assert again["id"] == s["id"]
     assert s["balance_paise"] == 50_000, "the shop owes Rs 500"
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         opening = db.execute(
             select(Txn.id).where(Txn.tenant_id == tenant_id, Txn.kind == TxnKind.OPENING)
         ).scalar_one()
@@ -212,7 +211,7 @@ def test_a_purchase_on_credit_receives_stock_at_cost_and_owes_the_supplier(
         (AccountKind.INVENTORY, 90_000),
         (AccountKind.AP, -90_000),
     ]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         [m] = inventory.list_movements(db, tenant_id=tenant_id, product_id=item["id"])
     assert (m["reason"], m["qty_base"], m["unit_cost_paise"]) == (
         "PURCHASE",
@@ -251,7 +250,7 @@ def test_a_purchase_paid_now_is_money_out_and_never_a_sale(make_shop, settings):
         (AccountKind.DIGITAL, -2_000),
         (AccountKind.AP, -2_500),
     ]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
         [entry] = ledger_service.list_transactions(
             db, tenant_id=tenant_id, date_from=DAY, date_to=DAY
@@ -322,7 +321,7 @@ def test_bad_purchases_are_refused_and_nothing_is_written(
         field,
         reason,
     )
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert (
             db.execute(
                 select(func.count())
@@ -339,7 +338,7 @@ def test_unknown_archived_and_foreign_items_or_suppliers_are_refused(make_shop, 
     other, other_owner, other_device = _shop_with_device(make_shop)
     item = _item(tenant_id, owner_id, device_id, opening=None)
     old = _item(tenant_id, owner_id, device_id, name="Old", opening=None)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         inventory.update_product(
             db,
             tenant_id=tenant_id,
@@ -404,7 +403,7 @@ def test_purchase_lines_that_do_not_add_up_are_rejected_at_commit(make_shop):
     p = _buy(tenant_id, owner_id, device_id, [_line(item["id"])], cash=90_000)
 
     with pytest.raises(DBAPIError) as exc_info:
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             db.add(
                 PurchaseLine(
                     tenant_id=tenant_id,
@@ -457,7 +456,7 @@ def test_selling_a_bought_item_posts_cogs_at_weighted_average(make_shop):
         (AccountKind.COGS, 25_000),
         (AccountKind.INVENTORY, -25_000),
     ]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         line = db.execute(
             select(SaleLine).where(
                 SaleLine.tenant_id == tenant_id, SaleLine.txn_id == sale["txn_id"]
@@ -475,7 +474,7 @@ def test_pre_f4_stock_is_uncosted_and_sold_first(make_shop):
 
     straddle = _sell(tenant_id, owner_id, device_id, item["id"], "7")  # 5 uncosted + 2 pool
     clean = _sell(tenant_id, owner_id, device_id, item["id"], "1")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         lines = {
             ln.txn_id: (ln.cogs_paise, ln.cost_basis)
             for ln in db.execute(
@@ -577,7 +576,7 @@ def test_f1_figures_are_unchanged_by_costing(make_shop, settings):
         (AccountKind.SALES, -16_000),
     ], "exactly F1's postings for this bill"
     assert sale["total_paise"] == 15_000 and sale["credit_paise"] == 6_000
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
         [entry] = ledger_service.list_transactions(
             db, tenant_id=tenant_id, date_from=DAY, date_to=DAY
@@ -602,14 +601,14 @@ def test_two_concurrent_sales_of_one_item_cannot_lose_a_cost_update(make_shop):
     _buy(tenant_id, owner_id, device_id, [_line(item["id"], "10", 9_000)], cash=90_000)
     # Two counters (devices A and B): different bill-number locks, so nothing but the
     # cost-state row lock stands between the two read-modify-writes of the pool.
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         device_b = _make_device(db, tenant_id, owner_id, prefix="B")
     barrier = threading.Barrier(2)
     errors: list[str] = []
 
     def sell(device) -> None:
         try:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 barrier.wait(timeout=5)
                 ledger_service.create_sale(
                     db,
@@ -657,7 +656,7 @@ def test_payment_out_settles_dues_and_may_go_into_advance(make_shop, settings):
     sup = _supplier(settings, tenant_id, owner_id, device_id, opening=30_000)
 
     def pay(amount, method="CASH", key=None):
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             return purchasing.record_payment_out(
                 db,
                 tenant_id=tenant_id,
@@ -683,7 +682,7 @@ def test_payment_out_settles_dues_and_may_go_into_advance(make_shop, settings):
     assert pay(15_000)["new_balance_paise"] == -5_000, "an advance, recorded not refused"
     _expect(lambda: pay(0), ErrorCode.VALIDATION_FAILED, "amount_paise")
     _expect(lambda: pay(100, "UPI"), ErrorCode.VALIDATION_FAILED, "method")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
     assert header["money_out_paise"] == 35_000
 
@@ -696,7 +695,7 @@ def test_the_app_role_cannot_rewrite_purchases_or_delete_cost_state(make_shop, s
     item = _item(tenant_id, owner_id, device_id, opening=None)
     sup = _supplier(settings, tenant_id, owner_id, device_id, opening=100)
     _buy(tenant_id, owner_id, device_id, [_line(item["id"])], supplier_id=sup["id"])
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         purchasing.record_payment_out(
             db,
             tenant_id=tenant_id,
@@ -722,7 +721,7 @@ def test_the_app_role_cannot_rewrite_purchases_or_delete_cost_state(make_shop, s
         f"DELETE FROM {q('supplier')}",
     ):
         with pytest.raises(ProgrammingError) as exc_info:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 db.execute(text(statement))
         assert "permission denied" in str(exc_info.value).lower(), statement
 
@@ -734,7 +733,7 @@ def test_another_shops_suppliers_and_purchases_are_invisible(make_shop, settings
     sup = _supplier(settings, tenant_a, owner_a, device_a)
     p = _buy(tenant_a, owner_a, device_a, [_line(item["id"])], supplier_id=sup["id"])
 
-    with tenant_session(tenant_b) as db:
+    with owner_session(tenant_b) as db:
         assert purchasing.list_suppliers(db, tenant_id=tenant_b) == []
         assert purchasing.list_purchases(db, tenant_id=tenant_b) == []
         for fn in (
@@ -753,14 +752,13 @@ def test_another_shops_suppliers_and_purchases_are_invisible(make_shop, settings
 # ------------------------------------------------------------------------- HTTP API
 
 
-def _helper(client, otp_sender, owner):
+def _helper(client, otp_sender, owner, owner_key):
+    from tests.factories import signed_owner_post
     from tests.test_api import _sign_in
 
     phone = next_phone()
-    created = client.post(
-        "/v1/users",
-        json={"phone": phone, "display_name": "Helper"},
-        headers={"Authorization": f"Bearer {owner['access_token']}"},
+    created = signed_owner_post(
+        client, owner, owner_key, "/v1/users", {"phone": phone, "display_name": "Helper"}
     )
     assert created.status_code == 201, created.text
     return _sign_in(client, otp_sender, phone)
@@ -788,7 +786,7 @@ def _api_item(client, session, key):
 
 def test_api_helpers_buy_but_only_the_owner_pays_out(client, otp_sender):
     owner, okey = _onboard(client, otp_sender)
-    helper, hkey = _helper(client, otp_sender, owner)
+    helper, hkey = _helper(client, otp_sender, owner, okey)
     pid = _api_item(client, owner, okey)
 
     sup = _signed_post(
@@ -815,10 +813,13 @@ def test_api_helpers_buy_but_only_the_owner_pays_out(client, otp_sender):
         },
     )
     assert bought.status_code == 201, bought.text
+    # Supplier dues are the owner's (counter view, F7.4): the helper's reply leaves them out.
     assert (bought.json()["total_paise"], bought.json()["supplier_balance_paise"]) == (
         80_000,
-        50_000,
+        None,
     )
+    o_auth = {"Authorization": f"Bearer {owner['access_token']}"}
+    assert client.get(f"/v1/suppliers/{sid}", headers=o_auth).json()["balance_paise"] == 50_000
     assert bought.json()["lines"][0]["qty_base"] == "20.000"
 
     pay = {

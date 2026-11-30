@@ -8,7 +8,97 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
 
 ## F7 Security hardening — 30 November 2026
 
-### D-056 F7.3 `max_offline_days` cannot be bypassed by renewal — **Accepted** (owner's decision), reviewed, awaiting commit approval
+### D-058 F7.4 Owner and helper access: counter view, database rules, PIN — **Accepted** (owner, 30 Nov 2026), reviewed, awaiting commit approval
+- **Owner's decisions (30 Nov 2026):** a helper opening a customer sees the **balance
+  only**, not the history; the PIN re-check guards **adding a helper and removing a
+  phone** (reversals, F7.6, will also need it, as D-053 says); the owner gets a
+  **"Helpers aur phones" screen** in More now.
+- **Counter view (D-053), enforced by the API.** A helper reads items and stock, finds
+  customers by name (the list carries no balances), sees one customer's balance
+  (`GET /customers/{id}`), sees suppliers without dues, and sees only **their own entries
+  of today** in sales, purchases and the Daybook. "Today" is the shop's calendar day
+  (Asia/Kolkata) on the **server's** clock; a helper's requested dates are ignored. A
+  helper reprints their own bills only (any day); another person's bill reads as not
+  found. Owner only: dashboard totals, a customer's history, the device list (and the
+  devices in `/bootstrap`).
+- **Database rules (migration `0012`).** The server sets the verified role per
+  transaction (`app.role`, like `app.tenant_id`; read from `app_user`, never from the
+  request). Unset means refused. RESTRICTIVE insert policies: expense, expense_category,
+  supplier_payment, shop_profile, app_user; txn kinds EXPENSE and PAYMENT_OUT;
+  stock_movement reasons DAMAGE and CORRECTION. Updates are refused by triggers rather
+  than policies, because Postgres applies UPDATE policies to `SELECT ... FOR UPDATE` row
+  locks too: any product change, a change to a device's revocation, a change to a
+  user's role or status. A refusal is SQLSTATE 42501, reported as 403 `owner_only`.
+  Reads stay API-enforced (D-053: a helper's own sales read the same rows).
+- **PIN.** `POST /v1/users` and device revoke need the owner role and a PIN check
+  within 5 minutes (`require_owner_reauth`); a helper is refused by role, never asked for
+  a PIN. The app asks for the PIN only when the server says so, verifies it (or
+  creates one first if none is set), and retries the action exactly once; a cancelled or
+  locked PIN never retries. An owner with no PIN is offered one right after sign-in
+  (skippable).
+- **Independent review — fixed:** (HIGH) `/v1/bootstrap` gave a helper every customer's
+  dues, now hidden as on `/v1/customers` (and sent as integer paise, not a string);
+  (MEDIUM) an item's stock history showed a helper everyone's movements of every day, now
+  their own of today; (MEDIUM) every SQLSTATE 42501 became `403 owner_only`, hiding real
+  tenant-isolation or grant failures — now only migration 0012's own refusals are 403,
+  anything else is a logged 500; schema version reports `0012`; test "today" per call.
+- **Owner's decisions on the review (30 Nov 2026):**
+  - **Strict PIN.** Once an owner has a PIN, an OTP sign-in is no longer a PIN check (it
+    proves only that the phone receives the SMS, which anyone holding it can); before a
+    PIN exists it still is. Replacing a PIN needs the current one, counted towards the
+    same lockout as any wrong PIN.
+  - **Forgotten PIN: the recovery code.** The code shown at shop creation was never
+    stored (the docstring said its hash was kept; nothing kept it). Migration `0012` adds
+    `shop.recovery_salt` / `recovery_hash` (PBKDF2); new shops store theirs; existing
+    owners make a new one in "Helpers aur phones" (owner + fresh PIN; the old one stops
+    working; shown once). `POST /v1/auth/pin/reset` (owner, device-signed) sets a new PIN
+    with the code; wrong codes share the PIN attempt counter and lockout. Changing the
+    code is owner-only in the database too (trigger). A shop with no stored code is told
+    so and cannot reset until the owner makes one.
+  - **Item cost hidden from helpers:** `purchase_price_paise` and movement
+    `unit_cost_paise` are null for a helper.
+- **Second review — owner's decisions (30 Nov 2026), built:**
+  - **Counter-phone lockout:** wrong PINs typed into "switch profile" lock that phone's
+    switching (`device.switch_fail_count` / `switch_locked_until`), never the owner's
+    account; the owner sees the attempts per phone in "Helpers aur phones".
+  - **Recovery code has its own counter** (`app_user.recovery_fail_count` /
+    `recovery_locked_until`): no one's wrong PINs can block recovery.
+  - **No code: OTP + 24-hour wait.** `POST /v1/auth/pin/reset-request` (owner,
+    device-signed) starts it; asking again never restarts the clock; every phone of the
+    shop sees it on Home (`/bootstrap` `pin_reset`); the owner cancels from any phone
+    (`/pin/reset-cancel`); after 24 h a new PIN is set without the old one. Starting it is
+    owner-only in the database too (trigger). No SMS notice yet — the in-app banner only.
+  - **Signed owner actions:** adding a helper, removing a phone and making a recovery code
+    need the phone's signature as well as a fresh PIN (`require_owner_reauth_signed`).
+  - The PIN dialog no longer says "PIN galat hai" when a PIN already exists.
+  - Accepted: a PIN reset does not end other sessions (the owner can remove phones).
+- **Known and accepted:** the database rule is defence in depth behind the API check, not
+  a replacement — the transaction-local `app.role` is set by the server, so SQL injection
+  could set it (as it could `app.tenant_id`). Customer and supplier balances in write
+  responses (a sale's new customer balance, a helper's own purchase) are the one customer
+  being served or hidden respectively. Review LOWs accepted: a helper can still read any
+  one customer's balance by id (the decision allows one customer's balance); "today" is
+  the server's date while entries carry the device's `business_date`, so an entry made
+  on a phone with a wrong date is missing from that helper's list (never widened);
+  a renewal in flight can replace the PIN-checked token, so the PIN is asked again; the
+  update triggers apply to admin scripts too, which must `SET LOCAL app.role = 'OWNER'`.
+
+### D-057 Voice engine architecture (Phase 0) — **Accepted** (owner, 30 Nov 2026)
+- **Design approved** as written in the Phase 0 audit: push-to-talk through the existing
+  FastAPI backend (a signed short-lived voice ticket, then a WebSocket that streams audio to
+  the STT vendor and never stores it) for voice phases V1–V5; LiveKit Agents only from V6
+  (full-duplex). STT Sarvam `saaras:v4`; TTS Android system voice (D-002); the LLM is a
+  fallback behind the grammar and only proposes typed commands — it never holds write tools.
+- **Packages approved:** app `record`, `web_socket_channel`; backend a pinned `websockets`.
+- **Key:** `BAHI_SARVAM_API_KEY`, placed by the owner in the backend's environment file;
+  it is never read back, logged or shipped in the app.
+- **Order (owner):** finish F7.4 (owner/helper access) and F7.5 (lost responses on money
+  screens) first, then voice V1. **Changed by the owner the same day:** V1 is built now, in
+  parallel, by a separate agent in its own worktree (`C:/Users/KIIT0001/bahisaathi-voice`,
+  branch `voice-v1`, from `8c098eb`) with its own test database; it is merged after review. The C1–C16 conflicts listed in the Phase 0 design remain
+  open and will be put to the owner before the phase that needs each one.
+
+### D-056 F7.3 `max_offline_days` cannot be bypassed by renewal — **Accepted** (owner's decision), reviewed, committed `8c098eb`
 - **Decision (owner):** a device that has gone longer than the shop's `max_offline_days`
   without contact must complete a fresh OTP sign-in before it can renew its session.
 - **Root cause:** the limit was checked only on access tokens (`deps.py`), and

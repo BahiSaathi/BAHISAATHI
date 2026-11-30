@@ -45,6 +45,7 @@ from bahisaathi.tenancy.models import (
     DeviceKind,
     RefreshToken,
     Role,
+    Shop,
     UserStatus,
 )
 
@@ -301,10 +302,16 @@ def verify_otp(
         tenant_id=directory.tenant_id,
         user=user,
         device=device,
-        # Verifying an OTP is an authentication event, so the session starts inside
-        # its re-auth window. A SHARED counter device does not get that: a helper must
-        # still enter a PIN before any write.
-        reauth_at=int(utcnow().timestamp()) if device.kind == DeviceKind.PERSONAL else None,
+        # Verifying an OTP starts the session inside its re-auth window only for
+        # someone who has no PIN yet. Once there is a PIN, the OTP proves only that this
+        # phone receives the SMS -- which anyone holding the owner's phone can do -- so
+        # owner-only actions still need the PIN (F7.4 review HIGH-2, owner decision).
+        # A SHARED counter device never gets the window.
+        reauth_at=(
+            int(utcnow().timestamp())
+            if device.kind == DeviceKind.PERSONAL and user.pin_hash is None
+            else None
+        ),
         family_id=uuid7(),
         generation=1,
     )
@@ -751,11 +758,29 @@ def _revoke_family(
 
 
 def set_pin(
-    session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, pin: str
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    pin: str,
+    current_pin: str | None = None,
 ) -> None:
+    """Set this person's PIN. The first one needs nothing more; replacing one needs the
+    current PIN, checked with the same attempt counting and lockout as any PIN check
+    (F7.4 review MEDIUM-1, owner decision) -- otherwise a phone left unlocked could
+    simply choose a new PIN and pass every PIN check after it."""
     user = session.get(AppUser, (tenant_id, user_id))
     if user is None:
         raise AppError(ErrorCode.NOT_FOUND)
+    if user.pin_hash is not None:
+        if current_pin:
+            verify_pin_for_user(session, tenant_id=tenant_id, user_id=user_id, pin=current_pin)
+        elif not _pin_reset_ready(user):
+            raise AppError(ErrorCode.PIN_INVALID, details={"reason": "current_pin_required"})
+    # Whichever way it was allowed, a new PIN ends any pending reset and lockout.
+    user.pin_reset_requested_at = None
+    user.pin_fail_count = 0
+    user.pin_locked_until = None
     try:
         user.pin_hash = security.hash_pin(pin)
     except ValueError as exc:
@@ -769,6 +794,231 @@ def set_pin(
         target_id=str(user_id),
     )
     session.flush()
+
+
+def reset_pin_with_recovery_code(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    recovery_code: str,
+    new_pin: str,
+) -> None:
+    """The owner forgot the PIN: the shop's recovery code sets a new one (F7.4, owner
+    decision). Wrong codes count against the same attempts and lockout as wrong PINs, so
+    the code cannot be guessed faster than a PIN. The new PIN is not itself a PIN check:
+    the app verifies it next, as for any PIN."""
+    user = session.get(AppUser, (tenant_id, user_id), with_for_update=True)
+    if user is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    if user.role != Role.OWNER:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    shop = session.get(Shop, tenant_id)
+    if shop is None or shop.recovery_hash is None or shop.recovery_salt is None:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"reason": "no_recovery_code"})
+
+    # The code has its own counter (re-review, owner decision): wrong PINs -- including a
+    # helper's on a counter phone -- can never stop the owner recovering.
+    now = utcnow()
+    if user.recovery_locked_until is not None:
+        if user.recovery_locked_until > now:
+            raise AppError(
+                ErrorCode.PIN_LOCKED,
+                details={
+                    "reason": "recovery_locked",
+                    "locked_until": user.recovery_locked_until.isoformat(),
+                    "retry_after_s": max(
+                        0, int((user.recovery_locked_until - now).total_seconds())
+                    ),
+                },
+            )
+        user.recovery_locked_until = None
+        user.recovery_fail_count = 0
+
+    if not security.verify_recovery_code(
+        recovery_code, shop.recovery_salt, shop.recovery_hash
+    ):
+        settings = get_settings()
+        user.recovery_fail_count += 1
+        if user.recovery_fail_count >= settings.recovery_max_attempts:
+            user.recovery_locked_until = now + dt.timedelta(
+                seconds=settings.recovery_lockout_duration_s
+            )
+        session.flush()
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            action=AuditAction.PIN_FAILED,
+            decision=Decision.DENY,
+            deny_reason="recovery_code_mismatch",
+            actor_user_id=user_id,
+        )
+        # The counter must outlive the error, as for a wrong PIN.
+        _persist_then_fail(
+            session,
+            AppError(ErrorCode.PIN_INVALID, details={"reason": "recovery_code_invalid"}),
+        )
+
+    try:
+        user.pin_hash = security.hash_pin(new_pin)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "new_pin"}) from exc
+    user.pin_fail_count = 0
+    user.pin_locked_until = None
+    user.recovery_fail_count = 0
+    user.recovery_locked_until = None
+    user.pin_reset_requested_at = None
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.PIN_RESET,
+        actor_user_id=user_id,
+        target_type="app_user",
+        target_id=str(user_id),
+    )
+    session.flush()
+
+
+def _pin_reset_ready(user: AppUser) -> bool:
+    requested = user.pin_reset_requested_at
+    wait = dt.timedelta(seconds=get_settings().pin_reset_wait_s)
+    return requested is not None and utcnow() - requested >= wait
+
+
+def pin_reset_state(user: AppUser) -> dict[str, Any] | None:
+    """A pending no-code PIN reset, as every phone of the shop is shown it."""
+    if user.pin_reset_requested_at is None:
+        return None
+    wait = dt.timedelta(seconds=get_settings().pin_reset_wait_s)
+    return {
+        "user_id": str(user.id),
+        "requested_at": user.pin_reset_requested_at.isoformat(),
+        "effective_at": (user.pin_reset_requested_at + wait).isoformat(),
+        "ready": _pin_reset_ready(user),
+    }
+
+
+def request_pin_reset(
+    session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, device_id: uuid.UUID
+) -> dict[str, Any]:
+    """The owner has forgotten the PIN and has no recovery code (re-review, owner
+    decision): after a 24-hour wait, visible on every phone of the shop and cancellable by
+    the owner from any of them, a new PIN can be set without the old one. Asking again
+    does not restart the wait. The wait is the protection: anyone holding the owner's
+    phone can ask, and everyone sees it for a day."""
+    user = session.get(AppUser, (tenant_id, user_id), with_for_update=True)
+    if user is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    if user.role != Role.OWNER:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    if user.pin_hash is None:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"reason": "no_pin_set"})
+    if user.pin_reset_requested_at is None:
+        user.pin_reset_requested_at = utcnow()
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            action=AuditAction.PIN_RESET_REQUESTED,
+            actor_user_id=user_id,
+            actor_device_id=device_id,
+            target_type="app_user",
+            target_id=str(user_id),
+        )
+        session.flush()
+    state = pin_reset_state(user)
+    assert state is not None
+    return state
+
+
+def cancel_pin_reset(
+    session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID, device_id: uuid.UUID
+) -> None:
+    """The owner, from any phone, stops a pending reset they did not ask for."""
+    user = session.get(AppUser, (tenant_id, user_id), with_for_update=True)
+    if user is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    if user.role != Role.OWNER:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    if user.pin_reset_requested_at is None:
+        return
+    user.pin_reset_requested_at = None
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.PIN_RESET_CANCELLED,
+        actor_user_id=user_id,
+        actor_device_id=device_id,
+        target_type="app_user",
+        target_id=str(user_id),
+    )
+    session.flush()
+
+
+def check_switch_pin(
+    session: Session, *, tenant_id: uuid.UUID, device: Device, target: AppUser, pin: str
+) -> None:
+    """A profile switch on a SHARED counter phone: the target's PIN, with wrong attempts
+    counted against THIS PHONE, never the target's account (re-review MEDIUM-A, owner
+    decision) -- so nobody at the counter can lock the owner out of their own PIN."""
+    settings = get_settings()
+    now = utcnow()
+    if device.switch_locked_until is not None:
+        if device.switch_locked_until > now:
+            raise AppError(
+                ErrorCode.PIN_LOCKED,
+                details={
+                    "reason": "switch_locked",
+                    "locked_until": device.switch_locked_until.isoformat(),
+                    "retry_after_s": max(
+                        0, int((device.switch_locked_until - now).total_seconds())
+                    ),
+                },
+            )
+        device.switch_locked_until = None
+        device.switch_fail_count = 0
+    if target.pin_hash is not None and security.verify_pin(target.pin_hash, pin):
+        device.switch_fail_count = 0
+        return
+    device.switch_fail_count += 1
+    if device.switch_fail_count >= settings.switch_max_attempts:
+        device.switch_locked_until = now + dt.timedelta(
+            seconds=settings.switch_lockout_duration_s
+        )
+    session.flush()
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.PIN_FAILED,
+        decision=Decision.DENY,
+        deny_reason="profile_switch_mismatch",
+        actor_user_id=device.user_id,
+        actor_device_id=device.id,
+        target_type="app_user",
+        target_id=str(target.id),
+    )
+    _persist_then_fail(session, AppError(ErrorCode.PIN_INVALID))
+
+
+def new_recovery_code(session: Session, *, tenant_id: uuid.UUID, user_id: uuid.UUID) -> str:
+    """A fresh recovery code for the owner, replacing the old one (which stops working).
+    Returned once; only its hash is kept. The route requires the owner and a fresh PIN."""
+    from bahisaathi.tenancy.service import set_recovery_code  # local: import cycle
+
+    shop = session.get(Shop, tenant_id)
+    if shop is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    code = security.generate_recovery_code()
+    set_recovery_code(shop, code)
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.RECOVERY_CODE_CREATED,
+        actor_user_id=user_id,
+        target_type="shop",
+        target_id=str(tenant_id),
+    )
+    session.flush()
+    return code
 
 
 def verify_pin_for_user(

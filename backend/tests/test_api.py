@@ -13,6 +13,7 @@ from bahisaathi.api import schemas
 from bahisaathi.core import security
 from tests.factories import assertion_headers as _assertion_headers
 from tests.factories import generate_keypair as _keypair
+from tests.factories import signed_owner_post
 
 # Needs a real PostgreSQL -- see conftest.py's `database` fixture (skipped by default;
 # opt in with --run-db-tests or BAHI_RUN_DB_TESTS=1).
@@ -61,7 +62,7 @@ class TestHealth:
     def test_ready_reports_schema_version(self, client, otp_sender):
         body = client.get("/v1/health/ready").json()
         assert body["status"] == "ready"
-        assert body["schema_version"] == "0011_least_privilege"
+        assert body["schema_version"] == "0012_owner_only_rules"
 
 
 class TestErrorEnvelope:
@@ -248,58 +249,49 @@ class TestBootstrapAndIsolation:
 
 class TestHelperManagement:
     def test_owner_can_add_two_helpers_but_not_three(self, client, otp_sender):
-        session, _ = _onboard(client, otp_sender, "9876588888", "Helper Kirana")
-        headers = {"Authorization": f"Bearer {session['access_token']}"}
+        session, key = _onboard(client, otp_sender, "9876588888", "Helper Kirana")
 
         for i, phone in enumerate(["9876588801", "9876588802"]):
-            response = client.post(
-                "/v1/users",
-                json={"phone": phone, "display_name": f"Helper {i + 1}"},
-                headers=headers,
+            response = signed_owner_post(
+                client, session, key, "/v1/users",
+                {"phone": phone, "display_name": f"Helper {i + 1}"}
             )
             assert response.status_code == 201, response.text
 
-        third = client.post(
-            "/v1/users",
-            json={"phone": "9876588803", "display_name": "Helper 3"},
-            headers=headers,
+        third = signed_owner_post(
+            client, session, key, "/v1/users",
+            {"phone": "9876588803", "display_name": "Helper 3"}
         )
         assert third.status_code == 422
         assert third.json()["error"]["details"]["reason"] == "helper_limit_reached"
 
     def test_helper_cannot_add_users(self, client, otp_sender):
         """Every forbidden role action must be refused, not merely hidden in the UI."""
-        session, _ = _onboard(client, otp_sender, "9876599999", "Role Kirana")
-        owner_headers = {"Authorization": f"Bearer {session['access_token']}"}
-        created = client.post(
-            "/v1/users",
-            json={"phone": "9876599801", "display_name": "Helper"},
-            headers=owner_headers,
+        session, key = _onboard(client, otp_sender, "9876599999", "Role Kirana")
+        created = signed_owner_post(
+            client, session, key, "/v1/users",
+            {"phone": "9876599801", "display_name": "Helper"}
         )
         assert created.status_code == 201
 
-        helper_session, _ = _sign_in(client, otp_sender, "9876599801")
-        response = client.post(
-            "/v1/users",
-            json={"phone": "9876599802", "display_name": "Another"},
-            headers={"Authorization": f"Bearer {helper_session['access_token']}"},
+        helper_session, helper_key = _sign_in(client, otp_sender, "9876599801")
+        response = signed_owner_post(
+            client, helper_session, helper_key, "/v1/users",
+            {"phone": "9876599802", "display_name": "Another"},
         )
         assert response.status_code == 403
         assert response.json()["error"]["details"]["required_role"] == "OWNER"
 
     def test_duplicate_phone_is_refused(self, client, otp_sender):
-        session, _ = _onboard(client, otp_sender, "9876600000", "Dup Kirana")
-        headers = {"Authorization": f"Bearer {session['access_token']}"}
-        first = client.post(
-            "/v1/users",
-            json={"phone": "9876600001", "display_name": "Helper"},
-            headers=headers,
+        session, key = _onboard(client, otp_sender, "9876600000", "Dup Kirana")
+        first = signed_owner_post(
+            client, session, key, "/v1/users",
+            {"phone": "9876600001", "display_name": "Helper"}
         )
         assert first.status_code == 201
-        again = client.post(
-            "/v1/users",
-            json={"phone": "9876600001", "display_name": "Helper again"},
-            headers=headers,
+        again = signed_owner_post(
+            client, session, key, "/v1/users",
+            {"phone": "9876600001", "display_name": "Helper again"},
         )
         assert again.status_code == 422
         assert again.json()["error"]["details"]["reason"] == "phone_already_registered"

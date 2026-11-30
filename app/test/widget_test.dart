@@ -189,6 +189,11 @@ void main() {
       expect(otpVerified, isTrue);
       expect(find.byType(DashboardScreen), findsOneWidget);
       await tester.pumpAndSettle();
+      // An owner with no PIN is offered one at once (F7.4); it can be skipped.
+      expect(find.text('Naya PIN banayein'), findsOneWidget);
+      await tester.tap(find.text('Rehne dein'));
+      await tester.pumpAndSettle();
+      expect(find.text('Naya PIN banayein'), findsNothing);
       expect(bootstrapCalled, isTrue);
       expect(find.text('Sharma Kirana'), findsOneWidget);
     });

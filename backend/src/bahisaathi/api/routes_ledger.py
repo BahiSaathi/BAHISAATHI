@@ -24,8 +24,10 @@ from fastapi import APIRouter, Depends, Query
 from bahisaathi.api import schemas as s
 from bahisaathi.api.deps import (
     Caller,
+    counter_scope,
     current_caller,
     get_settings_dep,
+    require_owner,
     verify_request_assertion,
 )
 from bahisaathi.config import Settings
@@ -37,12 +39,12 @@ router = APIRouter(prefix="/v1", tags=["ledger"])
 _IST = ZoneInfo("Asia/Kolkata")
 
 
-def _customer_out(customer: dict) -> s.CustomerOut:
+def _customer_out(customer: dict, *, with_balance: bool = True) -> s.CustomerOut:
     return s.CustomerOut(
         id=customer["id"],
         name=customer["name"],
         credit_limit_paise=customer["credit_limit_paise"],
-        balance_paise=customer["balance_paise"],
+        balance_paise=customer["balance_paise"] if with_balance else None,
         created_at=customer["created_at"].isoformat(),
     )
 
@@ -75,7 +77,9 @@ def create_customer(
 @router.get("/customers", response_model=list[s.CustomerOut])
 def list_customers(caller: Caller = Depends(current_caller)) -> list[s.CustomerOut]:
     customers = ledger_service.list_customers(caller.session, tenant_id=caller.tenant_id)
-    return [_customer_out(c) for c in customers]
+    # The all-customer dues list is the owner's (counter view, D-053): a helper can find a
+    # customer by name, then sees that one customer's balance on `GET /customers/{id}`.
+    return [_customer_out(c, with_balance=caller.is_owner) for c in customers]
 
 
 @router.get("/customers/{customer_id}", response_model=s.CustomerOut)
@@ -90,8 +94,9 @@ def get_customer(
 
 @router.get("/customers/{customer_id}/ledger", response_model=list[s.CustomerLedgerEntryOut])
 def get_customer_ledger(
-    customer_id: uuid.UUID, caller: Caller = Depends(current_caller)
+    customer_id: uuid.UUID, caller: Caller = Depends(require_owner)
 ) -> list[s.CustomerLedgerEntryOut]:
+    """Owner only: a helper sees a customer's balance, not their history (D-058)."""
     entries = ledger_service.customer_ledger(
         caller.session, tenant_id=caller.tenant_id, customer_id=customer_id
     )
@@ -234,20 +239,28 @@ def list_sales(
     limit: int = Query(default=200, ge=1, le=500),
     caller: Caller = Depends(current_caller),
 ) -> list[s.SaleSummaryOut]:
+    scope = counter_scope(caller, date_from, date_to)
     sales = ledger_service.list_sales(
         caller.session,
         tenant_id=caller.tenant_id,
-        date_from=date_from,
-        date_to=date_to,
+        date_from=scope.date_from,
+        date_to=scope.date_to,
         customer_id=customer_id,
         limit=limit,
+        actor_user_id=scope.actor_user_id,
     )
     return [s.SaleSummaryOut(**_sale_summary_out(sale)) for sale in sales]
 
 
 @router.get("/sales/{txn_id}", response_model=s.SaleOut)
 def get_sale(txn_id: uuid.UUID, caller: Caller = Depends(current_caller)) -> s.SaleOut:
-    sale = ledger_service.get_sale(caller.session, tenant_id=caller.tenant_id, txn_id=txn_id)
+    sale = ledger_service.get_sale(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        txn_id=txn_id,
+        # A helper reprints their own bills only (counter view, D-053).
+        actor_user_id=None if caller.is_owner else caller.user_id,
+    )
     return _sale_out(sale)
 
 
@@ -260,17 +273,18 @@ def list_transactions(
 ) -> list[s.TransactionOut]:
     """The Daybook: every transaction, newest first, by business date (F2).
 
-    Read-only, so `current_caller`, like `/sales` and the dashboard. Helper scoping of
-    these reads is F7's, applied to all of them together (owner decision, 29 Nov 2026) --
-    except expenses, which a helper's Daybook already leaves out (owner decision D-051).
+    Read-only, so `current_caller`. A helper sees only their own entries of today
+    (counter view, D-053) and never expenses (D-051).
     """
+    scope = counter_scope(caller, date_from, date_to)
     entries = ledger_service.list_transactions(
         caller.session,
         tenant_id=caller.tenant_id,
-        date_from=date_from,
-        date_to=date_to,
+        date_from=scope.date_from,
+        date_to=scope.date_to,
         limit=limit,
         include_expenses=caller.is_owner,
+        actor_user_id=scope.actor_user_id,
     )
     return [
         s.TransactionOut(
@@ -287,8 +301,9 @@ def list_transactions(
 @router.get("/dashboard/summary", response_model=s.DashboardSummaryOut)
 def dashboard_summary(
     business_date: dt.date | None = Query(default=None),
-    caller: Caller = Depends(current_caller),
+    caller: Caller = Depends(require_owner),
 ) -> s.DashboardSummaryOut:
+    """Shop totals are the owner's (counter view, D-053)."""
     target_date = business_date or dt.datetime.now(_IST).date()
     summary = ledger_service.dashboard_summary(
         caller.session, tenant_id=caller.tenant_id, business_date=target_date

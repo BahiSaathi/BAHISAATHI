@@ -11,11 +11,15 @@ from __future__ import annotations
 
 from tests.factories.crypto import assertion_headers, generate_keypair, sign_assertion
 from tests.factories.identity import next_phone, reset_phone_counter
+from tests.factories.sessions import helper_session, owner_session, signed_owner_post
 
 __all__ = [
     "assertion_headers",
     "generate_keypair",
+    "helper_session",
     "next_phone",
+    "owner_session",
     "reset_phone_counter",
     "sign_assertion",
+    "signed_owner_post",
 ]

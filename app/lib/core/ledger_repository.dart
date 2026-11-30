@@ -356,6 +356,59 @@ class LedgerRepository {
     return _api.saveBusinessProfile(accessToken: accessToken, details: details, deviceKeyPair: keyPair);
   }
 
+  // ------------------------------------------------------ PIN and team (F7.4)
+
+  /// Sets this person's own PIN (device-signed).
+  Future<void> setPin({required String accessToken, required String pin}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.setPin(accessToken: accessToken, pin: pin, deviceKeyPair: keyPair);
+  }
+
+  /// Checks the PIN; on success the session carries a fresh PIN check for a
+  /// few minutes (the server's re-check window).
+  Future<void> verifyPin({required String accessToken, required String pin}) =>
+      _api.verifyPin(accessToken: accessToken, pin: pin);
+
+  /// A forgotten PIN, replaced with the shop's recovery code (device-signed).
+  Future<void> resetPin({required String accessToken, required String recoveryCode, required String newPin}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.resetPin(
+      accessToken: accessToken,
+      recoveryCode: recoveryCode,
+      newPin: newPin,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  Future<String> createRecoveryCode(String accessToken) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.createRecoveryCode(accessToken: accessToken, deviceKeyPair: keyPair);
+  }
+
+  Future<PinResetState> requestPinReset(String accessToken) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.requestPinReset(accessToken: accessToken, deviceKeyPair: keyPair);
+  }
+
+  Future<void> cancelPinReset(String accessToken) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.cancelPinReset(accessToken: accessToken, deviceKeyPair: keyPair);
+  }
+
+  Future<List<ShopUser>> listUsers(String accessToken) => _api.listUsers(accessToken);
+
+  Future<List<ShopDevice>> listDevices(String accessToken) => _api.listDevices(accessToken);
+
+  Future<void> addHelper({required String accessToken, required String phone, required String displayName}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.addHelper(accessToken: accessToken, phone: phone, displayName: displayName, deviceKeyPair: keyPair);
+  }
+
+  Future<void> revokeDevice({required String accessToken, required String deviceId}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.revokeDevice(accessToken: accessToken, deviceId: deviceId, deviceKeyPair: keyPair);
+  }
+
   // -------------------------------------------------------------- expenses (F5)
 
   Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) =>

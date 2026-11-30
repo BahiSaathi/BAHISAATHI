@@ -12,7 +12,7 @@ from bahisaathi.api.deps import (
     Caller,
     current_caller,
     get_settings_dep,
-    require_owner,
+    require_owner_reauth_signed,
     system_db,
     verify_request_assertion,
 )
@@ -54,9 +54,18 @@ def create_shop(
 
 @router.get("/bootstrap")
 def bootstrap(caller: Caller = Depends(current_caller)) -> dict[str, Any]:
-    return shop_service.bootstrap_snapshot(
+    snapshot = shop_service.bootstrap_snapshot(
         caller.session, tenant_id=caller.tenant_id, user_id=caller.user_id
     )
+    if not caller.is_owner:
+        # Device management is the owner's (D-053), as on `GET /v1/auth/devices`. Users
+        # stay: a shared counter phone needs them to switch profile.
+        snapshot["devices"] = []
+        # The all-customer dues list is the owner's, exactly as on `GET /v1/customers`
+        # (counter view; F7.4 review HIGH-1).
+        for customer in snapshot["customers"]:
+            customer["balance_paise"] = None
+    return snapshot
 
 
 def _profile_out(p: dict[str, Any]) -> s.BusinessProfileOut:
@@ -99,7 +108,8 @@ def save_profile(
 @router.post("/users", response_model=s.AddHelperOut, status_code=201)
 def add_helper(
     payload: s.AddHelperIn,
-    caller: Caller = Depends(require_owner),
+    # Owner only, PIN re-entered within the re-check window, device-signed (F7.4, D-058).
+    caller: Caller = Depends(require_owner_reauth_signed),
     settings: Settings = Depends(get_settings_dep),
 ) -> s.AddHelperOut:
     user_id = shop_service.add_helper(

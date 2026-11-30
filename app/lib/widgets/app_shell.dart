@@ -27,9 +27,11 @@ import '../screens/purchase_screen.dart';
 import '../screens/record_payment_screen.dart';
 import '../screens/record_udhaar_screen.dart';
 import '../screens/sale_report_screen.dart';
+import '../screens/team_screen.dart';
 import '../screens/voice_bill_intro_screen.dart';
 import '../screens/voice_recording_screen.dart';
 import 'create_bill_sheet.dart';
+import 'pin_check.dart';
 import 'ui_kit.dart';
 
 /// The app's persistent chrome after sign-in: a bottom [NavigationBar] with
@@ -46,7 +48,12 @@ class AppShell extends StatefulWidget {
     required this.ledgerRepository,
     required this.accessToken,
     required this.onSignOut,
+    this.offerPinSetup = false,
   });
+
+  /// Right after an owner's sign-in with no PIN set: offer to create one
+  /// (F7.4). It can be skipped; it is asked for again when an action needs it.
+  final bool offerPinSetup;
 
   final AuthRepository authRepository;
   final LedgerRepository ledgerRepository;
@@ -77,16 +84,33 @@ class _AppShellState extends State<AppShell> {
 
   bool _tutorialSeen = false;
 
-  /// From the signed-in session, to label owner-only item actions for a
-  /// helper. Presentation only: the server enforces the same rule (D-049).
+  /// From the signed-in session: what a helper is shown (the counter view,
+  /// F7.4) and which owner-only actions are labelled. Presentation only: the
+  /// server and the database enforce the same rules.
   final ValueNotifier<bool> _isOwner = ValueNotifier(false);
+
+  /// This phone's device id, so the team screen will not offer to remove it.
+  String? _thisDeviceId;
 
   @override
   void initState() {
     super.initState();
     widget.authRepository.currentSession().then((session) {
-      if (mounted) _isOwner.value = session?.role == 'OWNER';
+      if (!mounted) return;
+      _thisDeviceId = session?.deviceId;
+      _isOwner.value = session?.role == 'OWNER';
     });
+    if (widget.offerPinSetup) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showPinCheck(
+          context,
+          ledgerRepository: widget.ledgerRepository,
+          accessToken: widget.accessToken,
+          startWithSetup: true,
+        );
+      });
+    }
     // The shop's business details from the server (F6); the More card and the
     // form read them, and a failed load is shown there with a retry.
     _profile.load(widget.ledgerRepository, widget.accessToken);
@@ -174,6 +198,7 @@ class _AppShellState extends State<AppShell> {
       accessToken: widget.accessToken,
       customerId: customer.id,
       customerName: customer.name,
+      isOwner: _isOwner.value,
       onBack: _pop,
       // Saving returns to a freshly rebuilt ledger rather than the stale one
       // underneath it: replace the ledger route with a new one.
@@ -194,11 +219,29 @@ class _AppShellState extends State<AppShell> {
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
       title: title,
-      onSelectCustomer: (customer) => _push(
-        payment
-            ? _paymentScreen(customer, customer.balancePaise, onSaved: _popToRoot)
-            : _udhaarScreen(customer, customer.balancePaise, onSaved: _popToRoot),
-      ),
+      onSelectCustomer: (customer) async {
+        // A helper's list carries no balances (counter view, F7.4): the one
+        // customer being served is looked up on its own.
+        var balance = customer.balancePaise;
+        if (balance == null) {
+          try {
+            balance = (await widget.ledgerRepository.getCustomer(widget.accessToken, customer.id)).balancePaise;
+          } catch (_) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Customer ka balance load nahi hua. Dobara koshish karein.')),
+              );
+            }
+            return;
+          }
+        }
+        if (!mounted) return;
+        _push(
+          payment
+              ? _paymentScreen(customer, balance, onSaved: _popToRoot)
+              : _udhaarScreen(customer, balance, onSaved: _popToRoot),
+        );
+      },
       onAddCustomer: _openAddParty,
       onBack: _pop,
     ));
@@ -355,6 +398,14 @@ class _AppShellState extends State<AppShell> {
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
         activityStore: _activity,
+        isOwner: _isOwner.value,
+        onBack: _pop,
+      ));
+
+  void _openTeam() => _push(TeamScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        thisDeviceId: _thisDeviceId,
         onBack: _pop,
       ));
 
@@ -392,23 +443,27 @@ class _AppShellState extends State<AppShell> {
 
   Widget _shellRoot() {
     final tabs = [
-      DashboardScreen(
-        authRepository: widget.authRepository,
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        dataVersion: _dataVersion,
-        onShopLoaded: _profile.seedName,
-        onAddCustomer: _openAddParty,
-        onRecordUdhaarNoCustomerSelected: () =>
-            _pickCustomerThen(title: 'Udhaar ke liye customer chunein', payment: false),
-        onViewAllCustomers: () => _tab.value = 1,
-        onSelectCustomer: _openCustomerLedger,
-        onAddNewSale: _addNewSale,
-        onDaybook: _openDaybook,
-        onSaleReport: _openSaleReport,
-        onPaymentIn: () => _pickCustomerThen(title: 'Payment kis se mila?', payment: true),
-        onItems: () => _tab.value = 3,
-        onHelp: _showTutorial,
+      ValueListenableBuilder<bool>(
+        valueListenable: _isOwner,
+        builder: (context, isOwner, _) => DashboardScreen(
+          isOwner: isOwner,
+          authRepository: widget.authRepository,
+          ledgerRepository: widget.ledgerRepository,
+          accessToken: widget.accessToken,
+          dataVersion: _dataVersion,
+          onShopLoaded: _profile.seedName,
+          onAddCustomer: _openAddParty,
+          onRecordUdhaarNoCustomerSelected: () =>
+              _pickCustomerThen(title: 'Udhaar ke liye customer chunein', payment: false),
+          onViewAllCustomers: () => _tab.value = 1,
+          onSelectCustomer: _openCustomerLedger,
+          onAddNewSale: _addNewSale,
+          onDaybook: _openDaybook,
+          onSaleReport: _openSaleReport,
+          onPaymentIn: () => _pickCustomerThen(title: 'Payment kis se mila?', payment: true),
+          onItems: () => _tab.value = 3,
+          onHelp: _showTutorial,
+        ),
       ),
       PartiesTab(
         ledgerRepository: widget.ledgerRepository,
@@ -419,14 +474,18 @@ class _AppShellState extends State<AppShell> {
         onAddParty: (kind) => _openAddParty(kind: kind),
         onAddNewSale: _addNewSale,
       ),
-      BillsTab(
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        dataVersion: _dataVersion,
-        activityStore: _activity,
-        onCreateBill: _createBill,
-        onOpenSale: _openSale,
-        onSaleReport: _openSaleReport,
+      ValueListenableBuilder<bool>(
+        valueListenable: _isOwner,
+        builder: (context, isOwner, _) => BillsTab(
+          isOwner: isOwner,
+          ledgerRepository: widget.ledgerRepository,
+          accessToken: widget.accessToken,
+          dataVersion: _dataVersion,
+          activityStore: _activity,
+          onCreateBill: _createBill,
+          onOpenSale: _openSale,
+          onSaleReport: _openSaleReport,
+        ),
       ),
       ValueListenableBuilder<bool>(
         valueListenable: _isOwner,
@@ -444,9 +503,10 @@ class _AppShellState extends State<AppShell> {
           profile: _profile,
           onBusinessDetails: _openBusinessDetails,
           onDaybook: _openDaybook,
-          onSaleReport: _openSaleReport,
-          // Owner only (D-051): a helper has no expense list to open.
+          // Owner only (counter view, D-053; D-051; F7.4).
+          onSaleReport: isOwner ? _openSaleReport : null,
           onExpenses: isOwner ? _openExpenses : null,
+          onTeam: isOwner ? _openTeam : null,
           onHelp: _showTutorial,
           onSignOut: _signOut,
         ),

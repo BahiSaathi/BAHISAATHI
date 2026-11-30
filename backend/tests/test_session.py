@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from tests.factories import assertion_headers, next_phone
+from tests.factories import assertion_headers, next_phone, signed_owner_post
 from tests.test_api import _onboard, _sign_in
 
 pytestmark = [pytest.mark.db, pytest.mark.usefixtures("database")]
@@ -102,9 +102,8 @@ def test_a_revoked_device_cannot_renew(client, otp_sender):
     phone = next_phone()
     owner, key = _onboard(client, otp_sender, phone)
     other, other_key = _sign_in(client, otp_sender, phone)
-    revoked = client.post(
-        f"/v1/auth/devices/{other['device_id']}/revoke",
-        headers={"Authorization": f"Bearer {owner['access_token']}"},
+    revoked = signed_owner_post(
+        client, owner, key, f"/v1/auth/devices/{other['device_id']}/revoke"
     )
     assert revoked.status_code == 204, revoked.text
     r, _ = _renew(client, other, other_key, other["refresh_token"])

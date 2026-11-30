@@ -83,7 +83,9 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
       _occurredAt = DateTime.now();
       _businessDate = businessDateNowIst();
     }
-    final after = _supplier!.balancePaise - amount!;
+    // Payment Out is owner only, and the owner's supplier list always carries
+    // the balance (only a helper's is null, F7.4).
+    final after = (_supplier!.balancePaise ?? 0) - amount!;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -169,13 +171,13 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
                     );
                   },
                 ),
-                if (_supplier != null)
+                if (_supplier?.balancePaise case final balance?)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
-                      _supplier!.balancePaise >= 0
-                          ? 'Dena baaki: ₹${formatPaiseAsRupees(_supplier!.balancePaise)}'
-                          : 'Advance diya hua: ₹${formatPaiseAsRupees(-_supplier!.balancePaise)}',
+                      balance >= 0
+                          ? 'Dena baaki: ₹${formatPaiseAsRupees(balance)}'
+                          : 'Advance diya hua: ₹${formatPaiseAsRupees(-balance)}',
                       style: const TextStyle(fontSize: 15, color: BahiColors.muted),
                     ),
                   ),

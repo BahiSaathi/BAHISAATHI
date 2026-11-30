@@ -101,11 +101,22 @@ Future<void> _systemBack(WidgetTester tester) async {
 
 Future<void> _pumpShell(WidgetTester tester, {MockClient? server}) async {
   final client = server ?? _server();
+  // Signed in as the owner: the shell shows a helper less (counter view, F7.4).
+  final authStore = FakeKeyValueStore();
+  await SecureStorage(store: authStore).saveSession(const StoredSession(
+    accessToken: 'token-123',
+    refreshToken: 'refresh-123',
+    tenantId: 't',
+    userId: 'u',
+    deviceId: 'd',
+    role: 'OWNER',
+    seqPrefix: 'A',
+  ));
   await tester.pumpWidget(MaterialApp(
     home: AppShell(
       authRepository: AuthRepository(
         apiClient: BahiApiClient(client: client),
-        secureStorage: SecureStorage(store: FakeKeyValueStore()),
+        secureStorage: SecureStorage(store: authStore),
       ),
       ledgerRepository: LedgerRepository(
         apiClient: BahiApiClient(client: client),

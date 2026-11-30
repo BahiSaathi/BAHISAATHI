@@ -25,6 +25,7 @@ from bahisaathi.db.session import tenant_session
 from bahisaathi.ledger.models import Sale
 from bahisaathi.tenancy import profile as shop_profile
 from bahisaathi.tenancy.models import Shop, ShopProfile
+from tests.factories import owner_session
 from tests.test_expenses import _helper
 from tests.test_purchasing import _expect
 from tests.test_sales import _onboard, _sale, _sale_payload, _shop_with_device, _signed_post, q
@@ -49,7 +50,7 @@ FULL = {
 
 def _save(tenant_id, user_id, device_id, base=None, **fields):
     """Save as a freshly loaded form would: from the current version unless told."""
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         if base is None:
             base = shop_profile.current_version(db, tenant_id=tenant_id)
         return shop_profile.save_profile(
@@ -59,7 +60,7 @@ def _save(tenant_id, user_id, device_id, base=None, **fields):
 
 
 def _versions(tenant_id):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return db.execute(
             select(func.count()).where(ShopProfile.tenant_id == tenant_id)
         ).scalar_one()
@@ -67,7 +68,7 @@ def _versions(tenant_id):
 
 def test_every_new_shop_starts_with_version_1_holding_its_name(make_shop):
     tenant_id, _, _ = _shop_with_device(make_shop)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         p = shop_profile.profile_dict(shop_profile.current_profile(db, tenant_id=tenant_id))
         shop_name = db.get(Shop, tenant_id).name
     assert p["version"] == 1 and p["business_name"] == shop_name
@@ -88,7 +89,7 @@ def test_saving_appends_a_normalised_version_and_an_identical_save_appends_nothi
     assert (again["version"], changed_again) == (2, False), "no version nobody asked for"
     assert _versions(tenant_id) == 2
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert db.get(Shop, tenant_id).name == "Gupta Kirana Store", "shop.name follows"
         detail = db.execute(
             select(AuditLog.detail).where(
@@ -142,7 +143,7 @@ def test_a_bill_keeps_the_details_it_was_issued_with(make_shop, admin_session):
         3, "07AAGFF2194N1Z1")
     from bahisaathi.ledger import service as ledger_service
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         reopened = ledger_service.get_sale(db, tenant_id=tenant_id, txn_id=first["txn_id"])
     assert reopened["business"]["address_line"] == "Shop 4, Station Road", "never rewritten"
     assert reopened["business"]["gstin"] == "27AAPFU0939F1ZV"
@@ -153,7 +154,7 @@ def test_a_bill_keeps_the_details_it_was_issued_with(make_shop, admin_session):
         {"t": first["txn_id"]},
     )
     admin_session.commit()
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         legacy = ledger_service.get_sale(db, tenant_id=tenant_id, txn_id=first["txn_id"])
         recorded = db.execute(
             select(Sale.profile_version).where(Sale.txn_id == second["txn_id"])
@@ -171,7 +172,7 @@ def test_two_concurrent_saves_from_one_version_write_one_and_refuse_the_other(ma
 
     def save(city):
         try:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 barrier.wait(timeout=5)
                 results.append(shop_profile.save_profile(
                     db, tenant_id=tenant_id, actor_user_id=owner_id, actor_device_id=device_id,
@@ -201,7 +202,7 @@ def test_a_save_from_stale_details_is_refused_not_written_over_newer_ones(make_s
         _save(tenant_id, owner_id, device_id, base=2, **{**FULL, "city": "Nashik"})
     assert exc_info.value.code == ErrorCode.STALE_VERSION
     assert exc_info.value.details["current_version"] == 3
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         current = shop_profile.current_profile(db, tenant_id=tenant_id)
     assert (current.version, current.gstin) == (3, "07AAGFF2194N1Z1"), "B's GSTIN survives"
     # Resubmitting exactly what is already current is harmless whatever the base.
@@ -242,10 +243,10 @@ def test_shop_name_and_business_name_never_drift(make_shop, settings, admin_sess
         {"n": "  Old   Name  ", "t": tenant_id},
     )
     admin_session.commit()
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         name = shop_profile.current_profile(db, tenant_id=tenant_id).business_name
     _, changed = _save(tenant_id, owner_id, device_id, business_name=name)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert db.get(Shop, tenant_id).name == name, "brought into line"
     assert changed is False and _versions(tenant_id) == 1, "without a version nobody asked for"
 
@@ -255,7 +256,7 @@ def test_shop_name_and_business_name_never_drift(make_shop, settings, admin_sess
     )
     admin_session.commit()
     _save(tenant_id, owner_id, device_id, business_name=name, city="Pune")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert db.get(Shop, tenant_id).name == name
 
     with tenant_session(uuid.uuid4()) as db:  # creation runs before any tenant exists
@@ -272,7 +273,7 @@ def test_udhaar_records_its_version_and_a_sale_replay_keeps_the_original(make_sh
 
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
     customer = _customer(settings, tenant_id, owner_id)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         udhaar = ledger_service.record_udhaar(
             db, tenant_id=tenant_id, actor_user_id=owner_id, actor_device_id=device_id,
             customer_id=customer, amount_paise=5_000, note=None,
@@ -301,10 +302,10 @@ def test_the_app_role_cannot_rewrite_a_version_and_other_shops_see_none(make_sho
         f"DELETE FROM {q('shop_profile')}",
     ):
         with pytest.raises(ProgrammingError) as exc_info:
-            with tenant_session(tenant_a) as db:
+            with owner_session(tenant_a) as db:
                 db.execute(text(statement))
         assert "permission denied" in str(exc_info.value).lower(), statement
-    with tenant_session(tenant_b) as db:
+    with owner_session(tenant_b) as db:
         assert db.execute(text(f"SELECT count(*) FROM {q('shop_profile')}")).scalar_one() == 1
         with pytest.raises(AppError) as exc_info:
             shop_profile.profile_version(db, tenant_id=tenant_a, version=2)
@@ -316,7 +317,7 @@ def test_the_app_role_cannot_rewrite_a_version_and_other_shops_see_none(make_sho
 
 def test_api_the_owner_saves_both_roles_read_and_bills_carry_the_details(client, otp_sender):
     owner, okey = _onboard(client, otp_sender)
-    helper, hkey = _helper(client, otp_sender, owner)
+    helper, hkey = _helper(client, otp_sender, owner, okey)
     h_auth = {"Authorization": f"Bearer {helper['access_token']}"}
 
     start = client.get("/v1/shop/profile", headers=h_auth)
@@ -342,8 +343,11 @@ def test_api_the_owner_saves_both_roles_read_and_bills_carry_the_details(client,
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "STALE_VERSION"
     _signed_post(client, owner, okey, "/v1/shop/profile",
                  {**FULL, "city": "Mumbai", "base_version": 2})
-    bill = client.get(f"/v1/sales/{sale.json()['txn_id']}", headers=h_auth).json()
+    o_auth = {"Authorization": f"Bearer {owner['access_token']}"}
+    bill = client.get(f"/v1/sales/{sale.json()['txn_id']}", headers=o_auth).json()
     assert bill["business"]["city"] == "Pune", "the bill keeps its details"
+    # Counter view (F7.4): a helper reprints their own bills only.
+    assert client.get(f"/v1/sales/{sale.json()['txn_id']}", headers=h_auth).status_code == 404
 
 
 @pytest.mark.parametrize(

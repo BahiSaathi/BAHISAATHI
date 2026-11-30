@@ -35,7 +35,12 @@ class BillsTab extends StatefulWidget {
     required this.onCreateBill,
     required this.onOpenSale,
     required this.onSaleReport,
+    this.isOwner = true,
   });
+
+  /// A helper sees their own entries of today, without the shop's sales total
+  /// or the Sale Report (counter view, D-053).
+  final bool isOwner;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -86,7 +91,7 @@ class _BillsTabState extends State<BillsTab> {
   // callback, which Flutter rejects.
   void _reload() => setState(() {
         _entries = _load();
-        _today = _loadToday();
+        if (widget.isOwner) _today = _loadToday();
       });
 
   bool _include(ActivityEntry e) => switch (_filter) {
@@ -130,15 +135,19 @@ class _BillsTabState extends State<BillsTab> {
                     child: Text('Bills', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700)),
                   ),
                 ),
-                BahiPill(
-                  label: 'Sale Report',
-                  icon: Icons.bar_chart_rounded,
-                  dense: true,
-                  onPressed: widget.onSaleReport,
-                ),
+                if (widget.isOwner)
+                  BahiPill(
+                    label: 'Sale Report',
+                    icon: Icons.bar_chart_rounded,
+                    dense: true,
+                    onPressed: widget.onSaleReport,
+                  ),
               ],
             ),
             const SizedBox(height: BahiSpacing.md),
+            if (!widget.isOwner)
+              const Text('Aapki aaj ki entries', style: TextStyle(fontSize: 16, color: BahiColors.muted))
+            else
             Card(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: BahiSpacing.lg, vertical: BahiSpacing.md + 2),

@@ -103,6 +103,11 @@ abstract interface class AccessTokenSource {
 
   /// The server revoked this device: sign out locally.
   Future<void> endSession(String reason);
+
+  /// A token the PIN check just minted (`POST /v1/auth/pin/verify`): use it
+  /// from now on, so the owner-only action that asked for the PIN can be
+  /// retried (F7.4).
+  void useReauthenticated(String accessToken);
 }
 
 /// Raised when the server's response could not even be parsed as the
@@ -183,6 +188,8 @@ class CreateShopResult {
 /// One row of `GET /v1/customers` (and of `bootstrap()`'s `customers`
 /// array). `balancePaise` positive means the customer owes the shop money
 /// ("you'll get") — never a `double`, the field is integer paise end to end.
+/// Null for a helper: the all-customer dues list is the owner's (counter
+/// view, F7.4); a helper sees one customer's balance via [CustomerDetail].
 class CustomerSummary {
   const CustomerSummary({
     required this.id,
@@ -194,14 +201,14 @@ class CustomerSummary {
   final String id;
   final String name;
   final String? phone;
-  final int balancePaise;
+  final int? balancePaise;
 
   factory CustomerSummary.fromJson(Map<String, dynamic> json) =>
       CustomerSummary(
         id: json['id'] as String,
         name: json['name'] as String,
         phone: json['phone'] as String?,
-        balancePaise: json['balance_paise'] as int,
+        balancePaise: json['balance_paise'] as int?,
       );
 }
 
@@ -708,19 +715,97 @@ class StockMovementRecord {
 }
 
 /// `SupplierOut` (F4). [balancePaise] is what the shop owes the supplier;
-/// negative means an advance was paid.
+/// negative means an advance was paid. Null for a helper: supplier dues are
+/// the owner's (counter view, F7.4).
 class SupplierRecord {
   const SupplierRecord({required this.id, required this.name, required this.balancePaise});
 
   final String id;
   final String name;
-  final int balancePaise;
+  final int? balancePaise;
 
   factory SupplierRecord.fromJson(Map<String, dynamic> json) => SupplierRecord(
         id: json['id'] as String,
         name: json['name'] as String,
-        balancePaise: json['balance_paise'] as int,
+        balancePaise: json['balance_paise'] as int?,
       );
+}
+
+/// A person of the shop, from `bootstrap()`'s `users` (F7.4).
+class ShopUser {
+  const ShopUser({required this.id, required this.role, required this.displayName, required this.hasPin});
+
+  final String id;
+  final String role;
+  final String displayName;
+  final bool hasPin;
+
+  bool get isOwner => role == 'OWNER';
+
+  factory ShopUser.fromJson(Map<String, dynamic> json) => ShopUser(
+        id: json['id'] as String,
+        role: json['role'] as String,
+        displayName: json['display_name'] as String,
+        hasPin: json['has_pin'] as bool,
+      );
+}
+
+/// `DeviceOut`: a phone signed in to this shop (owner only, F7.4).
+class ShopDevice {
+  const ShopDevice({
+    required this.id,
+    required this.kind,
+    required this.seqPrefix,
+    required this.model,
+    required this.lastSyncAt,
+    required this.revokedAt,
+    this.switchFailCount = 0,
+    this.switchLockedUntil,
+  });
+
+  final String id;
+  final String kind;
+  final String seqPrefix;
+  final String? model;
+  final String? lastSyncAt;
+  final String? revokedAt;
+
+  /// Wrong PINs typed into "switch profile" on this phone (F7.4): shown to the
+  /// owner, since someone tried to switch to another person on it.
+  final int switchFailCount;
+  final String? switchLockedUntil;
+
+  bool get revoked => revokedAt != null;
+
+  factory ShopDevice.fromJson(Map<String, dynamic> json) => ShopDevice(
+        id: json['id'] as String,
+        kind: json['kind'] as String,
+        seqPrefix: json['seq_prefix'] as String,
+        model: json['model'] as String?,
+        lastSyncAt: json['last_sync_at'] as String?,
+        revokedAt: json['revoked_at'] as String?,
+        switchFailCount: json['switch_fail_count'] as int? ?? 0,
+        switchLockedUntil: json['switch_locked_until'] as String?,
+      );
+}
+
+/// A pending no-code PIN reset (F7.4): effective 24 hours after it was asked
+/// for, shown on every phone of the shop, cancellable by the owner.
+class PinResetState {
+  const PinResetState({required this.requestedAt, required this.effectiveAt, required this.ready});
+
+  final String requestedAt;
+  final String effectiveAt;
+  final bool ready;
+
+  static PinResetState? fromJson(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    return PinResetState(
+      requestedAt: json['requested_at'] as String,
+      effectiveAt: json['effective_at'] as String,
+      ready: json['ready'] as bool,
+    );
+  }
 }
 
 /// `ExpenseCategoryOut` (F5): a built-in ([builtinCode] RENT, …) or one the
@@ -1478,6 +1563,140 @@ class BahiApiClient {
   Future<BusinessProfileRecord> getBusinessProfile(String accessToken) async =>
       BusinessProfileRecord.fromJson(await _getJson('/v1/shop/profile', accessToken: accessToken));
 
+  // ------------------------------------------------------ PIN and team (F7.4)
+
+  /// `POST /v1/auth/pin/set` — device-signed; the caller's own PIN.
+  Future<void> setPin({
+    required String accessToken,
+    required String pin,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson(
+      '/v1/auth/pin/set',
+      {'pin': pin},
+      accessToken: accessToken,
+      expectedStatus: 204,
+      deviceKeyPair: deviceKeyPair,
+    );
+  }
+
+  /// `POST /v1/auth/pin/verify`. On success the server mints a token carrying
+  /// a fresh PIN check, which becomes the session's token at once. Throws
+  /// [ApiException] `PIN_INVALID`, `PIN_LOCKED` (with `retry_after_s`), or
+  /// `NOT_FOUND` when no PIN has been set yet.
+  Future<void> verifyPin({required String accessToken, required String pin}) async {
+    final body = await _postJson('/v1/auth/pin/verify', {'pin': pin}, accessToken: accessToken);
+    final token = body['access_token'];
+    if (body['ok'] != true || token is! String) {
+      throw const ApiProtocolException('pin verify returned no token');
+    }
+    tokenSource?.useReauthenticated(token);
+  }
+
+  /// `POST /v1/auth/pin/reset` — device-signed, owner only: a forgotten PIN is
+  /// replaced using the shop's recovery code. Wrong codes count towards the
+  /// same lockout as wrong PINs (`PIN_INVALID` / `PIN_LOCKED`).
+  Future<void> resetPin({
+    required String accessToken,
+    required String recoveryCode,
+    required String newPin,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson(
+      '/v1/auth/pin/reset',
+      {'recovery_code': recoveryCode, 'new_pin': newPin},
+      accessToken: accessToken,
+      expectedStatus: 204,
+      deviceKeyPair: deviceKeyPair,
+    );
+  }
+
+  /// `POST /v1/auth/recovery-code` — owner only, fresh PIN. Returns the new
+  /// code, which the server shows only this once; the old one stops working.
+  Future<String> createRecoveryCode({required String accessToken, required DeviceKeyPair deviceKeyPair}) async {
+    final body = await _postJson(
+      '/v1/auth/recovery-code',
+      const {},
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    final code = body['recovery_code'];
+    if (code is! String) throw const ApiProtocolException('no recovery code returned');
+    return code;
+  }
+
+  /// The shop's people, from `GET /v1/bootstrap`.
+  Future<List<ShopUser>> listUsers(String accessToken) async {
+    final users = (await bootstrap(accessToken))['users'];
+    if (users is! List) throw const ApiProtocolException('bootstrap without users');
+    return users.map((u) => ShopUser.fromJson(u as Map<String, dynamic>)).toList();
+  }
+
+  /// `GET /v1/auth/devices` — owner only.
+  Future<List<ShopDevice>> listDevices(String accessToken) async {
+    final list = await _getJsonList('/v1/auth/devices', accessToken: accessToken);
+    return list.map(ShopDevice.fromJson).toList();
+  }
+
+  /// `POST /v1/users` — owner only, fresh PIN (`REAUTH_REQUIRED` otherwise).
+  Future<void> addHelper({
+    required String accessToken,
+    required String phone,
+    required String displayName,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson(
+      '/v1/users',
+      {'phone': phone, 'display_name': displayName},
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+  }
+
+  /// `POST /v1/auth/devices/{id}/revoke` — owner only, fresh PIN.
+  Future<void> revokeDevice({
+    required String accessToken,
+    required String deviceId,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson(
+      '/v1/auth/devices/$deviceId/revoke',
+      const {},
+      accessToken: accessToken,
+      expectedStatus: 204,
+      deviceKeyPair: deviceKeyPair,
+    );
+  }
+
+  /// `POST /v1/auth/pin/reset-request` — owner, device-signed: no PIN and no
+  /// recovery code, so a reset that becomes possible after 24 hours.
+  Future<PinResetState> requestPinReset({
+    required String accessToken,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/auth/pin/reset-request',
+      const {},
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return PinResetState.fromJson(body)!;
+  }
+
+  /// `POST /v1/auth/pin/reset-cancel` — owner, device-signed.
+  Future<void> cancelPinReset({required String accessToken, required DeviceKeyPair deviceKeyPair}) async {
+    await _postJson(
+      '/v1/auth/pin/reset-cancel',
+      const {},
+      accessToken: accessToken,
+      expectedStatus: 204,
+      deviceKeyPair: deviceKeyPair,
+    );
+  }
+
   /// `POST /v1/shop/profile` — owner only (D-052). 201 when a new version was
   /// written, 200 when nothing differed and the current one is returned.
   Future<BusinessProfileRecord> saveBusinessProfile({
@@ -1664,6 +1883,8 @@ class BahiApiClient {
     int expectedStatus = 200,
     int? alsoAccept,
   }) {
+    // 204 No Content (PIN set, device revoke): nothing to decode.
+    if (expectedStatus == 204 && response.statusCode == 204) return <String, dynamic>{};
     late final dynamic decoded;
     try {
       decoded = jsonDecode(response.body);

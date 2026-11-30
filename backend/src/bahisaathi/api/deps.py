@@ -12,9 +12,11 @@ Two rules this file exists to enforce:
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
@@ -23,20 +25,27 @@ from bahisaathi.config import Settings, get_settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.db.base import utcnow
-from bahisaathi.db.session import set_tenant, system_session
+from bahisaathi.db.session import set_role, set_tenant, system_session
 from bahisaathi.db.session import tenant_session as _tenant_session
 from bahisaathi.tenancy.models import AppUser, AssertionNonce, Device, Role, UserStatus
 
 __all__ = [
     "Caller",
+    "CounterScope",
+    "counter_scope",
     "current_caller",
     "get_otp_sender",
     "get_settings_dep",
     "require_owner",
+    "require_owner_reauth",
+    "require_owner_reauth_signed",
     "require_reauth",
     "system_db",
     "verify_request_assertion",
 ]
+
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 @dataclass(slots=True)
@@ -126,6 +135,8 @@ def current_caller(
             )
 
         _assert_within_offline_grace(session, device)
+        # The verified role, for the database's owner-only rules (F7.4, migration 0012).
+        set_role(session, user.role)
 
         yield Caller(
             tenant_id=claims.tenant_id,
@@ -162,6 +173,29 @@ def require_owner(caller: Caller = Depends(current_caller)) -> Caller:
     return caller
 
 
+@dataclass(frozen=True, slots=True)
+class CounterScope:
+    """What a list read may show this caller (counter view, owner decision D-053).
+
+    The owner: everything, as asked. A helper: only their own entries, and only today's
+    (by the shop's calendar, Asia/Kolkata, on the server's clock) -- whatever dates the
+    request asked for.
+    """
+
+    actor_user_id: uuid.UUID | None
+    date_from: dt.date | None
+    date_to: dt.date | None
+
+
+def counter_scope(
+    caller: Caller, date_from: dt.date | None, date_to: dt.date | None
+) -> CounterScope:
+    if caller.is_owner:
+        return CounterScope(None, date_from, date_to)
+    today = dt.datetime.now(_IST).date()
+    return CounterScope(caller.user_id, today, today)
+
+
 def require_reauth(
     caller: Caller = Depends(current_caller),
     settings: Settings = Depends(get_settings_dep),
@@ -176,6 +210,16 @@ def require_reauth(
             ErrorCode.REAUTH_REQUIRED, details={"window_s": settings.reauth_window_s}
         )
     return caller
+
+
+def require_owner_reauth(
+    caller: Caller = Depends(require_owner),
+    settings: Settings = Depends(get_settings_dep),
+) -> Caller:
+    """Owner only, and the PIN re-entered within the re-check window (F7.4, D-058):
+    adding a user and revoking a device. Role first, so a helper hears FORBIDDEN rather
+    than being asked for a PIN that could never be enough."""
+    return require_reauth(caller, settings)
 
 
 async def verify_request_assertion(
@@ -246,3 +290,15 @@ async def verify_request_assertion(
 def tenant_scoped(session: Session, tenant_id: uuid.UUID) -> None:
     """Re-apply the tenant GUC. Exposed for tests that build sessions by hand."""
     set_tenant(session, tenant_id)
+
+
+def require_owner_reauth_signed(
+    caller: Caller = Depends(verify_request_assertion),
+    settings: Settings = Depends(get_settings_dep),
+) -> Caller:
+    """Owner only, a fresh PIN check, AND a hardware-signed request: adding a user,
+    revoking a device, making a recovery code (F7.4 re-review LOW-1). A stolen bearer
+    token, even one with a fresh PIN stamp, cannot do these without the phone's key."""
+    if not caller.is_owner:
+        raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    return require_reauth(caller, settings)

@@ -25,8 +25,9 @@ class BahiEntityRow extends StatelessWidget {
 
   /// Positive is shown in [BahiColors.moneyIn], negative in
   /// [BahiColors.moneyOut], zero in neutral grey. The absolute value is what
-  /// is displayed; the sign only decides color and label.
-  final int amountPaise;
+  /// is displayed; the sign only decides color and label. Null when this
+  /// person may not see it (a helper's counter view, F7.4): no amount at all.
+  final int? amountPaise;
 
   /// Small caption under the amount — e.g. "aapko milega" / "aapko dena
   /// hoga". Omit for rows that don't need one (a plain ledger entry).
@@ -38,8 +39,19 @@ class BahiEntityRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final zero = amountPaise == 0;
-    final positive = amountPaise > 0;
+    final amount = amountPaise;
+    if (amount == null) {
+      return Card(
+        child: ListTile(
+          title: Text(title),
+          subtitle: subtitle != null ? Text(subtitle!) : null,
+          onTap: onTap,
+          trailing: const Icon(Icons.chevron_right, color: BahiColors.muted),
+        ),
+      );
+    }
+    final zero = amount == 0;
+    final positive = amount > 0;
     final color = zero ? Colors.black54 : (positive ? BahiColors.moneyIn : BahiColors.moneyOut);
     final caption = zero ? zeroLabel : (positive ? positiveLabel : negativeLabel);
 
@@ -53,7 +65,7 @@ class BahiEntityRow extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '₹${formatPaiseAsRupees(amountPaise.abs())}',
+              '₹${formatPaiseAsRupees(amount.abs())}',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: color),
             ),
             if (caption != null)

@@ -128,6 +128,30 @@ class RefreshOut(Strict):
 
 class PinSetIn(Strict):
     pin: str = Field(min_length=4, max_length=8)
+    # Required when a PIN already exists: replacing it needs the current one (F7.4).
+    current_pin: str | None = Field(default=None, min_length=4, max_length=8)
+
+
+class PinResetIn(Strict):
+    """F7.4: a forgotten owner PIN, reset with the shop's recovery code."""
+
+    recovery_code: str = Field(min_length=16, max_length=40)
+    new_pin: str = Field(min_length=4, max_length=8)
+
+
+class PinResetStateOut(Strict):
+    """A pending no-code PIN reset (F7.4): effective 24 hours after it was asked for."""
+
+    user_id: uuid.UUID
+    requested_at: str
+    effective_at: str
+    ready: bool
+
+
+class RecoveryCodeOut(Strict):
+    """Shown once: only its hash is kept."""
+
+    recovery_code: str
 
 
 class PinVerifyIn(Strict):
@@ -170,6 +194,9 @@ class DeviceOut(Strict):
     model: str | None
     last_sync_at: str | None
     revoked_at: str | None
+    # Wrong PINs typed into "switch profile" on this phone (F7.4): the owner sees them.
+    switch_fail_count: int = 0
+    switch_locked_until: str | None = None
 
 
 # ------------------------------------------------------------------ ledger
@@ -202,7 +229,8 @@ class CustomerOut(Strict):
     id: uuid.UUID
     name: str
     credit_limit_paise: int
-    balance_paise: int
+    # Null in a helper's customer list (counter view, D-053); always set for one customer.
+    balance_paise: int | None
     created_at: str
 
 
@@ -508,8 +536,9 @@ class CreateSupplierIn(Strict):
 class SupplierOut(Strict):
     id: uuid.UUID
     name: str
-    # What the shop owes this supplier (positive); negative = an advance paid.
-    balance_paise: int
+    # What the shop owes this supplier (positive); negative = an advance paid. Null for a
+    # helper: supplier dues are the owner's (counter view, D-053).
+    balance_paise: int | None
     created_at: str
 
 

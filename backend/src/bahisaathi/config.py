@@ -62,6 +62,16 @@ class Settings(BaseSettings):
     pin_max_attempts: int = 5
     pin_lockout_duration_s: int = 300
 
+    # F7.4 re-review (owner decisions): wrong PINs typed into "switch profile" lock that
+    # counter phone's switching, never the target's account; the recovery code has its
+    # own counter, so a helper's attempts can never block the owner's recovery; and an
+    # owner with no code can reset the PIN by OTP after a visible 24-hour wait.
+    switch_max_attempts: int = 5
+    switch_lockout_duration_s: int = 900
+    recovery_max_attempts: int = 5
+    recovery_lockout_duration_s: int = 900
+    pin_reset_wait_s: int = 86_400
+
     # OtpSenderPort implementation. "console" writes the code to the server log and is
     # refused in production: it delivers nothing to a real phone, and a sign-in that
     # looks like it worked but sent no SMS would be exactly the simulated success the

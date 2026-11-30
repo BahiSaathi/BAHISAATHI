@@ -638,17 +638,34 @@ def adjust_stock(
 
 
 def list_movements(
-    session: Session, *, tenant_id: uuid.UUID, product_id: uuid.UUID, limit: int = 100
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    product_id: uuid.UUID,
+    limit: int = 100,
+    actor_user_id: uuid.UUID | None = None,
+    business_date: dt.date | None = None,
 ) -> list[dict[str, Any]]:
-    """An item's stock history, newest first: every receipt, sale, damage and count."""
+    """An item's stock history, newest first: every receipt, sale, damage and count.
+
+    `actor_user_id` / `business_date` narrow it to one person's entries of one day -- a
+    helper's counter view (F7.4).
+    """
     _require_product(session, tenant_id, product_id)
-    rows = session.execute(
+    query = (
         select(StockMovement, Txn)
         .join(
             Txn, (Txn.tenant_id == StockMovement.tenant_id) & (Txn.id == StockMovement.txn_id)
         )
         .where(StockMovement.tenant_id == tenant_id, StockMovement.product_id == product_id)
-        .order_by(Txn.recorded_at.desc(), StockMovement.id.desc())
-        .limit(max(1, min(limit, 500)))
+    )
+    if actor_user_id is not None:
+        query = query.where(Txn.actor_user_id == actor_user_id)
+    if business_date is not None:
+        query = query.where(Txn.business_date == business_date)
+    rows = session.execute(
+        query.order_by(Txn.recorded_at.desc(), StockMovement.id.desc()).limit(
+            max(1, min(limit, 500))
+        )
     ).all()
     return [_movement_dict(movement, txn) for movement, txn in rows]

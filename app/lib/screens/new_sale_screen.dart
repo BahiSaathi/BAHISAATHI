@@ -526,13 +526,14 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            if (_party != null)
+            // A helper's customer list carries no balances (counter view, F7.4).
+            if (_party != null && _party!.balancePaise != null)
               Expanded(
                 child: Text(
                   _party!.balancePaise == 0
                       ? 'Purana balance: ₹0'
-                      : 'Purana balance: ₹${formatPaiseAsRupees(_party!.balancePaise.abs())}'
-                          '${_party!.balancePaise > 0 ? ' (aapko milega)' : ' (aapko dena hoga)'}',
+                      : 'Purana balance: ₹${formatPaiseAsRupees(_party!.balancePaise!.abs())}'
+                          '${_party!.balancePaise! > 0 ? ' (aapko milega)' : ' (aapko dena hoga)'}',
                   style: const TextStyle(fontSize: 14, color: BahiColors.muted),
                 ),
               ),

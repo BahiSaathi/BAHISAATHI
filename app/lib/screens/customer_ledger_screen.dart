@@ -23,7 +23,12 @@ class CustomerLedgerScreen extends StatefulWidget {
     required this.onBack,
     required this.onRecordUdhaar,
     required this.onRecordPayment,
+    this.isOwner = true,
   });
+
+  /// A helper sees this customer's balance, not their history (counter view,
+  /// D-058): the history is not even requested.
+  final bool isOwner;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -63,8 +68,9 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
   Future<_LedgerData> _load() async {
     final detail =
         await widget.ledgerRepository.getCustomer(widget.accessToken, widget.customerId);
-    final entries =
-        await widget.ledgerRepository.customerLedger(widget.accessToken, widget.customerId);
+    final entries = widget.isOwner
+        ? await widget.ledgerRepository.customerLedger(widget.accessToken, widget.customerId)
+        : const <LedgerEntry>[];
     return _LedgerData(detail: detail, entries: entries);
   }
 
@@ -138,6 +144,16 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                 ),
               ),
               const Divider(height: 1),
+              if (!widget.isOwner)
+                const Padding(
+                  padding: EdgeInsets.all(BahiSpacing.lg),
+                  child: Text(
+                    'Is customer ki purani entries dukaan ke maalik dekhte hain.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 16, color: BahiColors.muted),
+                  ),
+                )
+              else
               Expanded(
                 child: data.entries.isEmpty
                     ? Center(

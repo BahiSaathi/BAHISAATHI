@@ -186,8 +186,10 @@ class _PartiesTabState extends State<PartiesTab> {
       );
     }
     final all = snapshot.data!;
-    final willGet = all.where((c) => c.balancePaise > 0).fold(0, (s, c) => s + c.balancePaise);
-    final willGive = all.where((c) => c.balancePaise < 0).fold(0, (s, c) => s - c.balancePaise);
+    // A helper's list carries no balances (counter view, F7.4): no totals then.
+    final withDues = all.any((c) => c.balancePaise != null);
+    final willGet = all.fold(0, (s, c) => s + ((c.balancePaise ?? 0) > 0 ? c.balancePaise! : 0));
+    final willGive = all.fold(0, (s, c) => s - ((c.balancePaise ?? 0) < 0 ? c.balancePaise! : 0));
     final shown = all.where((c) => _matches(c.name, c.phone)).toList();
 
     return RefreshIndicator(
@@ -195,8 +197,8 @@ class _PartiesTabState extends State<PartiesTab> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 120),
         children: [
-          _summary('YOU WILL GET', willGet, BahiColors.moneyIn),
-          if (willGive > 0) ...[
+          if (withDues) _summary('YOU WILL GET', willGet, BahiColors.moneyIn),
+          if (withDues && willGive > 0) ...[
             const SizedBox(height: BahiSpacing.sm),
             _summary('YOU WILL GIVE', willGive, BahiColors.moneyOut),
           ],
@@ -243,11 +245,12 @@ class _PartiesTabState extends State<PartiesTab> {
         }
         final all = snapshot.data!;
         final shown = all.where((s) => _matches(s.name, null)).toList();
-        final owed = all.fold(0, (sum, s) => sum + (s.balancePaise > 0 ? s.balancePaise : 0));
+        final withDues = all.any((s) => s.balancePaise != null); // owner only (F7.4)
+        final owed = all.fold(0, (sum, s) => sum + ((s.balancePaise ?? 0) > 0 ? s.balancePaise! : 0));
         return ListView(
           padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 120),
           children: [
-            if (all.isNotEmpty) ...[
+            if (all.isNotEmpty && withDues) ...[
               _summary('YOU WILL GIVE', owed, BahiColors.moneyOut),
               const SizedBox(height: BahiSpacing.sm),
             ],
@@ -261,7 +264,7 @@ class _PartiesTabState extends State<PartiesTab> {
                   title: s.name,
                   // A supplier's positive balance is money the shop owes, so it
                   // is shown on the "out" side: red, "You'll Give".
-                  amountPaise: -s.balancePaise,
+                  amountPaise: s.balancePaise == null ? null : -s.balancePaise!,
                   positiveLabel: "You'll Get",
                   negativeLabel: "You'll Give",
                   zeroLabel: 'Settled',

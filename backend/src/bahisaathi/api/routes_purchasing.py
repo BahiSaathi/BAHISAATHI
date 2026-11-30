@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Query
 from bahisaathi.api import schemas as s
 from bahisaathi.api.deps import (
     Caller,
+    counter_scope,
     current_caller,
     get_settings_dep,
     verify_request_assertion,
@@ -32,11 +33,12 @@ from bahisaathi.tenancy.models import Role
 router = APIRouter(prefix="/v1", tags=["purchasing"])
 
 
-def _supplier_out(p: dict[str, Any]) -> s.SupplierOut:
+def _supplier_out(p: dict[str, Any], caller: Caller) -> s.SupplierOut:
     return s.SupplierOut(
         id=p["id"],
         name=p["name"],
-        balance_paise=p["balance_paise"],
+        # Supplier dues are the owner's (counter view, D-053): a helper gets null.
+        balance_paise=p["balance_paise"] if caller.is_owner else None,
         created_at=p["created_at"].isoformat(),
     )
 
@@ -58,7 +60,7 @@ def _purchase_summary(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _purchase_out(p: dict[str, Any]) -> s.PurchaseOut:
+def _purchase_out(p: dict[str, Any], caller: Caller) -> s.PurchaseOut:
     return s.PurchaseOut(
         **_purchase_summary(p),
         lines=[
@@ -73,7 +75,7 @@ def _purchase_out(p: dict[str, Any]) -> s.PurchaseOut:
             )
             for line in p["lines"]
         ],
-        supplier_balance_paise=p["supplier_balance_paise"],
+        supplier_balance_paise=p["supplier_balance_paise"] if caller.is_owner else None,
     )
 
 
@@ -94,14 +96,15 @@ def create_supplier(
             phone=payload.phone,
             opening_balance_paise=payload.opening_balance_paise,
             idempotency_key=payload.idempotency_key,
-        )
+        ),
+        caller,
     )
 
 
 @router.get("/suppliers", response_model=list[s.SupplierOut])
 def list_suppliers(caller: Caller = Depends(current_caller)) -> list[s.SupplierOut]:
     return [
-        _supplier_out(p)
+        _supplier_out(p, caller)
         for p in purchasing.list_suppliers(caller.session, tenant_id=caller.tenant_id)
     ]
 
@@ -113,7 +116,8 @@ def get_supplier(
     return _supplier_out(
         purchasing.get_supplier(
             caller.session, tenant_id=caller.tenant_id, supplier_id=supplier_id
-        )
+        ),
+        caller,
     )
 
 
@@ -163,7 +167,8 @@ def create_purchase(
             occurred_at=payload.occurred_at,
             business_date=payload.business_date,
             idempotency_key=payload.idempotency_key,
-        )
+        ),
+        caller,
     )
 
 
@@ -175,13 +180,15 @@ def list_purchases(
     limit: int = Query(default=200, ge=1, le=500),
     caller: Caller = Depends(current_caller),
 ) -> list[s.PurchaseSummaryOut]:
+    scope = counter_scope(caller, date_from, date_to)
     purchases = purchasing.list_purchases(
         caller.session,
         tenant_id=caller.tenant_id,
-        date_from=date_from,
-        date_to=date_to,
+        date_from=scope.date_from,
+        date_to=scope.date_to,
         supplier_id=supplier_id,
         limit=limit,
+        actor_user_id=scope.actor_user_id,
     )
     return [s.PurchaseSummaryOut(**_purchase_summary(p)) for p in purchases]
 
@@ -189,5 +196,11 @@ def list_purchases(
 @router.get("/purchases/{txn_id}", response_model=s.PurchaseOut)
 def get_purchase(txn_id: uuid.UUID, caller: Caller = Depends(current_caller)) -> s.PurchaseOut:
     return _purchase_out(
-        purchasing.get_purchase(caller.session, tenant_id=caller.tenant_id, txn_id=txn_id)
+        purchasing.get_purchase(
+            caller.session,
+            tenant_id=caller.tenant_id,
+            txn_id=txn_id,
+            actor_user_id=None if caller.is_owner else caller.user_id,
+        ),
+        caller,
     )

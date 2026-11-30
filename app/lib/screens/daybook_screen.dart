@@ -48,7 +48,12 @@ class DaybookScreen extends StatefulWidget {
     required this.accessToken,
     required this.activityStore,
     required this.onBack,
+    this.isOwner = true,
   });
+
+  /// A helper's Daybook is their own entries of today (counter view, D-053):
+  /// no day totals, no other days -- the server returns only those entries.
+  final bool isOwner;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -107,7 +112,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(icon: const Icon(Icons.arrow_back), tooltip: 'Back', onPressed: widget.onBack),
-        title: const Text('Daybook'),
+        title: Text(widget.isOwner ? 'Daybook' : 'Aaj ki meri entries'),
         actions: [
           IconButton(
             tooltip: 'PDF',
@@ -124,6 +129,15 @@ class _DaybookScreenState extends State<DaybookScreen> {
       body: ListView(
         padding: const EdgeInsets.all(BahiSpacing.md),
         children: [
+          if (!widget.isOwner)
+            const Padding(
+              padding: EdgeInsets.only(bottom: BahiSpacing.md),
+              child: Text(
+                'Yahan sirf aapki aaj ki entries hain. Dukaan ka poora hisaab maalik dekhte hain.',
+                style: TextStyle(fontSize: 16, color: BahiColors.muted),
+              ),
+            )
+          else ...[
           Row(
             children: [
               _NavBox(
@@ -179,6 +193,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
             },
           ),
           const SizedBox(height: BahiSpacing.md),
+          ],
           FutureBuilder<List<TransactionRecord>>(
             future: _entries,
             builder: (context, snapshot) {

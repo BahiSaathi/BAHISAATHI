@@ -14,6 +14,7 @@ import datetime as dt
 import threading
 import traceback
 import uuid
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, text
@@ -21,12 +22,12 @@ from sqlalchemy.exc import ProgrammingError
 
 from bahisaathi.audit.models import AuditLog
 from bahisaathi.core.errors import AppError, ErrorCode
-from bahisaathi.db.session import tenant_session
 from bahisaathi.expenses import service as expenses
 from bahisaathi.expenses.models import BUILTIN_CATEGORIES, Expense, ExpenseCategory
 from bahisaathi.ledger import service as ledger_service
 from bahisaathi.ledger.models import AccountKind, LedgerLine, Txn, TxnKind
 from bahisaathi.purchasing import service as purchasing
+from tests.factories import owner_session
 from tests.test_inventory import _item
 from tests.test_purchasing import _buy, _expect, _helper, _line, _postings
 from tests.test_sales import (
@@ -45,7 +46,7 @@ WHEN = dt.datetime(2026, 11, 28, 11, 0, tzinfo=dt.UTC)
 
 
 def _categories(tenant_id):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return {c["builtin_code"] or c["name"]: c for c in expenses.list_categories(
             db, tenant_id=tenant_id
         )}
@@ -64,7 +65,7 @@ def _spend(
     note=None,
     reference=None,
 ):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return expenses.create_expense(
             db,
             tenant_id=tenant_id,
@@ -82,14 +83,14 @@ def _spend(
 
 
 def _count(tenant_id, model):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return db.execute(
             select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
         ).scalar_one()
 
 
 def _list(tenant_id, **kw):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return expenses.list_expenses(db, tenant_id=tenant_id, **kw)
 
 
@@ -98,7 +99,7 @@ def _list(tenant_id, **kw):
 
 def test_every_new_shop_gets_the_ten_built_in_categories(make_shop):
     tenant_id, _, _ = _shop_with_device(make_shop)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         listed = expenses.list_categories(db, tenant_id=tenant_id)
     assert [(c["builtin_code"], c["name"]) for c in listed] == list(BUILTIN_CATEGORIES)
     assert listed[-1]["name"] == "Miscellaneous", "Miscellaneous is listed last"
@@ -108,7 +109,7 @@ def test_the_owner_adds_a_category_once_whatever_the_case_or_spacing(make_shop):
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
 
     def add(name):
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             return expenses.create_category(
                 db,
                 tenant_id=tenant_id,
@@ -128,7 +129,7 @@ def test_the_owner_adds_a_category_once_whatever_the_case_or_spacing(make_shop):
 
     listed = _categories(tenant_id)
     assert len(listed) == 11 and listed["Chai Paani"]["id"] == chai["id"]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         audited = db.execute(
             select(func.count()).where(
                 AuditLog.tenant_id == tenant_id,
@@ -140,7 +141,7 @@ def test_the_owner_adds_a_category_once_whatever_the_case_or_spacing(make_shop):
 
 def test_a_name_that_grows_when_case_folded_is_refused_not_a_500(make_shop):
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         _expect(
             lambda: expenses.create_category(
                 db, tenant_id=tenant_id, actor_user_id=owner_id, actor_device_id=device_id,
@@ -153,11 +154,11 @@ def test_a_name_that_grows_when_case_folded_is_refused_not_a_500(make_shop):
 
 def test_categories_stop_at_the_shop_limit(make_shop):
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         for i in range(expenses.MAX_CATEGORIES - 10):
             expenses.create_category(db, tenant_id=tenant_id, actor_user_id=owner_id,
                                      actor_device_id=device_id, name=f"Extra {i}")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         _expect(
             lambda: expenses.create_category(db, tenant_id=tenant_id, actor_user_id=owner_id,
                                              actor_device_id=device_id, name="One too many"),
@@ -175,7 +176,7 @@ def test_two_concurrent_adds_of_one_name_make_one_category(make_shop):
 
     def add():
         try:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 barrier.wait(timeout=5)
                 results.append(
                     expenses.create_category(
@@ -225,7 +226,7 @@ def test_an_expense_is_two_balanced_lines_and_money_out(make_shop):
         (AccountKind.EXPENSE, 123_456),
         (AccountKind.DIGITAL, -123_456),
     ]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         txn = db.get(Txn, (tenant_id, rent["txn_id"]))
         assert txn.kind == TxnKind.EXPENSE and txn.actor_user_id == owner_id
         audited = db.execute(
@@ -250,7 +251,7 @@ def test_expenses_are_not_sales_or_purchases_and_reconcile_with_the_ledger(make_
     _spend(tenant_id, owner_id, device_id, cats["TRANSPORT"]["id"], 3_000)
     _spend(tenant_id, owner_id, device_id, cats["MISC"]["id"], 2_000, method="DIGITAL")
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
         day = ledger_service.list_transactions(db, tenant_id=tenant_id, date_from=DAY,
                                                date_to=DAY, include_expenses=True)
@@ -361,7 +362,7 @@ def test_two_concurrent_identical_requests_post_one_expense(make_shop):
 
     def spend():
         try:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 barrier.wait(timeout=5)
                 results.append(
                     expenses.create_expense(
@@ -390,7 +391,7 @@ def test_two_concurrent_identical_requests_post_one_expense(make_shop):
     assert not errors, "\n".join(errors)
     assert len({r["txn_id"] for r in results}) == 1
     assert _count(tenant_id, Expense) == 1
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
     assert header["money_out_paise"] == 400_000
 
@@ -456,7 +457,7 @@ def test_entries_recorded_at_the_same_instant_page_by_txn_id(make_shop):
     the transaction): the txn_id tie-break must still page through both, once each."""
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
     rent = _categories(tenant_id)["RENT"]["id"]
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         made = [
             expenses.create_expense(
                 db, tenant_id=tenant_id, actor_user_id=owner_id, actor_device_id=device_id,
@@ -489,7 +490,7 @@ def test_the_app_role_cannot_rewrite_or_delete_expenses(make_shop):
         f"DELETE FROM {q('expense_category')}",
     ):
         with pytest.raises(ProgrammingError) as exc_info:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 db.execute(text(statement))
         assert "permission denied" in str(exc_info.value).lower(), statement
 
@@ -498,7 +499,7 @@ def test_another_shops_expenses_are_invisible(make_shop):
     tenant_a, owner_a, device_a = _shop_with_device(make_shop)
     tenant_b, _, _ = _shop_with_device(make_shop)
     e = _spend(tenant_a, owner_a, device_a, _categories(tenant_a)["RENT"]["id"])
-    with tenant_session(tenant_b) as db:
+    with owner_session(tenant_b) as db:
         page = expenses.list_expenses(db, tenant_id=tenant_b)
         assert page["items"] == [] and page["summary"]["total_paise"] == 0
         with pytest.raises(AppError) as exc_info:
@@ -522,7 +523,7 @@ EXPENSE_BODY = {
 
 def test_api_only_the_owner_records_and_reads_expenses(client, otp_sender):
     owner, okey = _onboard(client, otp_sender)
-    helper, hkey = _helper(client, otp_sender, owner)
+    helper, hkey = _helper(client, otp_sender, owner, okey)
     o_auth = {"Authorization": f"Bearer {owner['access_token']}"}
     h_auth = {"Authorization": f"Bearer {helper['access_token']}"}
 
@@ -574,16 +575,20 @@ def test_api_only_the_owner_records_and_reads_expenses(client, otp_sender):
 
 def test_api_a_helpers_daybook_limit_is_not_used_up_by_hidden_expenses(client, otp_sender):
     owner, okey = _onboard(client, otp_sender)
-    helper, _ = _helper(client, otp_sender, owner)
+    helper, hkey = _helper(client, otp_sender, owner, okey)
     o_auth = {"Authorization": f"Bearer {owner['access_token']}"}
-    sale = _signed_post(client, owner, okey, "/v1/sales", _sale_payload())
+    # A helper's Daybook is their own entries of today (counter view, F7.4).
+    today = dt.datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    sale = _signed_post(client, helper, hkey, "/v1/sales", _sale_payload(
+        business_date=today, occurred_at=f"{today}T10:00:00+05:30"))
     assert sale.status_code == 201, sale.text
     rent = client.get("/v1/expense-categories", headers=o_auth).json()[0]["id"]
     newer = _signed_post(client, owner, okey, "/v1/expenses", {
-        **EXPENSE_BODY, "category_id": rent, "idempotency_key": str(uuid.uuid4())})
+        **EXPENSE_BODY, "category_id": rent, "idempotency_key": str(uuid.uuid4()),
+        "business_date": today, "occurred_at": f"{today}T11:00:00+05:30"})
     assert newer.status_code == 201, newer.text
 
-    params = {"from": "2026-11-28", "to": "2026-11-28", "limit": 1}
+    params = {"from": today, "to": today, "limit": 1}
     h_auth = {"Authorization": f"Bearer {helper['access_token']}"}
     helper_day = client.get("/v1/transactions", params=params, headers=h_auth).json()
     owner_day = client.get("/v1/transactions", params=params, headers=o_auth).json()

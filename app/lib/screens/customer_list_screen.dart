@@ -104,8 +104,10 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
             separatorBuilder: (_, _) => const SizedBox(height: BahiSpacing.sm),
             itemBuilder: (context, index) {
               final customer = customers[index];
-              final positive = customer.balancePaise > 0;
-              final zero = customer.balancePaise == 0;
+              // Null for a helper (counter view, F7.4): no amount shown at all.
+              final balance = customer.balancePaise;
+              final positive = (balance ?? 0) > 0;
+              final zero = balance == 0;
               final color = zero
                   ? Colors.black54
                   : (positive ? BahiColors.moneyIn : BahiColors.moneyOut);
@@ -113,10 +115,12 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                 child: ListTile(
                   title: Text(customer.name),
                   subtitle: customer.phone != null ? Text(customer.phone!) : null,
-                  trailing: Text(
-                    '₹${formatPaiseAsRupees(customer.balancePaise.abs())}',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: color),
-                  ),
+                  trailing: balance == null
+                      ? const Icon(Icons.chevron_right, color: BahiColors.muted)
+                      : Text(
+                          '₹${formatPaiseAsRupees(balance.abs())}',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: color),
+                        ),
                   onTap: () => widget.onSelectCustomer(customer),
                 ),
               );

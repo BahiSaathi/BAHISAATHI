@@ -19,7 +19,7 @@ import uuid
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select, text
+from sqlalchemy import Integer, cast, func, select, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1243,7 +1243,13 @@ def _sale_summary(sale: Sale, txn: Txn, customer: Customer | None) -> dict[str, 
     }
 
 
-def get_sale(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> dict[str, Any]:
+def get_sale(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    txn_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
     """One sale with its lines. A sale from another shop is simply not found (RLS)."""
     row = session.execute(
         select(Sale, Txn, Customer)
@@ -1253,6 +1259,9 @@ def get_sale(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> di
             (Customer.tenant_id == Sale.tenant_id) & (Customer.id == Sale.customer_id),
         )
         .where(Sale.tenant_id == tenant_id, Sale.txn_id == txn_id)
+        # A helper sees only their own bills (counter view, F7.4); anyone else's reads as
+        # not found, so a helper cannot even learn that it exists.
+        .where(true() if actor_user_id is None else Txn.actor_user_id == actor_user_id)
     ).one_or_none()
     if row is None:
         raise AppError(ErrorCode.NOT_FOUND, details={"field": "txn_id"})
@@ -1297,6 +1306,7 @@ def list_sales(
     date_to: dt.date | None = None,
     customer_id: uuid.UUID | None = None,
     limit: int = 200,
+    actor_user_id: uuid.UUID | None = None,
 ) -> list[dict[str, Any]]:
     """Sales newest first, optionally filtered by business date range and customer.
 
@@ -1318,6 +1328,8 @@ def list_sales(
         query = query.where(Txn.business_date <= date_to)
     if customer_id is not None:
         query = query.where(Sale.customer_id == customer_id)
+    if actor_user_id is not None:  # counter view: one person's own entries (F7.4)
+        query = query.where(Txn.actor_user_id == actor_user_id)
     rows = session.execute(
         query.order_by(Txn.recorded_at.desc()).limit(max(1, min(limit, 500)))
     ).all()
@@ -1337,6 +1349,7 @@ def list_transactions(
     date_to: dt.date | None = None,
     limit: int = 200,
     include_expenses: bool = False,
+    actor_user_id: uuid.UUID | None = None,
 ) -> list[dict[str, Any]]:
     """Every transaction (sale, udhaar, payment, opening balance), newest first.
 
@@ -1357,6 +1370,8 @@ def list_transactions(
     """
     # STOCK txns move no money; an item's stock history is its own list (F3, D-049).
     query = select(Txn).where(Txn.tenant_id == tenant_id, Txn.kind != TxnKind.STOCK)
+    if actor_user_id is not None:  # counter view: one person's own entries (F7.4)
+        query = query.where(Txn.actor_user_id == actor_user_id)
     if not include_expenses:
         query = query.where(Txn.kind != TxnKind.EXPENSE)
     if date_from is not None:

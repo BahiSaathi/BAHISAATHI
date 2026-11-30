@@ -19,12 +19,11 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import ProgrammingError
 
 from bahisaathi.core.errors import AppError, ErrorCode
-from bahisaathi.db.session import tenant_session
 from bahisaathi.inventory import service as inventory
 from bahisaathi.inventory.models import StockMovement
 from bahisaathi.ledger import service as ledger_service
 from bahisaathi.ledger.models import LedgerLine, SaleLine, Txn, TxnKind
-from tests.factories import assertion_headers, next_phone
+from tests.factories import assertion_headers, next_phone, owner_session
 from tests.test_sales import (
     DAY,
     _customer,
@@ -53,7 +52,7 @@ def _item(
     low=None,
     key=None,
 ):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return inventory.create_product(
             db,
             tenant_id=tenant_id,
@@ -83,7 +82,7 @@ def _adjust(
     key=None,
     note=None,
 ):
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return inventory.adjust_stock(
             db,
             tenant_id=tenant_id,
@@ -101,14 +100,14 @@ def _adjust(
 
 
 def _stock(tenant_id, product_id) -> Decimal:
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return inventory.get_product(db, tenant_id=tenant_id, product_id=product_id)[
             "stock_qty"
         ]
 
 
 def _movement_sum(tenant_id, product_id) -> Decimal:
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         return Decimal(
             db.execute(
                 select(func.coalesce(func.sum(StockMovement.qty_base), 0)).where(
@@ -144,7 +143,7 @@ def test_an_item_with_opening_stock_gets_an_opening_movement_and_no_money(make_s
     assert item["stock_qty"] == Decimal("10.500")
     assert (item["is_low"], item["is_negative"], item["archived"]) == (False, False, False)
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         [movement] = inventory.list_movements(db, tenant_id=tenant_id, product_id=item["id"])
         txn = db.get(Txn, (tenant_id, movement["txn_id"]))
         money_lines = db.execute(
@@ -166,7 +165,7 @@ def test_an_item_without_opening_stock_posts_nothing_and_still_replays(make_shop
 
     assert again["id"] == first["id"]
     assert first["stock_qty"] == 0
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert len(inventory.list_products(db, tenant_id=tenant_id)) == 1
         txns = db.execute(
             select(func.count()).select_from(Txn).where(Txn.tenant_id == tenant_id)
@@ -188,7 +187,7 @@ def test_active_names_are_unique_ignoring_case_and_spacing(make_shop):
         "duplicate",
     )
     # Archived, the name is free again.
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         inventory.update_product(
             db,
             tenant_id=tenant_id,
@@ -224,7 +223,7 @@ def test_bad_item_details_are_refused_and_nothing_is_written(make_shop, kwargs, 
         ErrorCode.VALIDATION_FAILED,
         field,
     )
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert inventory.list_products(db, tenant_id=tenant_id, include_archived=True) == []
 
 
@@ -264,7 +263,7 @@ def test_selling_an_item_takes_it_out_of_stock_in_the_same_transaction(make_shop
     [line] = sale["lines"]
     assert line["product_id"] == item["id"]
     assert line["unit"] == "kg", "the item's unit is taken by the server"
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         movements = inventory.list_movements(db, tenant_id=tenant_id, product_id=item["id"])
     newest = movements[0]
     assert (newest["reason"], newest["qty_base"], newest["txn_id"]) == (
@@ -280,7 +279,7 @@ def test_a_typed_line_stays_amount_only(make_shop):
     _sale(tenant_id, owner_id, device_id, cash=16_000)  # LINES from test_sales, no product
 
     assert _stock(tenant_id, item["id"]) == Decimal("10")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         assert (
             db.execute(
                 select(func.count())
@@ -296,7 +295,7 @@ def test_stock_may_go_negative_and_is_flagged(make_shop):
     item = _item(tenant_id, owner_id, device_id, opening="1", low="2")
     _sell(tenant_id, owner_id, device_id, item["id"], qty="3")
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         after = inventory.get_product(db, tenant_id=tenant_id, product_id=item["id"])
     assert after["stock_qty"] == Decimal("-2")
     assert (after["is_negative"], after["is_low"]) == (True, True)
@@ -306,7 +305,7 @@ def test_a_wrong_unit_archived_item_or_unknown_item_fails_the_whole_sale(make_sh
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
     item = _item(tenant_id, owner_id, device_id, opening="10")
     old = _item(tenant_id, owner_id, device_id, name="Old Item", opening="5")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         inventory.update_product(
             db,
             tenant_id=tenant_id,
@@ -335,7 +334,7 @@ def test_a_wrong_unit_archived_item_or_unknown_item_fails_the_whole_sale(make_sh
     )
 
     assert _stock(tenant_id, item["id"]) == Decimal("10")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         sales = db.execute(
             select(func.count())
             .select_from(Txn)
@@ -475,7 +474,7 @@ def test_two_people_counting_at_once_cannot_both_apply_a_stale_difference(make_s
 
     def attempt(name: str) -> None:
         try:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 barrier.wait(timeout=5)
                 inventory.adjust_stock(
                     db,
@@ -518,7 +517,7 @@ def test_edits_are_audited_and_the_unit_is_locked_once_stock_exists(make_shop):
     item = _item(tenant_id, owner_id, device_id, opening="10")
     blank = _item(tenant_id, owner_id, device_id, name="Pen", unit="", opening=None)
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         updated = inventory.update_product(
             db,
             tenant_id=tenant_id,
@@ -542,7 +541,7 @@ def test_edits_are_audited_and_the_unit_is_locked_once_stock_exists(make_shop):
     assert detail["purchase_price_paise"] == {"from": 9_000, "to": None}
 
     def change_unit(pid):
-        with tenant_session(tenant_id) as db:
+        with owner_session(tenant_id) as db:
             return inventory.update_product(
                 db,
                 tenant_id=tenant_id,
@@ -559,7 +558,7 @@ def test_edits_are_audited_and_the_unit_is_locked_once_stock_exists(make_shop):
 def test_archived_items_leave_the_list_but_keep_their_history(make_shop):
     tenant_id, owner_id, device_id = _shop_with_device(make_shop)
     item = _item(tenant_id, owner_id, device_id, opening="10")
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         inventory.update_product(
             db,
             tenant_id=tenant_id,
@@ -615,7 +614,7 @@ def test_stock_equals_the_sum_of_movements_after_a_mixed_history(make_shop, sett
     _adjust(tenant_id, owner_id, device_id, b["id"], reason="DAMAGE", qty="1")
     _adjust(tenant_id, owner_id, device_id, a["id"], reason="CORRECTION", counted="6")
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         listed = {
             p["id"]: p["stock_qty"] for p in inventory.list_products(db, tenant_id=tenant_id)
         }
@@ -630,7 +629,7 @@ def test_stock_adjustments_stay_out_of_the_money_daybook(make_shop):
     _adjust(tenant_id, owner_id, device_id, item["id"], reason="DAMAGE", qty="1")
     sale = _sell(tenant_id, owner_id, device_id, item["id"], qty="1")
 
-    with tenant_session(tenant_id) as db:
+    with owner_session(tenant_id) as db:
         entries = ledger_service.list_transactions(db, tenant_id=tenant_id)
         header = ledger_service.dashboard_summary(db, tenant_id=tenant_id, business_date=DAY)
     assert [e["txn_id"] for e in entries] == [sale["txn_id"]]
@@ -647,7 +646,7 @@ def test_the_app_role_cannot_rewrite_stock_history_or_delete_items(make_shop):
         f"DELETE FROM {q('product')}",
     ):
         with pytest.raises(ProgrammingError) as exc_info:
-            with tenant_session(tenant_id) as db:
+            with owner_session(tenant_id) as db:
                 db.execute(text(statement))
         assert "permission denied" in str(exc_info.value).lower(), statement
 
@@ -657,7 +656,7 @@ def test_another_shops_items_are_invisible(make_shop):
     tenant_b, _, _ = _shop_with_device(make_shop)
     item = _item(tenant_a, owner_a, device_a, opening="10")
 
-    with tenant_session(tenant_b) as db:
+    with owner_session(tenant_b) as db:
         assert inventory.list_products(db, tenant_id=tenant_b, include_archived=True) == []
         with pytest.raises(AppError) as exc_info:
             inventory.get_product(db, tenant_id=tenant_a, product_id=item["id"])
@@ -698,14 +697,14 @@ def _product_payload(**overrides):
     return payload
 
 
-def _helper_session(client, otp_sender, owner_session):
+def _helper_session(client, otp_sender, owner_session, owner_key):
+    from tests.factories import signed_owner_post
     from tests.test_api import _sign_in
 
     phone = next_phone()
-    created = client.post(
-        "/v1/users",
-        json={"phone": phone, "display_name": "Helper"},
-        headers={"Authorization": f"Bearer {owner_session['access_token']}"},
+    created = signed_owner_post(
+        client, owner_session, owner_key, "/v1/users",
+        {"phone": phone, "display_name": "Helper"}
     )
     assert created.status_code == 201, created.text
     return _sign_in(client, otp_sender, phone)
@@ -715,7 +714,7 @@ def test_api_helpers_add_and_sell_items_but_only_the_owner_edits_or_corrects(
     client, otp_sender
 ):
     owner, owner_key = _onboard(client, otp_sender)
-    helper, helper_key = _helper_session(client, otp_sender, owner)
+    helper, helper_key = _helper_session(client, otp_sender, owner, owner_key)
 
     created = _signed(client, helper, helper_key, "POST", "/v1/products", _product_payload())
     assert created.status_code == 201, created.text
