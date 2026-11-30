@@ -7,7 +7,9 @@ import '../core/money.dart';
 import '../core/quantity.dart';
 import '../core/units.dart';
 import '../theme/app_theme.dart';
+import '../widgets/barcode_scanner.dart';
 import '../widgets/ui_kit.dart';
+import '../widgets/voice_fill_sheet.dart';
 import 'items_screen.dart' show stockLabel;
 
 /// Add an item, or view / edit one, on the server (F3).
@@ -31,11 +33,15 @@ class ItemFormScreen extends StatefulWidget {
     required this.isOwner,
     required this.onSaved,
     required this.onBack,
+    this.initialBarcode,
   });
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
   final ProductRecord? existing;
+
+  /// A new item opened from a scan of an unknown code: the code is filled in.
+  final String? initialBarcode;
   final bool isOwner;
   final VoidCallback onSaved;
   final VoidCallback onBack;
@@ -66,6 +72,32 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
     text: widget.existing?.lowStockQty == null ? '' : formatQuantity(decimalStringToMilli(widget.existing!.lowStockQty!)),
   );
   final _opening = TextEditingController();
+  late final _barcode = TextEditingController(text: widget.existing?.barcode ?? widget.initialBarcode);
+
+  Future<void> _scanCode() async {
+    final code = await scanBarcode(context);
+    if (code != null && mounted) setState(() => _barcode.text = code);
+  }
+
+  /// Voice V2: speak the item (name, unit, price, stock); the fields fill, the
+  /// shopkeeper checks them and saves.
+  Future<void> _speak() async {
+    final f = await showVoiceFill(
+      context,
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      form: 'ITEM',
+      example: 'Basmati chawal, 90 rupaye kilo, 25 kilo stock',
+    );
+    if (f == null || !mounted) return;
+    setState(() {
+      if (f['name'] is String) _name.text = f['name'] as String;
+      final unit = f['unit'] as String? ?? '';
+      if (kUnitOptions.contains(unit)) _unit = unit;
+      if (f['sale_price_paise'] is int) _sale.text = formatPaiseAsRupees(f['sale_price_paise'] as int);
+      if (f['opening_stock'] is String) _opening.text = f['opening_stock'] as String;
+    });
+  }
   late String _unit = widget.existing?.unit ?? '';
   String? _error;
   bool _saving = false;
@@ -86,6 +118,7 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
     _purchase.dispose();
     _low.dispose();
     _opening.dispose();
+    _barcode.dispose();
     super.dispose();
   }
 
@@ -107,7 +140,9 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
   String _messageFor(Object e) {
     if (e is ApiException) {
       return switch (e.details['reason']) {
-        'duplicate' => 'Is naam ka item pehle se hai',
+        'duplicate' => e.details['field'] == 'barcode'
+            ? 'Yeh barcode kisi aur item par laga hai'
+            : 'Is naam ka item pehle se hai',
         'has_stock' => 'Is item ka stock record ho chuka hai — unit ab nahi badal sakti',
         _ => e.messageHi,
       };
@@ -154,6 +189,7 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
       'purchase_price_paise': purchase,
       'low_stock_qty': low,
       'opening_stock_qty': opening,
+      'barcode': _barcode.text.trim().isEmpty ? null : _barcode.text.trim(),
     };
   }
 
@@ -195,6 +231,7 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
           purchasePricePaise: fields['purchase_price_paise'] as int?,
           lowStockQty: fields['low_stock_qty'] as String?,
           openingStockQty: opening,
+          barcode: fields['barcode'] as String?,
           occurredAt: pending.occurredAt,
           businessDate: pending.businessDate,
           idempotencyKey: pending.key,
@@ -213,6 +250,7 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
       if (fields['purchase_price_paise'] != p.purchasePricePaise)
         'purchase_price_paise': fields['purchase_price_paise'],
       if (lowMilli != oldLowMilli) 'low_stock_qty': fields['low_stock_qty'],
+      if (fields['barcode'] != p.barcode) 'barcode': fields['barcode'],
     };
     if (changes.isEmpty) {
       widget.onBack();
@@ -296,6 +334,15 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
         leading: BahiBackButton(icon: Icons.arrow_back_ios_new_rounded, busy: _saving, onBack: widget.onBack),
         title: Text(_isNew ? 'Add New Item' : (_canEdit ? 'Edit Item' : 'Item')),
         actions: [
+          if (_isNew)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilledButton.icon(
+                onPressed: _saving ? null : _speak,
+                icon: const Icon(Icons.mic_rounded),
+                label: const Text('Bolkar'),
+              ),
+            ),
           if (!_isNew && widget.isOwner)
             IconButton(icon: const Icon(Icons.archive_outlined), tooltip: 'Hatayein', onPressed: _saving ? null : _archive),
         ],
@@ -360,6 +407,21 @@ class _ItemFormScreenState extends State<ItemFormScreen> {
             hint: 'Itna ya kam bache to yaad dilayein',
             readOnly: !_canEdit,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          ),
+          gap,
+          BahiLabeledField(
+            label: 'Barcode — optional',
+            controller: _barcode,
+            hint: 'Scan karein ya number likhein',
+            readOnly: !_canEdit,
+            maxLength: 64,
+            trailing: _canEdit
+                ? IconButton(
+                    tooltip: 'Barcode scan',
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    onPressed: _saving ? null : _scanCode,
+                  )
+                : null,
           ),
           if (_isNew) ...[
             gap,

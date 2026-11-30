@@ -6,6 +6,7 @@ import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../theme/app_theme.dart';
+import '../widgets/barcode_scanner.dart';
 import '../widgets/ui_kit.dart';
 import 'item_form_screen.dart';
 
@@ -69,12 +70,39 @@ class _ItemsScreenState extends State<ItemsScreen> {
         _items = _load();
       });
 
-  Future<void> _openForm({ProductRecord? existing}) async {
+  /// Scan a pack: a known code opens its item, an unknown one opens Add Item
+  /// with the code filled in.
+  Future<void> _scan() async {
+    final code = await scanBarcode(context);
+    if (code == null || !mounted) return;
+    List<ProductRecord> all;
+    try {
+      all = await widget.ledgerRepository.listProducts(widget.accessToken);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Items load nahi hue. Dobara koshish karein.')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    final found = productForBarcode(all, code);
+    if (found == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Barcode $code kisi item par nahi hai — naya item jodiye.')),
+      );
+    }
+    await _openForm(existing: found, barcode: found == null ? code : null);
+  }
+
+  Future<void> _openForm({ProductRecord? existing, String? barcode}) async {
     final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (route) => ItemFormScreen(
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
         existing: existing,
+        initialBarcode: barcode,
         isOwner: widget.isOwner,
         onSaved: () => Navigator.pop(route, true),
         onBack: () => Navigator.pop(route, false),
@@ -133,7 +161,9 @@ class _ItemsScreenState extends State<ItemsScreen> {
                   }
                   final all = snapshot.data!;
                   final q = _query.trim().toLowerCase();
-                  final items = q.isEmpty ? all : all.where((i) => i.name.toLowerCase().contains(q)).toList();
+                  final items = q.isEmpty
+                      ? all
+                      : all.where((i) => i.name.toLowerCase().contains(q) || i.barcode == _query.trim()).toList();
                   if (all.isEmpty) return const _EmptyItems();
                   return RefreshIndicator(
                     onRefresh: () async => _reload(),
@@ -157,10 +187,10 @@ class _ItemsScreenState extends State<ItemsScreen> {
       floatingActionButton: BahiActionRow(
         circleIcon: Icons.qr_code_scanner_rounded,
         circleTooltip: 'Barcode scan',
-        onCircle: () => showComingSoon(context, 'Barcode scan'),
+        onCircle: _scan,
         pillIcon: Icons.add_rounded,
         pillLabel: 'Add New Item',
-        onPill: _openForm,
+        onPill: () => _openForm(),
       ),
     );
   }

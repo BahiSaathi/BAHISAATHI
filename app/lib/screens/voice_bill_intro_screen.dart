@@ -66,24 +66,24 @@ class _BillTutorialSheet extends StatelessWidget {
             const _Illustration(),
             const SizedBox(height: BahiSpacing.lg),
             const Text(
-              'Bas boliye,',
+              'Boliye,',
               style: TextStyle(fontSize: 34, height: 1.1, fontWeight: FontWeight.w800, color: BahiColors.ink),
             ),
             const Text(
-              'bill ban jayega',
+              'app likh degi',
               style: TextStyle(fontSize: 34, height: 1.15, fontWeight: FontWeight.w800, color: BahiColors.brand),
             ),
             const SizedBox(height: BahiSpacing.sm),
             const Text(
-              'Jo becha, woh boliye — awaaz se bill bharna jald aa raha hai. '
-              'Tab tak Type karke ek minute mein bill banaiye.',
+              'Mic dabaye rakhkar boliye — jo aap bolenge woh likhkar dikhega. '
+              'Entry abhi aap khud bharenge: awaaz se bill bharna agle charan mein aayega.',
               style: TextStyle(fontSize: 17, height: 1.4, color: BahiColors.muted),
             ),
             const SizedBox(height: BahiSpacing.lg),
             const _Stepper(),
             const SizedBox(height: BahiSpacing.lg),
             BahiPill(
-              label: 'Pehla bill banaiye',
+              label: 'Bolkar dekhiye',
               icon: Icons.mic_none_rounded,
               style: BahiPillStyle.filled,
               expand: true,
@@ -241,9 +241,9 @@ class _Stepper extends StatelessWidget {
             const SizedBox(height: BahiSpacing.md),
             Row(
               children: [
-                label('Poora bill ek saath boliye'),
-                label('Done dabaiye'),
-                label('Bill taiyaar!'),
+                label('Mic dabakar boliye'),
+                label('Likha hua dekhiye'),
+                label('Entry khud bhariye'),
               ],
             ),
           ],

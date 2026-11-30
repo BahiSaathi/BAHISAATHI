@@ -1,0 +1,60 @@
+# BahiSaathi: one command, no keys needed.
+#
+#   docker compose up --build      then open http://localhost:3000
+#
+# Sign in with "Nayi dukaan" (login ID + PIN). Ledger, billing, items, barcode and
+# the voice/chat assistant in basic mode all work without any key. For the full AI
+# voice (Gemini + Sarvam), copy .env.example to .env and fill the keys -- optional.
+#
+# The passwords below are for this local demo database only, not secrets.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: bahisaathi
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./deploy/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bahisaathi"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      BAHI_ENVIRONMENT: dev
+      BAHI_DEMO_LOGIN: "true"
+      BAHI_DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/bahisaathi
+      BAHI_APP_DATABASE_URL: postgresql+psycopg://bahisaathi_app:bahisaathi_demo_app@db:5432/bahisaathi
+      BAHI_LOCAL_DB_HOSTS: db
+      # Optional AI keys: empty means basic voice mode / "key not set" messages.
+      BAHI_GEMINI_API_KEY: ${BAHI_GEMINI_API_KEY:-}
+      BAHI_SARVAM_API_KEY: ${BAHI_SARVAM_API_KEY:-}
+      BAHI_SARVAM_TTS_API_KEY: ${BAHI_SARVAM_TTS_API_KEY:-}
+      BAHI_JWT_SECRET: ${BAHI_JWT_SECRET:-local-demo-jwt-secret-change-for-any-real-use}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/v1/health')\""]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+
+volumes:
+  dbdata:

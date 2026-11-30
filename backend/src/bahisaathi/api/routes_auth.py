@@ -22,6 +22,7 @@ from bahisaathi.api.deps import (
 )
 from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction
+from bahisaathi.auth import google as google_auth
 from bahisaathi.auth import service as auth_service
 from bahisaathi.auth.otp import OtpSenderPort
 from bahisaathi.config import Settings
@@ -48,6 +49,8 @@ def request_otp(
     The response is identical whether or not the phone belongs to a shop, so this
     endpoint cannot be used to find out which numbers are registered.
     """
+    if settings.environment != "test":
+        raise AppError(ErrorCode.NOT_FOUND)
     result = auth_service.request_otp(
         db,
         settings,
@@ -69,6 +72,8 @@ def verify_otp(
     db: Session = Depends(system_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> s.SignInOut:
+    if settings.environment != "test":
+        raise AppError(ErrorCode.NOT_FOUND)
     result = auth_service.verify_otp(
         db,
         settings,
@@ -83,6 +88,10 @@ def verify_otp(
             "app_version": payload.app_version,
         },
     )
+    return _sign_in_out(result)
+
+
+def _sign_in_out(result: auth_service.SignInResult) -> s.SignInOut:
     return s.SignInOut(
         access_token=result.access_token,
         refresh_token=result.refresh_token,
@@ -93,6 +102,70 @@ def verify_otp(
         role=result.role,
         seq_prefix=result.seq_prefix,
         needs_pin_setup=result.needs_pin_setup,
+    )
+
+
+@router.post("/google", response_model=s.GoogleSignInOut)
+def sign_in_with_google(
+    payload: s.GoogleDeviceIn,
+    db: Session = Depends(system_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.GoogleSignInOut:
+    """Verify a Google account and issue an app session only for a linked user."""
+    claims = google_auth.verify_id_token(payload.id_token, settings)
+    result = auth_service.google_sign_in(
+        db,
+        settings,
+        claims=claims,
+        device_public_key_der=payload.device_public_key_der,
+        device_kind=payload.device_kind,
+        device_info=payload.device_info,
+    )
+    if result.signup_required:
+        return s.GoogleSignInOut(status="SIGNUP_REQUIRED")
+    assert result.session is not None
+    return s.GoogleSignInOut(status="SIGNED_IN", session=_sign_in_out(result.session))
+
+
+@router.post("/google/claim", response_model=s.GoogleOwnerClaimOut)
+def claim_legacy_owner_with_google(
+    payload: s.GoogleOwnerClaimIn,
+    db: Session = Depends(system_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.GoogleOwnerClaimOut:
+    """Migrate a legacy owner using the shop recovery code, without SMS or OTP."""
+    claims = google_auth.verify_id_token(payload.id_token, settings)
+    result, replacement_code = auth_service.claim_google_owner(
+        db,
+        settings,
+        claims=claims,
+        phone=payload.phone,
+        recovery_code=payload.recovery_code,
+        device_public_key_der=payload.device_public_key_der,
+        device_kind=payload.device_kind,
+        device_info=payload.device_info,
+    )
+    return s.GoogleOwnerClaimOut(
+        session=_sign_in_out(result), recovery_code=replacement_code
+    )
+
+
+@router.post("/google/link", status_code=204, response_model=None)
+def link_google_to_current_user(
+    payload: s.GoogleIdentityIn,
+    caller: Caller = Depends(verify_request_assertion),
+    settings: Settings = Depends(get_settings_dep),
+) -> None:
+    """Link from an authenticated device only after a fresh PIN re-check."""
+    if not caller.reauth_fresh(settings.reauth_window_s):
+        raise AppError(ErrorCode.REAUTH_REQUIRED)
+    claims = google_auth.verify_id_token(payload.id_token, settings)
+    auth_service.link_google_identity(
+        caller.session,
+        settings,
+        tenant_id=caller.tenant_id,
+        user_id=caller.user_id,
+        claims=claims,
     )
 
 

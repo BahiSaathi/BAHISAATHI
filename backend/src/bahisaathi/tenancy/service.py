@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction
-from bahisaathi.auth.models import PhoneDirectory
+from bahisaathi.auth.models import GoogleIdentity, PhoneDirectory
 from bahisaathi.config import Settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
@@ -37,10 +37,16 @@ def create_shop_with_owner(
     settings: Settings,
     *,
     shop_name: str,
-    owner_phone: str,
+    owner_phone: str | None,
     owner_name: str,
+    google_sub: str | None = None,
+    email_bidx: bytes | None = None,
+    login_bidx: bytes | None = None,
 ) -> CreatedShop:
     """Provision a shop and its owner.
+
+    `login_bidx` (demo login only): the keyed hash of a login ID, stored in the phone
+    directory's slot -- in its own `login:` key space, so it can never equal a phone's.
 
     Runs with no tenant set: it creates the tenant, so it cannot be scoped to one
     beforehand. `set_tenant` is applied as soon as the shop row exists, before any
@@ -58,18 +64,36 @@ def create_shop_with_owner(
     if not shop_name or len(shop_name) > 120:
         raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "shop_name"})
 
-    try:
-        normalised = security.normalise_phone(owner_phone)
-    except ValueError as exc:
-        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "owner_phone"}) from exc
-
-    bidx = security.blind_index(normalised, settings.blind_index_key)
-    if session.execute(
-        select(PhoneDirectory).where(PhoneDirectory.phone_bidx == bidx)
-    ).scalar_one_or_none():
-        raise AppError(
-            ErrorCode.VALIDATION_FAILED, details={"reason": "phone_already_registered"}
+    phone_bidx = None
+    if login_bidx is not None:
+        phone_bidx = login_bidx
+        if session.execute(
+            select(PhoneDirectory).where(PhoneDirectory.phone_bidx == phone_bidx)
+        ).scalar_one_or_none():
+            raise AppError(ErrorCode.VALIDATION_FAILED, details={"reason": "login_taken"})
+    elif owner_phone is not None:
+        try:
+            normalised = security.normalise_phone(owner_phone)
+        except ValueError as exc:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"field": "owner_phone"}
+            ) from exc
+        phone_bidx = security.blind_index(normalised, settings.blind_index_key)
+        if session.execute(
+            select(PhoneDirectory).where(PhoneDirectory.phone_bidx == phone_bidx)
+        ).scalar_one_or_none():
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, details={"reason": "phone_already_registered"}
+            )
+    elif not google_sub or email_bidx is None:
+        raise AppError(ErrorCode.GOOGLE_TOKEN_INVALID)
+    elif session.execute(
+        select(GoogleIdentity).where(
+            (GoogleIdentity.google_sub == google_sub)
+            | (GoogleIdentity.email_bidx == email_bidx)
         )
+    ).scalar_one_or_none():
+        raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
 
     # The tenant id is declared before the shop row is written. This is not a
     # convenience: `shop`'s INSERT policy checks `id = current_setting('app.tenant_id')`,
@@ -79,8 +103,8 @@ def create_shop_with_owner(
     # role. The isolation suite is what surfaced this.
     tenant_id = uuid7()
     set_tenant(session, tenant_id)
-    # The OTP-verified creator becomes the owner; the database lets only an owner add
-    # a user (F7.4).
+    # The authenticated creator becomes owner; the database lets only an owner add a
+    # user (F7.4).
     set_role(session, Role.OWNER)
 
     session.add(Shop(id=tenant_id, name=shop_name))
@@ -93,13 +117,24 @@ def create_shop_with_owner(
             id=owner_id,
             role=Role.OWNER,
             display_name=owner_name,
-            phone_bidx=bidx,
+            phone_bidx=phone_bidx,
             status=UserStatus.ACTIVE,
         )
     )
-    session.add(
-        PhoneDirectory(phone_bidx=bidx, tenant_id=tenant_id, user_id=owner_id)
-    )
+    if phone_bidx is not None:
+        session.add(
+            PhoneDirectory(phone_bidx=phone_bidx, tenant_id=tenant_id, user_id=owner_id)
+        )
+    if google_sub is not None and email_bidx is not None:
+        session.add(
+            GoogleIdentity(
+                id=uuid7(),
+                google_sub=google_sub,
+                email_bidx=email_bidx,
+                tenant_id=tenant_id,
+                user_id=owner_id,
+            )
+        )
     session.flush()
 
     # Every shop starts with the ten built-in expense categories (F5, D-051).
@@ -126,6 +161,27 @@ def create_shop_with_owner(
     )
     return CreatedShop(
         tenant_id=tenant_id, owner_user_id=owner_id, recovery_code=recovery_code
+    )
+
+
+def create_google_shop(
+    session: Session,
+    settings: Settings,
+    *,
+    shop_name: str,
+    owner_name: str,
+    google_sub: str,
+    email_bidx: bytes,
+) -> CreatedShop:
+    """Create a shop for a server-verified Google identity, with no phone allowlist."""
+    return create_shop_with_owner(
+        session,
+        settings,
+        shop_name=shop_name,
+        owner_phone=None,
+        owner_name=owner_name,
+        google_sub=google_sub,
+        email_bidx=email_bidx,
     )
 
 
@@ -185,6 +241,62 @@ def add_helper(
         session,
         tenant_id=tenant_id,
         action="USER_ADDED",
+        actor_user_id=by_user_id,
+        target_type="app_user",
+        target_id=str(helper_id),
+        detail={"role": Role.HELPER},
+    )
+    session.flush()
+    return helper_id
+
+
+def invite_google_helper(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    by_user_id: uuid.UUID,
+    email_bidx: bytes,
+    display_name: str,
+) -> uuid.UUID:
+    """Owner-created invitation. The verified Google email links the existing user row."""
+    helper_count = session.execute(
+        select(func.count()).select_from(AppUser).where(
+            AppUser.tenant_id == tenant_id,
+            AppUser.role == Role.HELPER,
+            AppUser.status == UserStatus.ACTIVE,
+        )
+    ).scalar_one()
+    if helper_count >= 2:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"reason": "helper_limit_reached"})
+    if session.execute(
+        select(GoogleIdentity).where(GoogleIdentity.email_bidx == email_bidx)
+    ).scalar_one_or_none():
+        raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
+
+    helper_id = uuid7()
+    session.add(
+        AppUser(
+            tenant_id=tenant_id,
+            id=helper_id,
+            role=Role.HELPER,
+            display_name=display_name.strip(),
+            status=UserStatus.ACTIVE,
+        )
+    )
+    session.flush()
+    session.add(
+        GoogleIdentity(
+            id=uuid7(),
+            google_sub=None,
+            email_bidx=email_bidx,
+            tenant_id=tenant_id,
+            user_id=helper_id,
+        )
+    )
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.GOOGLE_HELPER_INVITED,
         actor_user_id=by_user_id,
         target_type="app_user",
         target_id=str(helper_id),
@@ -276,7 +388,7 @@ def bootstrap_snapshot(
             (state for u in owners if (state := pin_reset_state(u)) is not None), None
         ),
         "policy_version": 0,
-        "schema_version": "0012_owner_only_rules",
+        "schema_version": "0013_voice_ticket",
         "server_seq": server_seq,
         "customers": [
             {

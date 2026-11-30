@@ -229,14 +229,13 @@ class CustomerDetail {
   final int balancePaise;
   final int creditLimitPaise;
 
-  factory CustomerDetail.fromJson(Map<String, dynamic> json) =>
-      CustomerDetail(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        phone: json['phone'] as String?,
-        balancePaise: json['balance_paise'] as int,
-        creditLimitPaise: json['credit_limit_paise'] as int,
-      );
+  factory CustomerDetail.fromJson(Map<String, dynamic> json) => CustomerDetail(
+    id: json['id'] as String,
+    name: json['name'] as String,
+    phone: json['phone'] as String?,
+    balancePaise: json['balance_paise'] as int,
+    creditLimitPaise: json['credit_limit_paise'] as int,
+  );
 }
 
 /// One row of `GET /v1/customers/{id}/ledger`. `amountPaise` is signed —
@@ -267,13 +266,13 @@ class LedgerEntry {
   final String recordedAt;
 
   factory LedgerEntry.fromJson(Map<String, dynamic> json) => LedgerEntry(
-        txnId: json['txn_id'] as String,
-        kind: json['kind'] as String,
-        amountPaise: json['amount_paise'] as int,
-        note: json['note'] as String?,
-        occurredAt: json['occurred_at'] as String,
-        recordedAt: json['recorded_at'] as String,
-      );
+    txnId: json['txn_id'] as String,
+    kind: json['kind'] as String,
+    amountPaise: json['amount_paise'] as int,
+    note: json['note'] as String?,
+    occurredAt: json['occurred_at'] as String,
+    recordedAt: json['recorded_at'] as String,
+  );
 }
 
 class CreateCustomerResult {
@@ -344,12 +343,12 @@ class SaleLineInput {
   /// `product_id` is emitted only when set, so a typed line's body is exactly
   /// what it was before items existed — and an older request still replays.
   Map<String, dynamic> toJson() => {
-        'description': description,
-        'qty_base': qtyBase,
-        'unit': unit,
-        'unit_price_paise': unitPricePaise,
-        'product_id': ?productId,
-      };
+    'description': description,
+    'qty_base': qtyBase,
+    'unit': unit,
+    'unit_price_paise': unitPricePaise,
+    'product_id': ?productId,
+  };
 }
 
 /// `SaleLineOut` — a stored line, with the total the server computed.
@@ -373,14 +372,14 @@ class SaleLineRecord {
   final int lineTotalPaise;
 
   factory SaleLineRecord.fromJson(Map<String, dynamic> json) => SaleLineRecord(
-        seq: json['seq'] as int,
-        productId: json['product_id'] as String?,
-        description: json['description'] as String,
-        qtyBase: json['qty_base'] as String,
-        unit: json['unit'] as String?,
-        unitPricePaise: json['unit_price_paise'] as int,
-        lineTotalPaise: json['line_total_paise'] as int,
-      );
+    seq: json['seq'] as int,
+    productId: json['product_id'] as String?,
+    description: json['description'] as String,
+    qtyBase: json['qty_base'] as String,
+    unit: json['unit'] as String?,
+    unitPricePaise: json['unit_price_paise'] as int,
+    lineTotalPaise: json['line_total_paise'] as int,
+  );
 }
 
 /// `SaleSummaryOut` (from `GET /v1/sales`) and `SaleOut` (from
@@ -445,30 +444,32 @@ class SaleRecord {
   int get subtotalPaise => totalPaise + discountPaise;
 
   factory SaleRecord.fromJson(Map<String, dynamic> json) => SaleRecord(
-        txnId: json['txn_id'] as String,
-        billNumber: json['bill_number'] as String?,
-        customerId: json['customer_id'] as String?,
-        customerName: json['customer_name'] as String?,
-        totalPaise: json['total_paise'] as int,
-        discountPaise: json['discount_paise'] as int,
-        cashPaise: json['cash_paise'] as int,
-        digitalPaise: json['digital_paise'] as int,
-        creditPaise: json['credit_paise'] as int,
-        settlement: json['settlement'] as String,
-        hasLines: json['has_lines'] as bool,
-        note: json['note'] as String?,
-        occurredAt: json['occurred_at'] as String,
-        businessDate: json['business_date'] as String,
-        recordedAt: json['recorded_at'] as String,
-        lines: ((json['lines'] as List?) ?? const [])
-            .cast<Map<String, dynamic>>()
-            .map(SaleLineRecord.fromJson)
-            .toList(),
-        customerBalancePaise: json['customer_balance_paise'] as int?,
-        business: json['business'] == null
-            ? null
-            : BusinessProfileRecord.fromJson(json['business'] as Map<String, dynamic>),
-      );
+    txnId: json['txn_id'] as String,
+    billNumber: json['bill_number'] as String?,
+    customerId: json['customer_id'] as String?,
+    customerName: json['customer_name'] as String?,
+    totalPaise: json['total_paise'] as int,
+    discountPaise: json['discount_paise'] as int,
+    cashPaise: json['cash_paise'] as int,
+    digitalPaise: json['digital_paise'] as int,
+    creditPaise: json['credit_paise'] as int,
+    settlement: json['settlement'] as String,
+    hasLines: json['has_lines'] as bool,
+    note: json['note'] as String?,
+    occurredAt: json['occurred_at'] as String,
+    businessDate: json['business_date'] as String,
+    recordedAt: json['recorded_at'] as String,
+    lines: ((json['lines'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>()
+        .map(SaleLineRecord.fromJson)
+        .toList(),
+    customerBalancePaise: json['customer_balance_paise'] as int?,
+    business: json['business'] == null
+        ? null
+        : BusinessProfileRecord.fromJson(
+            json['business'] as Map<String, dynamic>,
+          ),
+  );
 }
 
 /// `BusinessProfileOut` (F6): one version of the shop's business details.
@@ -510,14 +511,20 @@ class BusinessProfileRecord {
   /// "Shop 4, Station Road, Pune, Maharashtra 411001" — only the parts set.
   String get fullAddress {
     final place = [state, pinCode].whereType<String>().join(' ');
-    return [addressLine, city, if (place.isNotEmpty) place].whereType<String>().join(', ');
+    return [
+      addressLine,
+      city,
+      if (place.isNotEmpty) place,
+    ].whereType<String>().join(', ');
   }
 
   /// A stored `+91XXXXXXXXXX` as the shopkeeper writes it: 10 digits.
-  static String? localPhone(String? stored) =>
-      stored == null ? null : (stored.startsWith('+91') ? stored.substring(3) : stored);
+  static String? localPhone(String? stored) => stored == null
+      ? null
+      : (stored.startsWith('+91') ? stored.substring(3) : stored);
 
-  factory BusinessProfileRecord.fromJson(Map<String, dynamic> json) => BusinessProfileRecord(
+  factory BusinessProfileRecord.fromJson(Map<String, dynamic> json) =>
+      BusinessProfileRecord(
         version: json['version'] as int,
         businessName: json['business_name'] as String,
         ownerName: json['owner_name'] as String?,
@@ -537,20 +544,20 @@ class BusinessProfileRecord {
   /// [version] goes as `base_version`: the version the form was filled from,
   /// so a save from stale details is refused (409) instead of overwriting.
   Map<String, dynamic> toJson() => {
-        'base_version': version,
-        'business_name': businessName,
-        'owner_name': ownerName,
-        'business_type': businessType,
-        'phone1': phone1,
-        'phone2': phone2,
-        'email': email,
-        'address_line': addressLine,
-        'city': city,
-        'state': state,
-        'pin_code': pinCode,
-        'licence_no': licenceNo,
-        'gstin': gstin,
-      };
+    'base_version': version,
+    'business_name': businessName,
+    'owner_name': ownerName,
+    'business_type': businessType,
+    'phone1': phone1,
+    'phone2': phone2,
+    'email': email,
+    'address_line': addressLine,
+    'city': city,
+    'state': state,
+    'pin_code': pinCode,
+    'licence_no': licenceNo,
+    'gstin': gstin,
+  };
 }
 
 /// `TransactionOut` from `GET /v1/transactions` — one Daybook entry (F2).
@@ -614,7 +621,8 @@ class TransactionRecord {
   /// An `EXPENSE` entry's category name (F5).
   final String? expenseCategory;
 
-  factory TransactionRecord.fromJson(Map<String, dynamic> json) => TransactionRecord(
+  factory TransactionRecord.fromJson(Map<String, dynamic> json) =>
+      TransactionRecord(
         txnId: json['txn_id'] as String,
         kind: json['kind'] as String,
         businessDate: json['business_date'] as String,
@@ -632,7 +640,8 @@ class TransactionRecord {
         udhaarChangePaise: json['udhaar_change_paise'] as int,
         note: json['note'] as String?,
         partyKind: json['party_kind'] as String?,
-        supplierDueChangePaise: (json['supplier_due_change_paise'] as int?) ?? 0,
+        supplierDueChangePaise:
+            (json['supplier_due_change_paise'] as int?) ?? 0,
         expenseCategory: json['expense_category'] as String?,
       );
 }
@@ -651,10 +660,14 @@ class ProductRecord {
     required this.isNegative,
     required this.isLow,
     required this.archived,
+    this.barcode,
   });
 
   final String id;
   final String name;
+
+  /// Printed code on the pack, if one was scanned in; unique per shop.
+  final String? barcode;
 
   /// '' when the item has no unit; otherwise kg, l, pcs, …
   final String unit;
@@ -669,17 +682,18 @@ class ProductRecord {
   final bool archived;
 
   factory ProductRecord.fromJson(Map<String, dynamic> json) => ProductRecord(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        unit: json['unit'] as String,
-        salePricePaise: json['sale_price_paise'] as int,
-        purchasePricePaise: json['purchase_price_paise'] as int?,
-        lowStockQty: json['low_stock_qty'] as String?,
-        stockQty: json['stock_qty'] as String,
-        isNegative: json['is_negative'] as bool,
-        isLow: json['is_low'] as bool,
-        archived: json['archived'] as bool,
-      );
+    id: json['id'] as String,
+    name: json['name'] as String,
+    unit: json['unit'] as String,
+    salePricePaise: json['sale_price_paise'] as int,
+    purchasePricePaise: json['purchase_price_paise'] as int?,
+    lowStockQty: json['low_stock_qty'] as String?,
+    stockQty: json['stock_qty'] as String,
+    isNegative: json['is_negative'] as bool,
+    isLow: json['is_low'] as bool,
+    archived: json['archived'] as bool,
+    barcode: json['barcode'] as String?,
+  );
 }
 
 /// `StockMovementOut` — one entry in an item's stock history.
@@ -704,7 +718,8 @@ class StockMovementRecord {
   final String businessDate;
   final String recordedAt;
 
-  factory StockMovementRecord.fromJson(Map<String, dynamic> json) => StockMovementRecord(
+  factory StockMovementRecord.fromJson(Map<String, dynamic> json) =>
+      StockMovementRecord(
         id: json['id'] as String,
         reason: json['reason'] as String,
         qtyBase: json['qty_base'] as String,
@@ -718,22 +733,31 @@ class StockMovementRecord {
 /// negative means an advance was paid. Null for a helper: supplier dues are
 /// the owner's (counter view, F7.4).
 class SupplierRecord {
-  const SupplierRecord({required this.id, required this.name, required this.balancePaise});
+  const SupplierRecord({
+    required this.id,
+    required this.name,
+    required this.balancePaise,
+  });
 
   final String id;
   final String name;
   final int? balancePaise;
 
   factory SupplierRecord.fromJson(Map<String, dynamic> json) => SupplierRecord(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        balancePaise: json['balance_paise'] as int?,
-      );
+    id: json['id'] as String,
+    name: json['name'] as String,
+    balancePaise: json['balance_paise'] as int?,
+  );
 }
 
 /// A person of the shop, from `bootstrap()`'s `users` (F7.4).
 class ShopUser {
-  const ShopUser({required this.id, required this.role, required this.displayName, required this.hasPin});
+  const ShopUser({
+    required this.id,
+    required this.role,
+    required this.displayName,
+    required this.hasPin,
+  });
 
   final String id;
   final String role;
@@ -743,11 +767,11 @@ class ShopUser {
   bool get isOwner => role == 'OWNER';
 
   factory ShopUser.fromJson(Map<String, dynamic> json) => ShopUser(
-        id: json['id'] as String,
-        role: json['role'] as String,
-        displayName: json['display_name'] as String,
-        hasPin: json['has_pin'] as bool,
-      );
+    id: json['id'] as String,
+    role: json['role'] as String,
+    displayName: json['display_name'] as String,
+    hasPin: json['has_pin'] as bool,
+  );
 }
 
 /// `DeviceOut`: a phone signed in to this shop (owner only, F7.4).
@@ -778,21 +802,25 @@ class ShopDevice {
   bool get revoked => revokedAt != null;
 
   factory ShopDevice.fromJson(Map<String, dynamic> json) => ShopDevice(
-        id: json['id'] as String,
-        kind: json['kind'] as String,
-        seqPrefix: json['seq_prefix'] as String,
-        model: json['model'] as String?,
-        lastSyncAt: json['last_sync_at'] as String?,
-        revokedAt: json['revoked_at'] as String?,
-        switchFailCount: json['switch_fail_count'] as int? ?? 0,
-        switchLockedUntil: json['switch_locked_until'] as String?,
-      );
+    id: json['id'] as String,
+    kind: json['kind'] as String,
+    seqPrefix: json['seq_prefix'] as String,
+    model: json['model'] as String?,
+    lastSyncAt: json['last_sync_at'] as String?,
+    revokedAt: json['revoked_at'] as String?,
+    switchFailCount: json['switch_fail_count'] as int? ?? 0,
+    switchLockedUntil: json['switch_locked_until'] as String?,
+  );
 }
 
 /// A pending no-code PIN reset (F7.4): effective 24 hours after it was asked
 /// for, shown on every phone of the shop, cancellable by the owner.
 class PinResetState {
-  const PinResetState({required this.requestedAt, required this.effectiveAt, required this.ready});
+  const PinResetState({
+    required this.requestedAt,
+    required this.effectiveAt,
+    required this.ready,
+  });
 
   final String requestedAt;
   final String effectiveAt;
@@ -811,13 +839,18 @@ class PinResetState {
 /// `ExpenseCategoryOut` (F5): a built-in ([builtinCode] RENT, …) or one the
 /// owner added ([builtinCode] null).
 class ExpenseCategoryRecord {
-  const ExpenseCategoryRecord({required this.id, required this.name, required this.builtinCode});
+  const ExpenseCategoryRecord({
+    required this.id,
+    required this.name,
+    required this.builtinCode,
+  });
 
   final String id;
   final String name;
   final String? builtinCode;
 
-  factory ExpenseCategoryRecord.fromJson(Map<String, dynamic> json) => ExpenseCategoryRecord(
+  factory ExpenseCategoryRecord.fromJson(Map<String, dynamic> json) =>
+      ExpenseCategoryRecord(
         id: json['id'] as String,
         name: json['name'] as String,
         builtinCode: json['builtin_code'] as String?,
@@ -851,16 +884,16 @@ class ExpenseRecord {
   final String recordedAt;
 
   factory ExpenseRecord.fromJson(Map<String, dynamic> json) => ExpenseRecord(
-        txnId: json['txn_id'] as String,
-        categoryId: json['category_id'] as String,
-        categoryName: json['category_name'] as String,
-        amountPaise: json['amount_paise'] as int,
-        method: json['method'] as String,
-        reference: json['reference'] as String?,
-        note: json['note'] as String?,
-        businessDate: json['business_date'] as String,
-        recordedAt: json['recorded_at'] as String,
-      );
+    txnId: json['txn_id'] as String,
+    categoryId: json['category_id'] as String,
+    categoryName: json['category_name'] as String,
+    amountPaise: json['amount_paise'] as int,
+    method: json['method'] as String,
+    reference: json['reference'] as String?,
+    note: json['note'] as String?,
+    businessDate: json['business_date'] as String,
+    recordedAt: json['recorded_at'] as String,
+  );
 }
 
 /// One category's share of an [ExpenseSummary].
@@ -877,7 +910,8 @@ class ExpenseCategoryTotal {
   final int totalPaise;
   final int count;
 
-  factory ExpenseCategoryTotal.fromJson(Map<String, dynamic> json) => ExpenseCategoryTotal(
+  factory ExpenseCategoryTotal.fromJson(Map<String, dynamic> json) =>
+      ExpenseCategoryTotal(
         categoryId: json['category_id'] as String,
         name: json['name'] as String,
         totalPaise: json['total_paise'] as int,
@@ -903,49 +937,58 @@ class ExpenseSummary {
   final List<ExpenseCategoryTotal> byCategory;
 
   factory ExpenseSummary.fromJson(Map<String, dynamic> json) => ExpenseSummary(
-        totalPaise: json['total_paise'] as int,
-        count: json['count'] as int,
-        cashPaise: json['cash_paise'] as int,
-        digitalPaise: json['digital_paise'] as int,
-        byCategory: [
-          for (final c in json['by_category'] as List)
-            ExpenseCategoryTotal.fromJson(c as Map<String, dynamic>),
-        ],
-      );
+    totalPaise: json['total_paise'] as int,
+    count: json['count'] as int,
+    cashPaise: json['cash_paise'] as int,
+    digitalPaise: json['digital_paise'] as int,
+    byCategory: [
+      for (final c in json['by_category'] as List)
+        ExpenseCategoryTotal.fromJson(c as Map<String, dynamic>),
+    ],
+  );
 }
 
 /// `ExpensePageOut` — one page plus the summary; [nextCursor] null at the end.
 class ExpensePage {
-  const ExpensePage({required this.items, required this.nextCursor, required this.summary});
+  const ExpensePage({
+    required this.items,
+    required this.nextCursor,
+    required this.summary,
+  });
 
   final List<ExpenseRecord> items;
   final String? nextCursor;
   final ExpenseSummary summary;
 
   factory ExpensePage.fromJson(Map<String, dynamic> json) => ExpensePage(
-        items: [
-          for (final e in json['items'] as List) ExpenseRecord.fromJson(e as Map<String, dynamic>),
-        ],
-        nextCursor: json['next_cursor'] as String?,
-        summary: ExpenseSummary.fromJson(json['summary'] as Map<String, dynamic>),
-      );
+    items: [
+      for (final e in json['items'] as List)
+        ExpenseRecord.fromJson(e as Map<String, dynamic>),
+    ],
+    nextCursor: json['next_cursor'] as String?,
+    summary: ExpenseSummary.fromJson(json['summary'] as Map<String, dynamic>),
+  );
 }
 
 /// One line the device proposes for `POST /v1/purchases`: always an item
 /// (D-050), a decimal-string quantity in its unit, and a unit cost. No line
 /// total — the server computes it.
 class PurchaseLineInput {
-  const PurchaseLineInput({required this.productId, required this.qtyBase, required this.unitCostPaise});
+  const PurchaseLineInput({
+    required this.productId,
+    required this.qtyBase,
+    required this.unitCostPaise,
+  });
 
   final String productId;
   final String qtyBase;
   final int unitCostPaise;
 
   Map<String, dynamic> toJson() => {
-        'product_id': productId,
-        'qty_base': qtyBase,
-        'unit_cost_paise': unitCostPaise,
-      };
+    'product_id': productId,
+    'qty_base': qtyBase,
+    'unit_cost_paise': unitCostPaise,
+  };
 }
 
 /// `PurchaseOut` — a stored purchase, every amount the server's.
@@ -969,20 +1012,46 @@ class PurchaseRecord {
   final int? supplierBalancePaise;
 
   factory PurchaseRecord.fromJson(Map<String, dynamic> json) => PurchaseRecord(
-        txnId: json['txn_id'] as String,
-        supplierName: json['supplier_name'] as String?,
-        totalPaise: json['total_paise'] as int,
-        cashPaise: json['cash_paise'] as int,
-        digitalPaise: json['digital_paise'] as int,
-        creditPaise: json['credit_paise'] as int,
-        supplierBalancePaise: json['supplier_balance_paise'] as int?,
+    txnId: json['txn_id'] as String,
+    supplierName: json['supplier_name'] as String?,
+    totalPaise: json['total_paise'] as int,
+    cashPaise: json['cash_paise'] as int,
+    digitalPaise: json['digital_paise'] as int,
+    creditPaise: json['credit_paise'] as int,
+    supplierBalancePaise: json['supplier_balance_paise'] as int?,
+  );
+}
+
+/// A voice ticket (`POST /v1/voice/ticket`). Opaque to the app: it is only
+/// ever handed back to the server, in the stream's `X-Voice-Ticket` header.
+class VoiceTicket {
+  const VoiceTicket({
+    required this.ticket,
+    required this.expiresInS,
+    required this.maxUtteranceMs,
+    required this.sampleRateHz,
+    required this.streamPath,
+  });
+
+  final String ticket;
+  final int expiresInS;
+  final int maxUtteranceMs;
+  final int sampleRateHz;
+  final String streamPath;
+
+  factory VoiceTicket.fromJson(Map<String, dynamic> json) => VoiceTicket(
+        ticket: json['ticket'] as String,
+        expiresInS: json['expires_in_s'] as int,
+        maxUtteranceMs: json['max_utterance_ms'] as int,
+        sampleRateHz: json['sample_rate_hz'] as int,
+        streamPath: json['stream_path'] as String,
       );
 }
 
 class BahiApiClient {
   BahiApiClient({http.Client? client, String? baseUrl})
-      : _client = client ?? http.Client(),
-        _baseUrl = baseUrl ?? kApiBaseUrl;
+    : _client = client ?? http.Client(),
+      _baseUrl = baseUrl ?? kApiBaseUrl;
 
   final http.Client _client;
   final String _baseUrl;
@@ -990,7 +1059,9 @@ class BahiApiClient {
   /// Attached once signed in (F7.2); see [_authed].
   AccessTokenSource? tokenSource;
 
-  Uri _uri(String path) => Uri.parse('$_baseUrl$path');
+  /// An empty base (the web build behind nginx) means "the origin this page was
+  /// served from": the API is proxied at `/v1` on the same host, so no CORS.
+  Uri _uri(String path) => _baseUrl.isEmpty ? Uri.base.resolve(path) : Uri.parse('$_baseUrl$path');
 
   /// Every authenticated request goes through here (F7.2).
   ///
@@ -1030,7 +1101,8 @@ class BahiApiClient {
     if (response.statusCode != status) return null;
     try {
       final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['error'] is Map) return (decoded['error'] as Map)['code'] as String?;
+      if (decoded is Map && decoded['error'] is Map)
+        return (decoded['error'] as Map)['code'] as String?;
     } catch (_) {}
     return null;
   }
@@ -1044,6 +1116,72 @@ class BahiApiClient {
       sender: body['sender'] as String,
     );
   }
+
+  /// Demo login (login ID + PIN) is switched on only on demo servers.
+  Future<bool> demoLoginEnabled() async {
+    try {
+      final body = await _getJson('/v1/auth/demo/enabled');
+      return body['enabled'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// `POST /v1/auth/demo/signup` or `/signin`: a normal session from a login ID + PIN.
+  Future<Map<String, dynamic>> demoAuth({
+    required bool signUp,
+    required String loginId,
+    required String pin,
+    required String devicePublicKeyB64,
+    String? shopName,
+    String? ownerName,
+  }) => _postJson(
+    signUp ? '/v1/auth/demo/signup' : '/v1/auth/demo/signin',
+    {
+      'login_id': loginId,
+      'pin': pin,
+      'device_public_key_b64': devicePublicKeyB64,
+      'device_kind': 'PERSONAL',
+      'shop_name': ?shopName,
+      'owner_name': ?ownerName,
+    },
+    expectedStatus: signUp ? 201 : 200,
+  );
+
+  Future<Map<String, dynamic>> googleSignIn({
+    required String idToken,
+    required String devicePublicKeyB64,
+  }) => _postJson('/v1/auth/google', {
+    'id_token': idToken,
+    'device_public_key_b64': devicePublicKeyB64,
+    'device_kind': 'PERSONAL',
+  });
+
+  Future<Map<String, dynamic>> createGoogleShop({
+    required String idToken,
+    required String devicePublicKeyB64,
+    required String shopName,
+    required String ownerName,
+  }) => _postJson('/v1/shops/google', {
+    'id_token': idToken,
+    'device_public_key_b64': devicePublicKeyB64,
+    'device_kind': 'PERSONAL',
+    'shop_name': shopName,
+    'owner_name': ownerName,
+  }, expectedStatus: 201);
+
+  Future<Map<String, dynamic>> claimGoogleShop({
+    required String idToken,
+    required String devicePublicKeyB64,
+    required String phone,
+    required String recoveryCode,
+  }) => _postJson('/v1/auth/google/claim', {
+    'id_token': idToken,
+    'device_public_key_b64': devicePublicKeyB64,
+    'device_kind': 'PERSONAL',
+    'phone': phone,
+    'recovery_code': recoveryCode,
+  });
 
   Future<SignInResult> verifyOtp({
     required String requestId,
@@ -1099,7 +1237,11 @@ class BahiApiClient {
       'X-Tenant-Id': tenantId,
       ...deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
     };
-    final response = await _client.post(_uri(path), headers: headers, body: bodyBytes);
+    final response = await _client.post(
+      _uri(path),
+      headers: headers,
+      body: bodyBytes,
+    );
     final body = _decodeOrThrow(response, expectedStatus: 200);
     return RefreshResult(
       accessToken: body['access_token'] as String,
@@ -1113,15 +1255,11 @@ class BahiApiClient {
     required String ownerPhone,
     required String ownerName,
   }) async {
-    final body = await _postJson(
-      '/v1/shops',
-      {
-        'shop_name': shopName,
-        'owner_phone': ownerPhone,
-        'owner_name': ownerName,
-      },
-      expectedStatus: 201,
-    );
+    final body = await _postJson('/v1/shops', {
+      'shop_name': shopName,
+      'owner_phone': ownerPhone,
+      'owner_name': ownerName,
+    }, expectedStatus: 201);
     return CreateShopResult(
       tenantId: body['tenant_id'] as String,
       ownerUserId: body['owner_user_id'] as String,
@@ -1353,7 +1491,10 @@ class BahiApiClient {
 
   // ------------------------------------------------------------ items (F3)
 
-  Future<List<ProductRecord>> listProducts(String accessToken, {bool includeArchived = false}) async {
+  Future<List<ProductRecord>> listProducts(
+    String accessToken, {
+    bool includeArchived = false,
+  }) async {
     final list = await _getJsonList(
       includeArchived ? '/v1/products?include_archived=true' : '/v1/products',
       accessToken: accessToken,
@@ -1361,8 +1502,14 @@ class BahiApiClient {
     return list.map(ProductRecord.fromJson).toList();
   }
 
-  Future<List<StockMovementRecord>> listMovements(String accessToken, String productId) async {
-    final list = await _getJsonList('/v1/products/$productId/movements', accessToken: accessToken);
+  Future<List<StockMovementRecord>> listMovements(
+    String accessToken,
+    String productId,
+  ) async {
+    final list = await _getJsonList(
+      '/v1/products/$productId/movements',
+      accessToken: accessToken,
+    );
     return list.map(StockMovementRecord.fromJson).toList();
   }
 
@@ -1375,6 +1522,7 @@ class BahiApiClient {
     int? purchasePricePaise,
     String? lowStockQty,
     String? openingStockQty,
+    String? barcode,
     required String occurredAt,
     required String businessDate,
     required String idempotencyKey,
@@ -1389,6 +1537,7 @@ class BahiApiClient {
         'purchase_price_paise': purchasePricePaise,
         'low_stock_qty': lowStockQty,
         'opening_stock_qty': openingStockQty,
+        'barcode': ?barcode,
         'occurred_at': occurredAt,
         'business_date': businessDate,
         'idempotency_key': idempotencyKey,
@@ -1417,7 +1566,11 @@ class BahiApiClient {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
-          ...deviceKeyPair.signRequest(method: 'PATCH', path: path, body: bodyBytes),
+          ...deviceKeyPair.signRequest(
+            method: 'PATCH',
+            path: path,
+            body: bodyBytes,
+          ),
         },
         body: bodyBytes,
       ),
@@ -1561,7 +1714,9 @@ class BahiApiClient {
 
   /// Both roles may read (a helper prints invoices).
   Future<BusinessProfileRecord> getBusinessProfile(String accessToken) async =>
-      BusinessProfileRecord.fromJson(await _getJson('/v1/shop/profile', accessToken: accessToken));
+      BusinessProfileRecord.fromJson(
+        await _getJson('/v1/shop/profile', accessToken: accessToken),
+      );
 
   // ------------------------------------------------------ PIN and team (F7.4)
 
@@ -1584,8 +1739,13 @@ class BahiApiClient {
   /// a fresh PIN check, which becomes the session's token at once. Throws
   /// [ApiException] `PIN_INVALID`, `PIN_LOCKED` (with `retry_after_s`), or
   /// `NOT_FOUND` when no PIN has been set yet.
-  Future<void> verifyPin({required String accessToken, required String pin}) async {
-    final body = await _postJson('/v1/auth/pin/verify', {'pin': pin}, accessToken: accessToken);
+  Future<void> verifyPin({
+    required String accessToken,
+    required String pin,
+  }) async {
+    final body = await _postJson('/v1/auth/pin/verify', {
+      'pin': pin,
+    }, accessToken: accessToken);
     final token = body['access_token'];
     if (body['ok'] != true || token is! String) {
       throw const ApiProtocolException('pin verify returned no token');
@@ -1613,7 +1773,10 @@ class BahiApiClient {
 
   /// `POST /v1/auth/recovery-code` — owner only, fresh PIN. Returns the new
   /// code, which the server shows only this once; the old one stops working.
-  Future<String> createRecoveryCode({required String accessToken, required DeviceKeyPair deviceKeyPair}) async {
+  Future<String> createRecoveryCode({
+    required String accessToken,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
     final body = await _postJson(
       '/v1/auth/recovery-code',
       const {},
@@ -1622,33 +1785,40 @@ class BahiApiClient {
       deviceKeyPair: deviceKeyPair,
     );
     final code = body['recovery_code'];
-    if (code is! String) throw const ApiProtocolException('no recovery code returned');
+    if (code is! String)
+      throw const ApiProtocolException('no recovery code returned');
     return code;
   }
 
   /// The shop's people, from `GET /v1/bootstrap`.
   Future<List<ShopUser>> listUsers(String accessToken) async {
     final users = (await bootstrap(accessToken))['users'];
-    if (users is! List) throw const ApiProtocolException('bootstrap without users');
-    return users.map((u) => ShopUser.fromJson(u as Map<String, dynamic>)).toList();
+    if (users is! List)
+      throw const ApiProtocolException('bootstrap without users');
+    return users
+        .map((u) => ShopUser.fromJson(u as Map<String, dynamic>))
+        .toList();
   }
 
   /// `GET /v1/auth/devices` — owner only.
   Future<List<ShopDevice>> listDevices(String accessToken) async {
-    final list = await _getJsonList('/v1/auth/devices', accessToken: accessToken);
+    final list = await _getJsonList(
+      '/v1/auth/devices',
+      accessToken: accessToken,
+    );
     return list.map(ShopDevice.fromJson).toList();
   }
 
-  /// `POST /v1/users` — owner only, fresh PIN (`REAUTH_REQUIRED` otherwise).
+  /// `POST /v1/users/google-invite` — owner only, fresh PIN.
   Future<void> addHelper({
     required String accessToken,
-    required String phone,
+    required String email,
     required String displayName,
     required DeviceKeyPair deviceKeyPair,
   }) async {
     await _postJson(
-      '/v1/users',
-      {'phone': phone, 'display_name': displayName},
+      '/v1/users/google-invite',
+      {'email': email, 'display_name': displayName},
       accessToken: accessToken,
       expectedStatus: 201,
       deviceKeyPair: deviceKeyPair,
@@ -1687,7 +1857,10 @@ class BahiApiClient {
   }
 
   /// `POST /v1/auth/pin/reset-cancel` — owner, device-signed.
-  Future<void> cancelPinReset({required String accessToken, required DeviceKeyPair deviceKeyPair}) async {
+  Future<void> cancelPinReset({
+    required String accessToken,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
     await _postJson(
       '/v1/auth/pin/reset-cancel',
       const {},
@@ -1718,8 +1891,13 @@ class BahiApiClient {
   // -------------------------------------------------------------- expenses (F5)
 
   /// Owner only (D-051); a helper gets 403.
-  Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) async {
-    final list = await _getJsonList('/v1/expense-categories', accessToken: accessToken);
+  Future<List<ExpenseCategoryRecord>> listExpenseCategories(
+    String accessToken,
+  ) async {
+    final list = await _getJsonList(
+      '/v1/expense-categories',
+      accessToken: accessToken,
+    );
     return list.map(ExpenseCategoryRecord.fromJson).toList();
   }
 
@@ -1812,6 +1990,78 @@ class BahiApiClient {
     return DashboardSummary.fromJson(body);
   }
 
+  // ------------------------------------------------------------ voice (V1, D-057)
+
+  /// `POST /v1/voice/ticket` — signed. A 60-second, single-use ticket for one
+  /// push-to-talk utterance. 503 `VOICE_NOT_CONFIGURED` when the server has no
+  /// speech vendor; 429 when the shop's voice limit is reached.
+  Future<VoiceTicket> requestVoiceTicket({
+    required String accessToken,
+    required String languageCode,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/voice/ticket',
+      {'language_code': languageCode},
+      accessToken: accessToken,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return VoiceTicket.fromJson(body);
+  }
+
+  /// The WebSocket address for [ticket]: this client's origin with `ws`/`wss`.
+  /// `POST /v1/voice/interpret` (Voice V2): one transcript in, a PROPOSAL out.
+  /// Read-only on the server; the app reads it back and saves only on "Haan".
+  /// `POST /v1/voice/speak`: BahiSaathi's reply as WAV audio (base64), Sarvam Bulbul.
+  Future<String> speakAudio({required String accessToken, required String text, String language = 'hi-IN'}) async {
+    final body = await _postJson('/v1/voice/speak', {'text': text, 'language': language}, accessToken: accessToken);
+    final audio = body['audio_b64'];
+    if (audio is! String) throw const ApiProtocolException('no audio');
+    return audio;
+  }
+
+  /// `POST /v1/voice/fill`: fields for one form (CUSTOMER, ITEM, SALE). Read-only.
+  Future<Map<String, dynamic>> voiceFill({
+    required String accessToken,
+    required String transcript,
+    required String form,
+  }) =>
+      _postJson('/v1/voice/fill', {'transcript': transcript, 'form': form}, accessToken: accessToken);
+
+  /// `POST /v1/voice/scan`: a bill photo -> New Sale lines. Read-only.
+  Future<Map<String, dynamic>> scanBill({
+    required String accessToken,
+    required String imageB64,
+    required String mime,
+  }) =>
+      _postJson('/v1/voice/scan', {'image_b64': imageB64, 'mime': mime}, accessToken: accessToken);
+
+  Future<Map<String, dynamic>> interpretVoice({
+    required String accessToken,
+    required String transcript,
+    List<Map<String, String>> history = const [],
+    Map<String, dynamic>? pending,
+  }) =>
+      _postJson(
+        '/v1/voice/interpret',
+        {'transcript': transcript, 'history': history, 'pending': pending},
+        accessToken: accessToken,
+      );
+
+  /// The ticket itself goes in the `X-Voice-Ticket` header, never in the URL,
+  /// so no access or proxy log can record it.
+  Uri voiceStreamUri(VoiceTicket ticket) {
+    final base = Uri.parse(_baseUrl);
+    return base.replace(scheme: base.scheme == 'https' ? 'wss' : 'ws', path: ticket.streamPath);
+  }
+
+  /// The access token a WebSocket handshake should carry: the session's
+  /// current one when a session is attached (it may have been renewed).
+  Future<String> currentAccessToken(String fallback) async {
+    final source = tokenSource;
+    return source == null ? fallback : source.currentToken(fallback);
+  }
+
   Future<Map<String, dynamic>> _getJson(
     String path, {
     String? accessToken,
@@ -1848,11 +2098,19 @@ class BahiApiClient {
         'Content-Type': 'application/json',
         if (token != null) 'Authorization': 'Bearer $token',
         if (deviceKeyPair != null)
-          ...deviceKeyPair.signRequest(method: 'POST', path: path, body: bodyBytes),
+          ...deviceKeyPair.signRequest(
+            method: 'POST',
+            path: path,
+            body: bodyBytes,
+          ),
       };
       return _client.post(_uri(path), headers: headers, body: bodyBytes);
     });
-    return _decodeOrThrow(response, expectedStatus: expectedStatus, alsoAccept: alsoAccept);
+    return _decodeOrThrow(
+      response,
+      expectedStatus: expectedStatus,
+      alsoAccept: alsoAccept,
+    );
   }
 
   /// A list endpoint. The ledger collections return a bare JSON array, not an
@@ -1884,7 +2142,8 @@ class BahiApiClient {
     int? alsoAccept,
   }) {
     // 204 No Content (PIN set, device revoke): nothing to decode.
-    if (expectedStatus == 204 && response.statusCode == 204) return <String, dynamic>{};
+    if (expectedStatus == 204 && response.statusCode == 204)
+      return <String, dynamic>{};
     late final dynamic decoded;
     try {
       decoded = jsonDecode(response.body);
@@ -1894,7 +2153,8 @@ class BahiApiClient {
       );
     }
 
-    if (response.statusCode != expectedStatus && response.statusCode != alsoAccept) {
+    if (response.statusCode != expectedStatus &&
+        response.statusCode != alsoAccept) {
       if (decoded is Map<String, dynamic> && decoded['error'] is Map) {
         final error = decoded['error'] as Map<String, dynamic>;
         throw ApiException(

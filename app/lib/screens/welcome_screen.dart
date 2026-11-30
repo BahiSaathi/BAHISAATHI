@@ -49,13 +49,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
           child: Column(
             children: [
               const Spacer(flex: 2),
-              _Logo(),
+              const _Logo(),
               const SizedBox(height: BahiSpacing.lg),
               Text(
                 'BahiSaathi',
-                style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                  color: BahiColors.brand,
-                ),
+                style: Theme.of(context).textTheme.headlineLarge
+                    ?.copyWith(color: BahiColors.brand),
               ),
               const SizedBox(height: BahiSpacing.md),
               Text(
@@ -63,26 +62,27 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
-              const Spacer(flex: 3),
+              const Spacer(flex: 2),
               Text(
                 'भाषा चुनें · Choose your language',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.black54,
-                ),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: Colors.black54),
               ),
               const SizedBox(height: BahiSpacing.sm),
               Wrap(
                 spacing: BahiSpacing.sm,
                 alignment: WrapAlignment.center,
                 children: AppLanguage.values
-                    .map((lang) => _LanguageChip(
-                          language: lang,
-                          selected: lang == _selected,
-                          onSelected: () => setState(() => _selected = lang),
-                        ))
+                    .map(
+                      (lang) => _LanguageChip(
+                        language: lang,
+                        selected: lang == _selected,
+                        onSelected: () => setState(() => _selected = lang),
+                      ),
+                    )
                     .toList(),
               ),
-              const SizedBox(height: BahiSpacing.xl),
+              const SizedBox(height: BahiSpacing.lg),
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
@@ -135,9 +135,7 @@ class _LanguageChip extends StatelessWidget {
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: BorderSide(
-            color: selected ? BahiColors.brand : Colors.black12,
-          ),
+          side: BorderSide(color: selected ? BahiColors.brand : Colors.black12),
         ),
       ),
     );
@@ -145,24 +143,36 @@ class _LanguageChip extends StatelessWidget {
 }
 
 class _Logo extends StatelessWidget {
+  const _Logo();
+
   @override
   Widget build(BuildContext context) {
-    // A placeholder mark, not artwork. A real logo is a design asset to be
-    // supplied, not something to invent here.
     return Container(
-      width: 96,
-      height: 96,
+      width: 280,
+      height: 188,
       decoration: BoxDecoration(
-        color: BahiColors.brand,
-        borderRadius: BorderRadius.circular(24),
+        color: const Color(0xFF030806),
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: BahiColors.brand.withValues(alpha: 0.24)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x24187859),
+            blurRadius: 32,
+            offset: Offset(0, 14),
+          ),
+        ],
       ),
-      alignment: Alignment.center,
-      child: const Text(
-        'बही',
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: 32,
-          fontWeight: FontWeight.w700,
+      clipBehavior: Clip.antiAlias,
+      child: Image.asset(
+        'assets/brand/bahisaathi-logo.png',
+        fit: BoxFit.contain,
+        semanticLabel: 'BahiSaathi logo',
+        errorBuilder: (context, error, stackTrace) => const Center(
+          child: Icon(
+            Icons.menu_book_rounded,
+            size: 64,
+            color: BahiColors.brandTint,
+          ),
         ),
       ),
     );

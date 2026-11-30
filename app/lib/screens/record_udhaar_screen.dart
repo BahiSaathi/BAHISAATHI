@@ -143,7 +143,8 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
     // anything. Re-minting here would reopen exactly the duplicate-charge
     // hole this state exists to close, because an earlier attempt may have
     // committed on the server without the response ever arriving.
-    final pending = (existing != null &&
+    final pending =
+        (existing != null &&
             existing.matches(
               customerId: widget.customerId,
               amountPaise: paise,
@@ -192,6 +193,10 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
             : e.messageHi;
         _errorMessageEn = e.messageEn;
       });
+    } on PendingMoneyWriteRecovered<RecordTxnResult> {
+      widget.onSaved();
+    } on PendingMoneyWriteBlocked catch (e) {
+      setState(() => _errorMessageHi = e.messageHi);
     } on ApiProtocolException catch (e) {
       setState(() => _errorMessageHi = 'Server se baat nahi ho payi. ($e)');
     } catch (e) {
@@ -203,7 +208,8 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
       // payload, which the server replays instead of recording a second
       // transaction.
       setState(() {
-        _errorMessageHi = 'Network se baat nahi ho payi. Dobara Save dabayein — '
+        _errorMessageHi =
+            'Network se baat nahi ho payi. Dobara Save dabayein — '
             'yahi entry phir se jayegi, do baar nahi likhegi.';
         _errorMessageEn = '$e';
       });
@@ -236,7 +242,10 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
 
   List<Widget> _entryStep() {
     return [
-      Text('${widget.customerName} ke liye udhaar', style: Theme.of(context).textTheme.titleLarge),
+      Text(
+        '${widget.customerName} ke liye udhaar',
+        style: Theme.of(context).textTheme.titleLarge,
+      ),
       const SizedBox(height: BahiSpacing.md),
       TextField(
         controller: _amountController,
@@ -263,8 +272,9 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
     final amount = pending.amountPaise;
     final note = pending.note ?? '';
     final newBalance = widget.currentBalancePaise + amount;
-    final newBalanceLabel =
-        newBalance == 0 ? '' : (newBalance > 0 ? ' (aapko milega)' : ' (aapko dena hoga)');
+    final newBalanceLabel = newBalance == 0
+        ? ''
+        : (newBalance > 0 ? ' (aapko milega)' : ' (aapko dena hoga)');
 
     return [
       Card(
@@ -273,7 +283,10 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Yeh save hoga', style: Theme.of(context).textTheme.titleLarge),
+              Text(
+                'Yeh save hoga',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
               const SizedBox(height: BahiSpacing.sm),
               Text(
                 '₹${formatPaiseAsRupees(amount)} udhaar ${widget.customerName} ke liye jama hoga.',
@@ -281,12 +294,18 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
               ),
               if (note.isNotEmpty) ...[
                 const SizedBox(height: BahiSpacing.sm),
-                Text('Note: $note', style: const TextStyle(fontSize: 16, color: Colors.black54)),
+                Text(
+                  'Note: $note',
+                  style: const TextStyle(fontSize: 16, color: Colors.black54),
+                ),
               ],
               const SizedBox(height: BahiSpacing.sm),
               Text(
                 'Naya balance: ₹${formatPaiseAsRupees(newBalance.abs())}$newBalanceLabel',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
@@ -308,11 +327,17 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
   }
 
   List<Widget> _errorView() => [
-        const SizedBox(height: BahiSpacing.md),
-        Text(_errorMessageHi!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16)),
-        if (_errorMessageEn != null) ...[
-          const SizedBox(height: BahiSpacing.xs),
-          Text(_errorMessageEn!, style: const TextStyle(color: Colors.black54, fontSize: 13)),
-        ],
-      ];
+    const SizedBox(height: BahiSpacing.md),
+    Text(
+      _errorMessageHi!,
+      style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
+    ),
+    if (_errorMessageEn != null) ...[
+      const SizedBox(height: BahiSpacing.xs),
+      Text(
+        _errorMessageEn!,
+        style: const TextStyle(color: Colors.black54, fontSize: 13),
+      ),
+    ],
+  ];
 }

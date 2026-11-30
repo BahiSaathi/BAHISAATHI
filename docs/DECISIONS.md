@@ -4,7 +4,51 @@ Newest first. One entry per decision that would otherwise be re-litigated or sil
 
 Status values: **Proposed** (needs the project owner's approval), **Accepted**, **Superseded**.
 
+### D-061 Google-only app sign-in — **Accepted** (owner, 30 Nov 2026)
+- Remove phone OTP from the app's sign-in and signup. Users authenticate through Google;
+  the backend verifies Google's signed ID token and audience before granting the usual
+  device-bound, role-scoped session.
+- A Google account never grants access to an existing shop by itself. An existing owner
+  claims a legacy shop with its recovery code; an existing device can link an account
+  after a fresh PIN check; helpers are invited by their verified Google email by the owner.
+- New users may create their own shop after Google sign-in. Phone numbers are not required
+  for new accounts. Legacy OTP routes and phone-based provisioning remain test-only.
+- The owner will configure the Google OAuth client IDs for backend verification and the
+  Android app (including its signing fingerprints) before live sign-in can be tested.
+
+*Why:* SMS codes were not delivered to users and were tied to a small seeded set of
+numbers. Google OAuth gives users a self-service identity while preserving shop-level
+authorization and the existing device/PIN protections.
+
 ---
+
+## App UI refresh — 30 November 2026
+
+### D-060 Warm green visual system and supplied brand artwork — **Accepted** (owner, 30 Nov 2026)
+- The owner approved a visual refresh based on the supplied mobile references: warm cream
+  canvas, confident green actions, rounded white cards and fields, restrained elevation,
+  and clearer spacing.
+- Use the supplied BahiSaathi logo asset on the welcome screen. Keep business flows,
+  labels, permission checks, and read-back behavior unchanged during visual work.
+- No additional UI or font package is needed for this pass.
+
+---
+
+## Voice V1 — 30 November 2026
+
+### D-059 Voice V1 limits and dependency pin — **Accepted** (owner, 30 Nov 2026)
+- Hard cap each recording at **60 seconds**; audio beyond the cap is not forwarded.
+- Approve a **30-minute daily per-shop voice limit** (1,800 seconds), measured in
+  Asia/Kolkata shop time and enforced by the backend.
+- Pin `anyio` in the backend dependencies because the voice relay uses its cancellation
+  shielding directly.
+- Keep the empty `BAHI_SARVAM_API_KEY=` setting in `.env.example`; the real secret is
+  supplied only in the backend environment and is never committed.
+- Voice V1 is a transcript-only feature. It does not parse speech into a command or save
+  a financial record.
+
+The shop-level audio ceiling is approved; the broader paid-service budget (D2) remains
+open.
 
 ## F7 Security hardening — 30 November 2026
 
@@ -43,10 +87,9 @@ Status values: **Proposed** (needs the project owner's approval), **Accepted**, 
   tenant-isolation or grant failures — now only migration 0012's own refusals are 403,
   anything else is a logged 500; schema version reports `0012`; test "today" per call.
 - **Owner's decisions on the review (30 Nov 2026):**
-  - **Strict PIN.** Once an owner has a PIN, an OTP sign-in is no longer a PIN check (it
-    proves only that the phone receives the SMS, which anyone holding it can); before a
-    PIN exists it still is. Replacing a PIN needs the current one, counted towards the
-    same lockout as any wrong PIN.
+  - **Strict PIN.** A sign-in credential (now Google under D-061) is never a PIN check.
+    Replacing a PIN needs the current one, counted towards the same lockout as any wrong
+    PIN.
   - **Forgotten PIN: the recovery code.** The code shown at shop creation was never
     stored (the docstring said its hash was kept; nothing kept it). Migration `0012` adds
     `shop.recovery_salt` / `recovery_hash` (PBKDF2); new shops store theirs; existing
@@ -217,7 +260,7 @@ needed for safety and would be a DROP on hosted).
 `tests/test_isolation.py::test_cannot_delete_another_tenants_rows` now asserts the
 stronger property — the DELETE is refused outright — instead of "0 rows deleted".
 
-### D-053 F7 scope: owner's decisions on four points — **Accepted**, implementation awaiting go-ahead
+### D-053 F7 scope: owner's decisions on four points — **Accepted**, F7.5 implementation in progress
 - **Helper reads: "counter view"** (owner; settles D-024 and PERMISSIONS §3 proposal 3).
   A helper may read stock/items, search customers and see the balance of the one customer
   being served, see suppliers they buy from, and only their own entries of today (and
@@ -231,6 +274,20 @@ stronger property — the DELETE is refused outright — instead of "0 rows dele
 - **Pending money entries survive an app restart, on every money screen** (owner): sale,
   udhaar, payment in, purchase, Payment Out, expense — at most one pending entry each,
   stored encrypted on the device and re-sent with its original idempotency key.
+- **F7.5 pending-write implementation (local, 30 Nov 2026):** every money write stores its
+  exact request, timestamp and idempotency key in encrypted device storage before sending.
+  An uncertain response keeps that record. A retry in the same live attempt replays it;
+  after process restart, the next attempt of that type first replays the stored request and
+  then routes the replayed server result through the normal saved-entry flow (invoice or
+  ledger refresh); the newer form is never sent in that call. Editing a form cannot replace
+  an unresolved request with a new key. The record is bound to tenant, user and device;
+  identity mismatch or an invalid stored envelope blocks replay and retains the record. A
+  definite 4xx refusal clears it except ambiguous 408/425/429; network/protocol/5xx
+  uncertainty retains it. One pending request is kept per write type. Regression tests
+  cover same-key retry, restart replay, identity mismatch, malformed data and HTTP 408.
+  The existing explicit sign-out still clears all secure storage, including pending writes
+  and the device key. Independent review found no material blocker; recovery after explicit
+  sign-out remains outside this milestone.
 - **Reversals in F7: simple entries** (owner): expense, payment in, Payment Out, plain
   udhaar (no items) and opening balances; owner-only behind the PIN re-check; a new linked
   REVERSAL txn, never an edit. Itemised sales and purchases are reversed through returns

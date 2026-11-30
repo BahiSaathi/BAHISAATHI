@@ -57,8 +57,10 @@ int parseRupeesToPaise(String text) {
   return isNegative ? -value : value;
 }
 
-/// The server's `MAX_PAISE`: the largest PostgreSQL BIGINT.
-final BigInt _maxPaise = BigInt.parse('9223372036854775807');
+/// The server's `MAX_PAISE`: the largest PostgreSQL BIGINT. In a browser an int
+/// is exact only up to 2^53 - 1 (about ₹90 lakh crore), so the web build stops
+/// there rather than let a larger amount silently lose paise.
+final BigInt _maxPaise = BigInt.parse(identical(0, 0.0) ? '9007199254740991' : '9223372036854775807');
 
 /// Formats paise for display. Display only — never feed this back into a
 /// calculation. Mirrors `format_rupees` exactly: integer division and

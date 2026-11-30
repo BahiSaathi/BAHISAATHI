@@ -14,6 +14,15 @@ dependencies = [
   "argon2-cffi==23.1.0",
   "pyjwt==2.10.1",
   "cryptography==44.0.0",
+  # Voice V1 (D-057): the Sarvam realtime STT client. Already installed by
+  # uvicorn[standard]; pinned here because voice/sarvam.py imports it directly.
+  "websockets==17.4",
+  # Voice V1: routes_voice.py shields stream settlement with anyio. Starlette already
+  # depends on it; pinned to the installed version (owner approval, 30 Nov 2026).
+  "anyio==4.16.0",
+  # Voice V2 (Gemini, Sarvam TTS) and Google token checks call out with httpx at
+  # runtime; it was only a dev dependency before. Same pinned version.
+  "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]

@@ -1,6 +1,29 @@
 # BahiSaathi — Progress
 
-Updated: 29 November 2026
+Updated: 30 November 2026
+
+## Google-only sign-in — implementation in progress
+
+Owner approved D-061: app login/signup uses Google; SMS OTP is removed from the app.
+Backend verifies Google ID tokens against configured client IDs and issues existing
+device-bound sessions. New accounts can create a shop without a phone number; existing
+owners can claim legacy shops with their recovery code; helpers are invited by Google
+email. Legacy OTP and phone-based provisioning routes are test-only. Migration `0014`
+adds a minimal pre-auth Google subject/email blind-index table. Production sign-in still
+needs the owner's Google OAuth client IDs and Android signing fingerprints. Checks:
+backend offline suite **156 passed, 501 skipped**; `ruff check src tests` **All checks
+passed**; Flutter **218 tests passed**. The app analyzer reports existing style info
+items (no compile errors). Hosted database migration and live OAuth are not run.
+
+## UI polish — implemented locally
+
+The welcome page now uses the owner's supplied BahiSaathi logo; the shared theme uses a
+warmer cream canvas, green brand tint, softer card outlines, and subtle card elevation.
+The voice listening screen, business details form, and sale totals have been visually
+aligned with the supplied references. Web preview metadata now identifies BahiSaathi.
+No business behavior or money flow was changed. Verification: Flutter **220 tests passed**;
+`flutter analyze --no-pub` **No issues found**. The web preview is running locally at
+`http://localhost:54324` (Wasm build; HTTP 200 verified).
 
 ## Feature tracker (29 Nov 2026)
 
@@ -13,14 +36,63 @@ Updated: 29 November 2026
 | F4 Suppliers / purchases (D-050) | **Done, approved, on hosted (`0008`)** | `5974216` |
 | F5 Expenses (owner-only, D-051) | **Done, approved, independently reviewed, on hosted (`0009`)** | `3780bef` |
 | F6 Business details on the server (D-052) | **Done, approved, independently reviewed, on hosted (`0010`)** | `70b4a32` |
-| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 lost responses on every money screen incl. restarts, F7.5 posting-integrity triggers + simple reversals | **IN PROGRESS — F7.1 done (`0011` on hosted); F7.2 committed `e8954ed` (D-055); F7.3 offline limit committed `8c098eb` (D-056); F7.4 owner/helper access reviewed, awaiting commit approval (D-058, migration `0012` not on hosted); F7.5 lost responses, F7.6 integrity/reversals not started; voice V1 after F7.5 (D-057)** (one commit per step) | `ee006c3` (F7.1) |
+| F7 Security hardening (D-053) — F7.1 DB privileges (`0011`), F7.2 session refresh, F7.3 RBAC (counter view, DB-level role policies, PIN screens), F7.4 owner/helper access, F7.5 lost responses, F7.6 posting integrity + reversals | **IN PROGRESS — F7.1 on hosted; F7.2/F7.3 committed; F7.4 committed `6303811` (migration `0012` not on hosted); F7.5 durable pending writes implemented locally, independent review pending; F7.6 integrity/reversals not started** | `ee006c3` (F7.1) |
+| Voice V1 (D-057, D-059) | **Implemented locally on `6303811`; review fixes and regression tests added; awaiting DB-backed run and independent re-review; not committed or deployed** | — |
 | F8 Remaining bill types (Sale/Purchase Return, Estimate, Sale/Purchase Order, Delivery Challan — LOCAL-only now) | NOT STARTED | — |
 
 | Feature | Backend | Flutter | Database | Tests | Independent review |
 |---|---|---|---|---|---|
 | F5 | done | done | `0009` local dev, test DB **and hosted** | backend 442 + 1 skipped, Flutter 138, emulator run | **separate reviewer agent: no critical/high**; 7 medium/low fixed (D-051) |
 
-## Latest: F7.4 "Owner and helper access" — reviewed, awaiting commit approval
+## F7.5 pending money-write recovery — implemented locally, independently reviewed
+
+Each of the six money-write repository methods (sale, udhaar, payment-in, purchase,
+Payment Out, expense) now persists the full request, including the original idempotency
+key and device/business timestamps, to encrypted device storage before sending it. A
+successful response or definite 4xx refusal clears the record; a transport failure,
+protocol failure or server 5xx keeps it. The same live retry replays the same request.
+After process restart, the next attempted write of that type replays the stored request
+first and routes its server result through the regular invoice/ledger refresh flow; the
+newer form is not sent. Records are bound to tenant, user and device, and corrupt or
+cross-identity records are retained and blocked. Ambiguous HTTP 408/425/429 responses
+also retain the request. Per-type writes are serialized in the repository. No server
+schema or hosted database was changed.
+
+Verification: `flutter test --no-pub` **220 tests passed** (including same-key retries,
+changed-form protection, restart replay, identity mismatch, malformed data and HTTP 408).
+`flutter analyze --no-pub` reported **No issues found**. Independent re-review found no
+remaining material blocker; no commit was made. Explicit sign-out still clears pending
+records under the existing `clearAll()` policy; recovery after sign-out remains outside
+this milestone.
+
+## Latest: Voice V1 security review fixes — implemented locally, review pending
+
+Voice V1 is transcript-only: push-to-talk audio streams through the backend to Sarvam and
+the transcript appears on screen. It does not interpret commands or save business data.
+Migration `0013_voice_ticket` follows `0012_owner_only_rules`. Owner-approved limits are
+60 seconds per recording and 1,800 audio seconds per shop per Asia/Kolkata day (D-059).
+
+Review fixes now present: tickets require canonical base64url and are single-use by signed
+`jti`; microphone retry only requests permission; release during permission, cancellation
+or refusal during recorder startup and startup failure all stop/avoid microphone capture;
+stream frames and queues are bounded and reading stops after end; debug logs redact
+ticket/audio/transcript/customer details; partial vendor failures count sent audio; usage
+settles on the start day; only one active stream per device; vendor sockets close on
+startup failure; unexpected errors are shown neutrally. Voice endpoint permissions,
+`anyio` pin, `.env.example` placeholder, and honest tutorial copy are included.
+
+Verification in this workspace: backend offline suite **156 passed, 499 skipped**; backend
+Ruff **All checks passed**; Flutter full suite **213 tests passed** and `flutter analyze`
+reported **No issues found**. Backend adapter tests against a local stand-in: **11 passed**.
+One approved live Sarvam smoke test with a local 5.5-second synthetic clip returned a
+72-character transcript (first partial 2,250 ms; final 360 ms after release; 0 failures).
+This was a direct backend-adapter test, not a phone-to-database end-to-end test. The
+database-backed voice probes are among the skips:
+`BAHI_TEST_DATABASE_URL`, `BAHI_TEST_APP_DATABASE_URL`, and the independent
+`BAHI_ALLOW_TEST_DB_RESET=1` opt-in are not configured.
+Independent security re-review is still required. No commit or hosted migration was made.
+
+## F7.4 "Owner and helper access" — committed `6303811`, not on hosted
 
 Migration **`0012_owner_only_rules`** (local test DB; round-trip upgrade → downgrade →
 upgrade verified on a scratch DB: 7 restrictive policies + 3 triggers, then 0, then 7 + 3).

@@ -86,8 +86,10 @@ test-isolation:
 lint:
 	$(RUFF) check .
 
+# --ws-max-size: a voice audio frame is at most 16,000 bytes (500 ms of PCM16), so a
+# WebSocket message far bigger than that is refused by uvicorn before the app sees it.
 run:
-	PYTHONPATH=src $(PY) -m uvicorn bahisaathi.main:app --reload --port 8000
+	PYTHONPATH=src $(PY) -m uvicorn bahisaathi.main:app --reload --port 8000 --ws-max-size 65536
 
 # The app lives beside the backend, not inside it.
 app-test:

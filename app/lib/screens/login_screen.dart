@@ -1,17 +1,19 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:google_sign_in/google_sign_in.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_repository.dart';
+import '../core/google_web_button_stub.dart'
+    if (dart.library.js_interop) '../core/google_web_button_web.dart'
+    as google_web;
 import '../theme/app_theme.dart';
 import '../widgets/ui_kit.dart';
 
-/// Screen 2 of the approved plan: phone + OTP sign-in.
-///
-/// Calls the real `/v1/auth/otp/request` and `/v1/auth/otp/verify`. A code
-/// for a phone with no shop fails with the same OTP_INVALID the server
-/// gives for a wrong code (`auth/service.py`'s own enumeration-safety
-/// design) — this screen does not try to tell the two apart either, and
-/// instead offers "create a shop" as a visible alternative, not a hidden one.
+const _googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -19,214 +21,317 @@ class LoginScreen extends StatefulWidget {
     required this.onSignedIn,
     required this.onCreateShop,
     required this.onBack,
-    this.initialPhone,
   });
-
   final AuthRepository authRepository;
   final void Function(SignInResult result) onSignedIn;
-  final VoidCallback onCreateShop;
+  final void Function(String idToken) onCreateShop;
   final VoidCallback onBack;
-
-  /// Pre-fills the phone field — used right after shop creation, so the
-  /// owner is not asked to type the same number twice in one minute.
-  final String? initialPhone;
-
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
-enum _Step { phone, code }
-
 class _LoginScreenState extends State<LoginScreen> {
-  final _phoneController = TextEditingController();
-  final _codeController = TextEditingController();
-
-  _Step _step = _Step.phone;
   bool _busy = false;
-  String? _errorMessage;
-  String? _requestId;
-  bool? _deliveredToPhone;
-  String? _sender;
+  bool _webReady = false;
+  StreamSubscription<GoogleSignInAuthenticationEvent>? _googleEvents;
+  String? _error;
+
+  // Demo login (login ID + PIN), shown only where the server has it switched on.
+  bool _demo = false;
+  bool _demoSignUp = false;
+  final _loginId = TextEditingController();
+  final _pin = TextEditingController();
+  final _shopName = TextEditingController();
+  final _ownerName = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialPhone != null) {
-      _phoneController.text = widget.initialPhone!;
+    widget.authRepository.demoLoginEnabled().then((on) {
+      if (!mounted) return;
+      setState(() => _demo = on);
+      if (!on && kIsWeb) _initializeWebGoogle();
+    });
+  }
+
+  Future<void> _submitDemo() async {
+    final id = _loginId.text.trim().toLowerCase();
+    final pin = _pin.text.trim();
+    String? problem;
+    if (!RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(id)) {
+      problem = 'Login ID: 3-32 akshar — a-z, 0-9, _ ya . (jaise ramesh_kirana)';
+    } else if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
+      problem = 'PIN 4 se 6 ankon ka rakhein';
+    } else if (_demoSignUp && (_shopName.text.trim().isEmpty || _ownerName.text.trim().isEmpty)) {
+      problem = 'Dukaan ka naam aur apna naam bhariye';
+    }
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final session = await widget.authRepository.demoAuth(
+        loginId: id,
+        pin: pin,
+        shopName: _demoSignUp ? _shopName.text.trim() : null,
+        ownerName: _demoSignUp ? _ownerName.text.trim() : null,
+      );
+      if (mounted) widget.onSignedIn(session);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = switch (e.details['reason']) {
+            'login_taken' => 'Yeh Login ID pehle se liya hua hai. Doosra chuniye ya Sign in karein.',
+            _ => _demoSignUp ? e.messageHi : 'Login ID ya PIN galat hai. ${e.messageHi}',
+          });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Server se baat nahi ho payi.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _demoForm() {
+    const gap = SizedBox(height: BahiSpacing.sm + 4);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Sign in'), icon: Icon(Icons.login_rounded)),
+            ButtonSegment(value: true, label: Text('Nayi dukaan'), icon: Icon(Icons.storefront_rounded)),
+          ],
+          selected: {_demoSignUp},
+          onSelectionChanged: _busy
+              ? null
+              : (v) => setState(() {
+                    _demoSignUp = v.first;
+                    _error = null;
+                  }),
+        ),
+        const SizedBox(height: BahiSpacing.md),
+        if (_demoSignUp) ...[
+          TextField(
+            controller: _shopName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Dukaan ka naam', hintText: 'Jaise: Sharma Kirana'),
+          ),
+          gap,
+          TextField(
+            controller: _ownerName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Aapka naam'),
+          ),
+          gap,
+        ],
+        TextField(
+          controller: _loginId,
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: 'Login ID', hintText: 'jaise: sharma_kirana'),
+        ),
+        gap,
+        TextField(
+          controller: _pin,
+          obscureText: true,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(labelText: 'PIN (4-6 ank)', counterText: ''),
+          onSubmitted: (_) => _submitDemo(),
+        ),
+        const SizedBox(height: BahiSpacing.md),
+        ElevatedButton(
+          onPressed: _busy ? null : _submitDemo,
+          child: _busy
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(_demoSignUp ? 'Dukaan banayein' : 'Sign in'),
+        ),
+        const SizedBox(height: BahiSpacing.sm),
+        const Text(
+          'Demo mode: Google ya OTP ke bina. Yahan sirf demo data daalein.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: BahiColors.muted, fontSize: 13),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _initializeWebGoogle() async {
+    if (_googleWebClientId.isEmpty) {
+      setState(
+        () =>
+            _error = 'Browser sign-in ke liye web OAuth client ID missing hai.',
+      );
+      return;
+    }
+    try {
+      final google = GoogleSignIn.instance;
+      await google.initialize(clientId: _googleWebClientId);
+      _googleEvents = google.authenticationEvents.listen(
+        (event) {
+          if (event is GoogleSignInAuthenticationEventSignIn) {
+            final token = event.user.authentication.idToken;
+            if (token != null && token.isNotEmpty) _submitGoogleToken(token);
+          }
+        },
+        onError: (_) {
+          if (mounted) {
+            setState(() => _error = 'Google sign-in abhi kaam nahi kar raha.');
+          }
+        },
+      );
+      if (mounted) setState(() => _webReady = true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Google web OAuth setup check karein.');
+      }
     }
   }
 
   @override
   void dispose() {
-    _phoneController.dispose();
-    _codeController.dispose();
+    _googleEvents?.cancel();
+    _loginId.dispose();
+    _pin.dispose();
+    _shopName.dispose();
+    _ownerName.dispose();
     super.dispose();
   }
 
-  Future<void> _sendCode() async {
-    final digits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
-    if (digits.length != 10) {
-      setState(() => _errorMessage = '10 digit ka mobile number likhein');
-      return;
-    }
+  Future<void> _continueWithGoogle() async {
     setState(() {
       _busy = true;
-      _errorMessage = null;
+      _error = null;
     });
     try {
-      final result = await widget.authRepository.requestOtp(digits);
-      // A fresh request means any code the user typed for a previous one is
-      // now meaningless — left in place, it would be silently resubmitted
-      // against the new request_id and fail as "wrong code" even when typed
-      // correctly, with nothing on screen explaining why.
-      _codeController.clear();
-      setState(() {
-        _requestId = result.requestId;
-        _deliveredToPhone = result.deliveredToPhone;
-        _sender = result.sender;
-        _step = _Step.code;
-      });
+      final google = GoogleSignIn.instance;
+      await google.initialize(
+        serverClientId: _googleWebClientId.isEmpty ? null : _googleWebClientId,
+      );
+      if (!google.supportsAuthenticate()) {
+        throw StateError('Use the Google button for browser sign-in.');
+      }
+      final account = await google.authenticate();
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        throw StateError('Google did not return an ID token.');
+      }
+      await _submitGoogleToken(idToken, alreadyBusy: true);
     } on ApiException catch (e) {
-      setState(() => _errorMessage = e.messageHi);
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessage = 'Server se baat nahi ho payi. ($e)');
+      if (mounted) setState(() => _error = e.messageHi);
+    } on GoogleSignInException catch (e) {
+      if (mounted && e.code != GoogleSignInExceptionCode.canceled) {
+        setState(
+          () => _error = 'Google sign-in abhi taiyar nahi hai. Client ID setup check karein.',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Sign-in nahi ho paya. Internet aur Google setup check karein.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _verifyCode() async {
-    if (_codeController.text.trim().isEmpty) {
-      setState(() => _errorMessage = 'Code likhein');
-      return;
-    }
+  Future<void> _submitGoogleToken(
+    String idToken, {
+    bool alreadyBusy = false,
+  }) async {
+    if (!mounted || (_busy && !alreadyBusy)) return;
     setState(() {
       _busy = true;
-      _errorMessage = null;
+      _error = null;
     });
     try {
-      final digits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
-      final result = await widget.authRepository.verifyOtpAndSignIn(
-        requestId: _requestId!,
-        code: _codeController.text.trim(),
-        phone: digits,
-      );
-      widget.onSignedIn(result);
+      final session = await widget.authRepository.signInWithGoogle(idToken);
+      if (!mounted) return;
+      if (session == null) {
+        widget.onCreateShop(idToken);
+      } else {
+        widget.onSignedIn(session);
+      }
     } on ApiException catch (e) {
-      setState(() => _errorMessage = e.messageHi);
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessage = 'Server se baat nahi ho payi. ($e)');
+      if (mounted) setState(() => _error = e.messageHi);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Sign-in nahi ho paya. Backend aur OAuth setup check karein.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        leading: BahiBackButton(
-          busy: _busy,
-          onBack: _step == _Step.code
-              ? () => setState(() => _step = _Step.phone)
-              : widget.onBack,
-        ),
-        title: const Text('Sign In'),
-      ),
-      body: SingleChildScrollView(
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      leading: BahiBackButton(busy: _busy, onBack: widget.onBack),
+      title: const Text('Sign In'),
+    ),
+    body: Center(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(BahiSpacing.lg),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: _step == _Step.phone ? _phoneStep() : _codeStep(),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _phoneStep() {
-    return [
-      const SizedBox(height: BahiSpacing.lg),
-      Text(
-        'Apna mobile number likhein',
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _phoneController,
-        decoration: const InputDecoration(labelText: 'Mobile number', prefixText: '+91 '),
-        keyboardType: TextInputType.phone,
-        maxLength: 10,
-        autofocus: true,
-      ),
-      if (_errorMessage != null) ..._errorView(),
-      const SizedBox(height: BahiSpacing.lg),
-      ElevatedButton(
-        onPressed: _busy ? null : _sendCode,
-        child: _busy ? _spinner() : const Text('Code bhejein'),
-      ),
-      const SizedBox(height: BahiSpacing.md),
-      TextButton(
-        onPressed: widget.onCreateShop,
-        child: const Text('Nayi dukaan banayein'),
-      ),
-    ];
-  }
-
-  List<Widget> _codeStep() {
-    return [
-      const SizedBox(height: BahiSpacing.lg),
-      Text(
-        'Code likhein',
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
-      const SizedBox(height: BahiSpacing.sm),
-      Text(
-        '+91 ${_phoneController.text} par bheja gaya code likhein',
-        style: const TextStyle(fontSize: 16, color: Colors.black54),
-      ),
-      if (_deliveredToPhone == false) ...[
-        const SizedBox(height: BahiSpacing.sm),
-        Container(
-          padding: const EdgeInsets.all(BahiSpacing.sm),
-          decoration: BoxDecoration(
-            color: BahiColors.attention.withAlpha(30),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            'Yeh code SMS se nahi bheja gaya (dev mode: $_sender). '
-            'Server ke log mein dekhein.',
-            style: const TextStyle(fontSize: 14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(
+                Icons.account_circle_outlined,
+                size: 64,
+                color: BahiColors.brand,
+              ),
+              const SizedBox(height: BahiSpacing.md),
+              Text(
+                _demo ? 'Login ID aur PIN se aayiye' : 'Google account se sign in karein',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: BahiSpacing.sm),
+              if (!_demo)
+                const Text(
+                  'Pehli baar? Aap apni dukaan bana sakte hain. Existing dukaan ke liye owner invitation ya recovery code chahiye.',
+                  textAlign: TextAlign.center,
+                ),
+              if (_error != null) ...[
+                const SizedBox(height: BahiSpacing.md),
+                Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: BahiColors.moneyOut),
+                ),
+              ],
+              const SizedBox(height: BahiSpacing.lg),
+              if (_demo)
+                _demoForm()
+              else if (kIsWeb)
+                _webReady
+                    ? google_web.buildGoogleWebButton()
+                    : const Center(child: CircularProgressIndicator())
+              else
+                ElevatedButton.icon(
+                  onPressed: _busy ? null : _continueWithGoogle,
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.g_mobiledata),
+                  label: Text(_busy ? 'Connecting…' : 'Continue with Google'),
+                ),
+            ],
           ),
         ),
-      ],
-      const SizedBox(height: BahiSpacing.md),
-      TextField(
-        controller: _codeController,
-        decoration: const InputDecoration(labelText: 'Code'),
-        keyboardType: TextInputType.number,
-        maxLength: 8,
-        autofocus: true,
       ),
-      if (_errorMessage != null) ..._errorView(),
-      const SizedBox(height: BahiSpacing.lg),
-      ElevatedButton(
-        onPressed: _busy ? null : _verifyCode,
-        child: _busy ? _spinner() : const Text('Sign In'),
-      ),
-    ];
-  }
-
-  List<Widget> _errorView() => [
-        const SizedBox(height: BahiSpacing.md),
-        Text(
-          _errorMessage!,
-          style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
-        ),
-      ];
-
-  Widget _spinner() => const SizedBox(
-        width: 24,
-        height: 24,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      );
+    ),
+  );
 }

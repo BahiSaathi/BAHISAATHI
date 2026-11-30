@@ -23,8 +23,16 @@ const int kMilliPerUnit = 1000;
 const int kMaxQtyMilli = 999999999999999;
 
 /// The largest `qtyMilli * ratePaise` that can still be rounded without
-/// overflowing a 64-bit int.
-const int _maxProduct = 9223372036854775807 - kMilliPerUnit;
+/// overflowing an int: 64-bit on the phone; in a browser an int is exact only up
+/// to 2^53 - 1, so the web build refuses anything past that instead of rounding.
+final int _maxProduct = kMaxExactInt - kMilliPerUnit;
+
+/// True when compiled to JavaScript, where every number is a double.
+const bool kIntsAreDoubles = identical(0, 0.0);
+
+/// The largest int this platform holds exactly. Parsed, not written as a
+/// literal: the JavaScript compiler rejects a 64-bit literal outright.
+final int kMaxExactInt = kIntsAreDoubles ? 9007199254740991 : int.parse('9223372036854775807');
 
 /// Parses `"2"`, `"1.5"` or `"0.250"` into milli-units.
 ///

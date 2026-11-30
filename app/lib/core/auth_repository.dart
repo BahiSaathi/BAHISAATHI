@@ -12,11 +12,9 @@ import 'secure_storage.dart';
 const kRenewalTimeout = Duration(seconds: 20);
 
 class AuthRepository {
-  AuthRepository({
-    BahiApiClient? apiClient,
-    SecureStorage? secureStorage,
-  }) : _api = apiClient ?? BahiApiClient(),
-       _storage = secureStorage ?? SecureStorage();
+  AuthRepository({BahiApiClient? apiClient, SecureStorage? secureStorage})
+    : _api = apiClient ?? BahiApiClient(),
+      _storage = secureStorage ?? SecureStorage();
 
   final BahiApiClient _api;
   final SecureStorage _storage;
@@ -25,6 +23,100 @@ class AuthRepository {
   set tokenSource(AccessTokenSource? source) => _api.tokenSource = source;
 
   Future<OtpRequestResult> requestOtp(String phone) => _api.requestOtp(phone);
+
+  Future<bool> demoLoginEnabled() => _api.demoLoginEnabled();
+
+  /// Demo login: sign in, or (with [shopName]/[ownerName]) create a shop, with a
+  /// login ID + PIN. The session that comes back is the ordinary one.
+  Future<SignInResult> demoAuth({
+    required String loginId,
+    required String pin,
+    String? shopName,
+    String? ownerName,
+  }) async {
+    final pair = await _storage.loadOrCreateDeviceKeyPair();
+    final body = await _api.demoAuth(
+      signUp: shopName != null,
+      loginId: loginId,
+      pin: pin,
+      devicePublicKeyB64: pair.publicKeyDerBase64(),
+      shopName: shopName,
+      ownerName: ownerName,
+    );
+    final session = _signInResult(body);
+    await _saveSignIn(session);
+    return session;
+  }
+
+  Future<SignInResult?> signInWithGoogle(String idToken) async {
+    final pair = await _storage.loadOrCreateDeviceKeyPair();
+    final body = await _api.googleSignIn(
+      idToken: idToken,
+      devicePublicKeyB64: pair.publicKeyDerBase64(),
+    );
+    if (body['status'] == 'SIGNUP_REQUIRED') return null;
+    final session = _signInResult(body['session'] as Map<String, dynamic>);
+    await _saveSignIn(session);
+    return session;
+  }
+
+  Future<(SignInResult, String)> createGoogleShop({
+    required String idToken,
+    required String shopName,
+    required String ownerName,
+  }) async {
+    final pair = await _storage.loadOrCreateDeviceKeyPair();
+    final body = await _api.createGoogleShop(
+      idToken: idToken,
+      devicePublicKeyB64: pair.publicKeyDerBase64(),
+      shopName: shopName,
+      ownerName: ownerName,
+    );
+    final session = _signInResult(body['session'] as Map<String, dynamic>);
+    await _saveSignIn(session);
+    return (session, body['recovery_code'] as String);
+  }
+
+  Future<(SignInResult, String)> claimGoogleShop({
+    required String idToken,
+    required String phone,
+    required String recoveryCode,
+  }) async {
+    final pair = await _storage.loadOrCreateDeviceKeyPair();
+    final body = await _api.claimGoogleShop(
+      idToken: idToken,
+      devicePublicKeyB64: pair.publicKeyDerBase64(),
+      phone: phone,
+      recoveryCode: recoveryCode,
+    );
+    final session = _signInResult(body['session'] as Map<String, dynamic>);
+    await _saveSignIn(session);
+    return (session, body['recovery_code'] as String);
+  }
+
+  SignInResult _signInResult(Map<String, dynamic> body) => SignInResult(
+    accessToken: body['access_token'] as String,
+    refreshToken: body['refresh_token'] as String,
+    expiresInS: body['expires_in_s'] as int,
+    tenantId: body['tenant_id'] as String,
+    userId: body['user_id'] as String,
+    deviceId: body['device_id'] as String,
+    role: body['role'] as String,
+    seqPrefix: body['seq_prefix'] as String,
+    needsPinSetup: body['needs_pin_setup'] as bool,
+  );
+
+  Future<void> _saveSignIn(SignInResult r) => _storage.saveSession(
+    StoredSession(
+      accessToken: r.accessToken,
+      refreshToken: r.refreshToken,
+      tenantId: r.tenantId,
+      userId: r.userId,
+      deviceId: r.deviceId,
+      role: r.role,
+      seqPrefix: r.seqPrefix,
+    ),
+  );
 
   Future<CreateShopResult> createShop({
     required String shopName,
@@ -102,7 +194,9 @@ class AuthRepository {
     // Never create a key here: a session whose key is gone was signed out, and
     // a new key could only produce signatures the server rejects forever.
     final keyPair = await _storage.loadDeviceKeyPair();
-    if (keyPair == null) throw const SessionEndedException('device_key_missing');
+    if (keyPair == null) {
+      throw const SessionEndedException('device_key_missing');
+    }
     // Bounded, so a dropped response fails fast enough for one prompt retry to
     // land inside the server's 60 s lost-response grace (F7.2 review).
     final result = await _api

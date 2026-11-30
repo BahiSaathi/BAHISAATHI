@@ -21,14 +21,42 @@ const kBusinessTypes = [
 /// India's 28 states and 8 union territories — the same list the server
 /// accepts (`tenancy/profile.py INDIAN_STATES`).
 const kIndianStates = [
-  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa',
-  'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala',
-  'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland',
-  'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
-  'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
-  'Andaman and Nicobar Islands', 'Chandigarh',
-  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh',
-  'Lakshadweep', 'Puducherry',
+  'Andhra Pradesh',
+  'Arunachal Pradesh',
+  'Assam',
+  'Bihar',
+  'Chhattisgarh',
+  'Goa',
+  'Gujarat',
+  'Haryana',
+  'Himachal Pradesh',
+  'Jharkhand',
+  'Karnataka',
+  'Kerala',
+  'Madhya Pradesh',
+  'Maharashtra',
+  'Manipur',
+  'Meghalaya',
+  'Mizoram',
+  'Nagaland',
+  'Odisha',
+  'Punjab',
+  'Rajasthan',
+  'Sikkim',
+  'Tamil Nadu',
+  'Telangana',
+  'Tripura',
+  'Uttar Pradesh',
+  'Uttarakhand',
+  'West Bengal',
+  'Andaman and Nicobar Islands',
+  'Chandigarh',
+  'Dadra and Nagar Haveli and Daman and Diu',
+  'Delhi',
+  'Jammu and Kashmir',
+  'Ladakh',
+  'Lakshadweep',
+  'Puducherry',
 ];
 
 /// What the server's `details.field` means, said plainly.
@@ -113,8 +141,18 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
   bool _saving = false;
   int? _filledFromVersion;
 
-  List<TextEditingController> get _controllers =>
-      [_name, _owner, _phone1, _phone2, _email, _address, _city, _pin, _licence, _gstin];
+  List<TextEditingController> get _controllers => [
+    _name,
+    _owner,
+    _phone1,
+    _phone2,
+    _email,
+    _address,
+    _city,
+    _pin,
+    _licence,
+    _gstin,
+  ];
 
   @override
   void initState() {
@@ -165,18 +203,33 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
       isScrollControlled: true,
       builder: (sheet) => SafeArea(
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(sheet).size.height * 0.7),
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(sheet).size.height * 0.7,
+          ),
           child: ListView(
             shrinkWrap: true,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.sm),
-                child: Text(title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                padding: const EdgeInsets.fromLTRB(
+                  BahiSpacing.lg,
+                  0,
+                  BahiSpacing.lg,
+                  BahiSpacing.sm,
+                ),
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
               for (final option in options)
                 ListTile(
                   title: Text(option),
-                  trailing: option == current ? const Icon(Icons.check, color: BahiColors.brand) : null,
+                  trailing: option == current
+                      ? const Icon(Icons.check, color: BahiColors.brand)
+                      : null,
                   onTap: () => Navigator.pop(sheet, option),
                 ),
             ],
@@ -241,11 +294,15 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
       widget.profile.apply(saved);
       final messenger = ScaffoldMessenger.of(context);
       Navigator.maybePop(context);
-      messenger.showSnackBar(SnackBar(
-        content: Text(saved.version == before
-            ? 'Koi badlav nahi tha — details pehle jaise hain.'
-            : 'Business details save hue. Pichhle bill apni purani details hi dikhayenge.'),
-      ));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            saved.version == before
+                ? 'Koi badlav nahi tha — details pehle jaise hain.'
+                : 'Business details save hue. Pichhle bill apni purani details hi dikhayenge.',
+          ),
+        ),
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.code == 'STALE_VERSION') {
@@ -253,18 +310,28 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
         // theirs (the form refills from it) rather than overwrite it.
         await widget.profile.load(widget.ledgerRepository, widget.accessToken);
         if (mounted) {
-          setState(() => _error = 'Yeh details doosre phone se badli gayi thi — nayi details bhar di '
-              'gayi hain. Apna badlav dobara karke Save karein.');
+          setState(
+            () => _error =
+                'Yeh details doosre phone se badli gayi thi — nayi details bhar di '
+                'gayi hain. Apna badlav dobara karke Save karein.',
+          );
         }
         return;
       }
       // A service error names one `field`; a schema error lists `fields`.
       final fields = e.details['fields'];
-      final field = e.details['field'] ??
-          (fields is List && fields.isNotEmpty && fields.first is Map ? (fields.first as Map)['field'] : null);
+      final field =
+          e.details['field'] ??
+          (fields is List && fields.isNotEmpty && fields.first is Map
+              ? (fields.first as Map)['field']
+              : null);
       setState(() => _error = _fieldErrors[field] ?? e.messageHi);
     } catch (_) {
-      if (mounted) setState(() => _error = 'Network se baat nahi ho payi. Dobara Save dabayein.');
+      if (mounted) {
+        setState(
+          () => _error = 'Network se baat nahi ho payi. Dobara Save dabayein.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -273,7 +340,12 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
   Widget _chooser(String label, String? value, VoidCallback? onTap) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(BahiSpacing.md + 4, 14, BahiSpacing.md, 14),
+        padding: const EdgeInsets.fromLTRB(
+          BahiSpacing.md + 4,
+          14,
+          BahiSpacing.md,
+          14,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -292,12 +364,16 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
                   const SizedBox(height: 6),
                   Text(
                     value ?? 'Not chosen yet',
-                    style: TextStyle(fontSize: 18, color: value == null ? BahiColors.muted : BahiColors.ink),
+                    style: TextStyle(
+                      fontSize: 18,
+                      color: value == null ? BahiColors.muted : BahiColors.ink,
+                    ),
                   ),
                 ],
               ),
             ),
-            if (onTap != null) BahiPill(label: 'Choose', dense: true, onPressed: onTap),
+            if (onTap != null)
+              BahiPill(label: 'Choose', dense: true, onPressed: onTap),
           ],
         ),
       ),
@@ -309,19 +385,24 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
     const gap = SizedBox(height: BahiSpacing.sm + 4);
     final record = widget.profile.record;
     final editable = widget.isOwner && !_saving;
-    Widget field(String label, TextEditingController c,
-            {String? hint, TextInputType? keyboard, int? maxLength, int maxLines = 1}) =>
-        AbsorbPointer(
-          absorbing: !editable,
-          child: BahiLabeledField(
-            label: label,
-            controller: c,
-            hint: hint,
-            keyboardType: keyboard,
-            maxLength: maxLength,
-            maxLines: maxLines,
-          ),
-        );
+    Widget field(
+      String label,
+      TextEditingController c, {
+      String? hint,
+      TextInputType? keyboard,
+      int? maxLength,
+      int maxLines = 1,
+    }) => AbsorbPointer(
+      absorbing: !editable,
+      child: BahiLabeledField(
+        label: label,
+        controller: c,
+        hint: hint,
+        keyboardType: keyboard,
+        maxLength: maxLength,
+        maxLines: maxLines,
+      ),
+    );
 
     final Widget body;
     if (record == null) {
@@ -331,9 +412,15 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Business details load nahi hui.', style: TextStyle(fontSize: 17)),
+                  const Text(
+                    'Business details load nahi hui.',
+                    style: TextStyle(fontSize: 17),
+                  ),
                   TextButton(
-                    onPressed: () => widget.profile.load(widget.ledgerRepository, widget.accessToken),
+                    onPressed: () => widget.profile.load(
+                      widget.ledgerRepository,
+                      widget.accessToken,
+                    ),
                     child: const Text('Dobara koshish karein'),
                   ),
                 ],
@@ -342,13 +429,56 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
     } else {
       body = ListView(
         controller: widget.scrollController,
-        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.md),
+        padding: const EdgeInsets.fromLTRB(
+          BahiSpacing.lg,
+          0,
+          BahiSpacing.lg,
+          BahiSpacing.md,
+        ),
         children: [
-          const Text('Business details', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          const Text(
-            'Printed at the top of every invoice you send.',
-            style: TextStyle(fontSize: 16, color: BahiColors.muted),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(BahiSpacing.md),
+              child: Row(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: const BoxDecoration(
+                      color: BahiColors.brandTint,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.storefront_rounded,
+                      color: BahiColors.brand,
+                    ),
+                  ),
+                  const SizedBox(width: BahiSpacing.md),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Business details',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'Printed at the top of every invoice you send.',
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: BahiColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           if (!widget.isOwner) ...[
             const SizedBox(height: BahiSpacing.sm),
@@ -357,42 +487,96 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
               style: TextStyle(fontSize: 15, color: BahiColors.attention),
             ),
           ],
-          const SizedBox(height: BahiSpacing.lg),
+          const SizedBox(height: BahiSpacing.md),
           field('Business name', _name, maxLength: 120),
           gap,
           field('Owner name', _owner, hint: 'Optional', maxLength: 80),
           gap,
-          _chooser('Business type', _type, editable
-              ? () async {
-                  final picked = await _choose('Business type chunein', kBusinessTypes, _type);
-                  if (picked != null) setState(() => _type = picked);
-                }
-              : null),
+          _chooser(
+            'Business type',
+            _type,
+            editable
+                ? () async {
+                    final picked = await _choose(
+                      'Business type chunein',
+                      kBusinessTypes,
+                      _type,
+                    );
+                    if (picked != null) setState(() => _type = picked);
+                  }
+                : null,
+          ),
           gap,
-          field('Phone number 1', _phone1, hint: '10-digit mobile', keyboard: TextInputType.phone, maxLength: 10),
+          field(
+            'Phone number 1',
+            _phone1,
+            hint: '10-digit mobile',
+            keyboard: TextInputType.phone,
+            maxLength: 10,
+          ),
           gap,
-          field('Phone number 2', _phone2, hint: '10-digit mobile', keyboard: TextInputType.phone, maxLength: 10),
+          field(
+            'Phone number 2',
+            _phone2,
+            hint: '10-digit mobile',
+            keyboard: TextInputType.phone,
+            maxLength: 10,
+          ),
           gap,
-          field('Email ID', _email,
-              hint: 'name@example.com', keyboard: TextInputType.emailAddress, maxLength: 120),
+          field(
+            'Email ID',
+            _email,
+            hint: 'name@example.com',
+            keyboard: TextInputType.emailAddress,
+            maxLength: 120,
+          ),
           gap,
-          field('Address', _address, hint: 'Shop number, street, area', maxLines: 2, maxLength: 200),
+          field(
+            'Address',
+            _address,
+            hint: 'Shop number, street, area',
+            maxLines: 2,
+            maxLength: 200,
+          ),
           gap,
           field('City', _city, maxLength: 60),
           gap,
-          _chooser('State', _state, editable
-              ? () async {
-                  final picked = await _choose('Rajya chunein', kIndianStates, _state);
-                  if (picked != null) setState(() => _state = picked);
-                }
-              : null),
+          _chooser(
+            'State',
+            _state,
+            editable
+                ? () async {
+                    final picked = await _choose(
+                      'Rajya chunein',
+                      kIndianStates,
+                      _state,
+                    );
+                    if (picked != null) setState(() => _state = picked);
+                  }
+                : null,
+          ),
           gap,
-          field('PIN code', _pin, hint: '6 digits', keyboard: TextInputType.number, maxLength: 6),
+          field(
+            'PIN code',
+            _pin,
+            hint: '6 digits',
+            keyboard: TextInputType.number,
+            maxLength: 6,
+          ),
           gap,
-          field('Shop license number', _licence,
-              hint: 'Drug, FSSAI or trade license — printed on invoices', maxLength: 60),
+          field(
+            'Shop license number',
+            _licence,
+            hint: 'Drug, FSSAI or trade license — printed on invoices',
+            maxLength: 60,
+          ),
           gap,
-          field('GSTIN', _gstin, hint: 'Optional — 15-character GST number', maxLength: 15),
+          field(
+            'GSTIN',
+            _gstin,
+            hint: 'Optional — 15-character GST number',
+            maxLength: 15,
+          ),
           const SizedBox(height: BahiSpacing.sm),
           const Text(
             'Server par save hota hai. Badalne par naye bills nayi details dikhayenge — '
@@ -404,13 +588,20 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
     }
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: Column(
         children: [
           Expanded(child: body),
           if (widget.isOwner && record != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.md),
+              padding: const EdgeInsets.fromLTRB(
+                BahiSpacing.lg,
+                0,
+                BahiSpacing.lg,
+                BahiSpacing.md,
+              ),
               child: SafeArea(
                 top: false,
                 child: Column(
@@ -421,11 +612,25 @@ class _BusinessDetailsFormState extends State<BusinessDetailsForm> {
                     if (_error != null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: BahiSpacing.sm),
-                        child: Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16)),
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(
+                            color: BahiColors.moneyOut,
+                            fontSize: 16,
+                          ),
+                        ),
                       ),
                     _saving
-                        ? const Center(heightFactor: 1.5, child: CircularProgressIndicator())
-                        : BahiPill(label: 'Save', style: BahiPillStyle.filled, expand: true, onPressed: _save),
+                        ? const Center(
+                            heightFactor: 1.5,
+                            child: CircularProgressIndicator(),
+                          )
+                        : BahiPill(
+                            label: 'Save',
+                            style: BahiPillStyle.filled,
+                            expand: true,
+                            onPressed: _save,
+                          ),
                   ],
                 ),
               ),

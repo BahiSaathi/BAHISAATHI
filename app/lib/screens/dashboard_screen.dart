@@ -40,7 +40,11 @@ class DashboardScreen extends StatefulWidget {
     required this.onItems,
     required this.onHelp,
     this.isOwner = true,
+    this.onScanBill,
   });
+
+  /// Bill scan: opens New Sale and asks for a photo of the bill.
+  final VoidCallback? onScanBill;
 
   /// A helper's Home has no shop totals, no dues list and no Sale Report
   /// (counter view, D-053); those calls are not even made.
@@ -249,7 +253,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       floatingActionButton: BahiActionRow(
         circleIcon: Icons.photo_camera_outlined,
         circleTooltip: 'Bill scan karein',
-        onCircle: () => showComingSoon(context, 'Bill scan karna'),
+        onCircle: widget.onScanBill ?? () => showComingSoon(context, 'Bill scan karna'),
         pillIcon: Icons.mic_none_rounded,
         pillLabel: 'Add New Sale',
         onPill: widget.onAddNewSale,

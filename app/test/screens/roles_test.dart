@@ -247,7 +247,7 @@ void main() {
             return pin == '4321'
                 ? _json({'ok': true, 'access_token': 'pin-token', 'expires_in_s': 900}, 200)
                 : _error('PIN_INVALID', 401);
-          case '/v1/users':
+          case '/v1/users/google-invite':
             addCalls++;
             signedUsers.add(r.headers.containsKey('X-Device-Assertion'));
             return r.headers['Authorization'] == 'Bearer pin-token'
@@ -273,7 +273,7 @@ void main() {
       await tester.tap(find.text('Helper jodein'));
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextField, 'Naam'), 'Suresh');
-      await tester.enterText(find.widgetWithText(TextField, 'Mobile number'), '9876543210');
+      await tester.enterText(find.widgetWithText(TextField, 'Google email'), 'suresh@example.com');
       await tester.tap(find.text('Aage'));
       await tester.pumpAndSettle();
       expect(find.text('Yeh helper judega'), findsOneWidget, reason: 'read-back before saving');
@@ -293,7 +293,7 @@ void main() {
       expect(addCalls, 2, reason: 'refused once for the PIN, then retried exactly once');
       expect(signedUsers, everyElement(isTrue), reason: 'adding a helper is device-signed (F7.4)');
       expect(tokens.current, 'pin-token');
-      expect(find.textContaining('Suresh jud gaye'), findsOneWidget);
+      expect(find.textContaining('Suresh ko Google account invite mil gaya'), findsOneWidget);
     });
 
     testWidgets('no PIN yet: the dialog creates one, then checks it', (tester) async {

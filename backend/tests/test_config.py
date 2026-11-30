@@ -24,7 +24,8 @@ def _settings(**overrides: object) -> Settings:
         "environment": "production",
         "jwt_secret": "a-real-looking-random-secret-value-abc123xyz987",
         "blind_index_key_b64": _REAL_BLIND_INDEX_KEY,
-        "otp_sender": "msg91",
+        "google_client_ids": "test-client.apps.googleusercontent.com",
+        "google_client_id": "",
     }
     defaults.update(overrides)
     return Settings(**defaults)
@@ -62,6 +63,15 @@ class TestLooksLikeUnfilledPlaceholder:
 
 
 class TestAssertProductionSafe:
+    def test_singular_google_client_id_environment_name_is_supported(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("BAHI_GOOGLE_CLIENT_IDS", raising=False)
+        monkeypatch.setenv("BAHI_GOOGLE_CLIENT_ID", "web-client.apps.googleusercontent.com")
+        assert Settings(_env_file=None).google_client_id_set == frozenset(
+            {"web-client.apps.googleusercontent.com"}
+        )
+
     def test_fully_configured_production_settings_pass(self) -> None:
         _settings().assert_production_safe()  # must not raise
 
@@ -99,15 +109,15 @@ class TestAssertProductionSafe:
         with pytest.raises(RuntimeError, match="BAHI_BLIND_INDEX_KEY_B64"):
             _settings(blind_index_key_b64=dev_key).assert_production_safe()
 
-    def test_console_otp_sender_is_refused_in_production(self) -> None:
-        with pytest.raises(RuntimeError, match="BAHI_OTP_SENDER"):
-            _settings(otp_sender="console").assert_production_safe()
+    def test_google_client_ids_required_in_production(self) -> None:
+        with pytest.raises(RuntimeError, match="BAHI_GOOGLE_CLIENT_IDS"):
+            _settings(google_client_ids="").assert_production_safe()
 
     def test_multiple_problems_are_all_reported_together(self) -> None:
         with pytest.raises(RuntimeError) as exc_info:
             _settings(
-                jwt_secret="YOUR_GENERATED_JWT_SECRET", otp_sender="console"
+                jwt_secret="YOUR_GENERATED_JWT_SECRET", google_client_ids=""
             ).assert_production_safe()
         message = str(exc_info.value)
         assert "BAHI_JWT_SECRET" in message
-        assert "BAHI_OTP_SENDER" in message
+        assert "BAHI_GOOGLE_CLIENT_IDS" in message

@@ -38,7 +38,7 @@ abstract final class BahiColors {
 
   /// The brand color. Used for primary actions and the app's own chrome, never
   /// for money meaning — so it can't be confused with "in" or "out".
-  static const Color brand = Color(0xFF0D5C63);
+  static const Color brand = Color(0xFF187A59);
 
   static const Color surface = Color(0xFFFAFAF8);
   static const Color surfaceDark = Color(0xFF121412);
@@ -47,18 +47,18 @@ abstract final class BahiColors {
   // meaning, so they never compete with moneyIn / moneyOut.
 
   /// The warm page background every tab and pushed screen sits on.
-  static const Color canvas = Color(0xFFF5F2EC);
+  static const Color canvas = Color(0xFFF7F4ED);
 
   /// Cards, sheets and fields — always on top of [canvas].
   static const Color card = Colors.white;
-  static const Color cardBorder = Color(0xFFE8E3DA);
+  static const Color cardBorder = Color(0xFFE9E5DC);
 
   /// Primary text, and the quieter secondary text under it.
   static const Color ink = Color(0xFF26231F);
   static const Color muted = Color(0xFF7A746B);
 
   /// The brand at low strength: tonal buttons, chips, icon tiles.
-  static const Color brandTint = Color(0xFFE3F0F0);
+  static const Color brandTint = Color(0xFFE2F3EC);
 }
 
 /// The app's one theme. Light only for now — the shops this is built for work
@@ -104,18 +104,14 @@ ThemeData buildBahiTheme() {
       style: ElevatedButton.styleFrom(
         minimumSize: const Size.fromHeight(kMinTouchTarget),
         textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size.fromHeight(kMinTouchTarget),
         textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -123,11 +119,11 @@ ThemeData buildBahiTheme() {
       fillColor: Colors.white,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         borderSide: BorderSide(color: colorScheme.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         borderSide: BorderSide(color: colorScheme.primary, width: 2),
       ),
       labelStyle: const TextStyle(fontSize: 16),
@@ -146,7 +142,8 @@ ThemeData buildBahiTheme() {
     ),
     cardTheme: CardThemeData(
       color: BahiColors.card,
-      elevation: 0,
+      elevation: 1,
+      shadowColor: const Color(0x14000000),
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
@@ -168,13 +165,19 @@ ThemeData buildBahiTheme() {
       labelTextStyle: WidgetStateProperty.resolveWith(
         (states) => TextStyle(
           fontSize: 13,
-          fontWeight: states.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
-          color: states.contains(WidgetState.selected) ? BahiColors.brand : BahiColors.muted,
+          fontWeight: states.contains(WidgetState.selected)
+              ? FontWeight.w700
+              : FontWeight.w500,
+          color: states.contains(WidgetState.selected)
+              ? BahiColors.brand
+              : BahiColors.muted,
         ),
       ),
       iconTheme: WidgetStateProperty.resolveWith(
         (states) => IconThemeData(
-          color: states.contains(WidgetState.selected) ? BahiColors.brand : BahiColors.muted,
+          color: states.contains(WidgetState.selected)
+              ? BahiColors.brand
+              : BahiColors.muted,
         ),
       ),
     ),

@@ -6,8 +6,9 @@ import '../core/business_profile_store.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
+import '../core/voice/voice_controller.dart';
+import '../core/voice/voice_io.dart';
 import '../screens/add_customer_screen.dart';
-import '../screens/bill_processing_screen.dart';
 import '../screens/bills_tab.dart';
 import '../screens/business_details_screen.dart';
 import '../screens/customer_ledger_screen.dart';
@@ -29,9 +30,11 @@ import '../screens/record_udhaar_screen.dart';
 import '../screens/sale_report_screen.dart';
 import '../screens/team_screen.dart';
 import '../screens/voice_bill_intro_screen.dart';
+import '../screens/voice_chat_screen.dart';
 import '../screens/voice_recording_screen.dart';
 import 'create_bill_sheet.dart';
 import 'pin_check.dart';
+import 'voice_command_panel.dart';
 import 'ui_kit.dart';
 
 /// The app's persistent chrome after sign-in: a bottom [NavigationBar] with
@@ -83,6 +86,9 @@ class _AppShellState extends State<AppShell> {
   final ValueNotifier<int> _dataVersion = ValueNotifier(0);
 
   bool _tutorialSeen = false;
+
+  /// Voice V2: one conversation memory for the whole signed-in session.
+  final VoiceConversation _conversation = VoiceConversation();
 
   /// From the signed-in session: what a helper is shown (the counter view,
   /// F7.4) and which owner-only actions are labelled. Presentation only: the
@@ -249,11 +255,12 @@ class _AppShellState extends State<AppShell> {
 
   // ---------------------------------------------------------------- sales
 
-  Widget _newSale({bool voiceFallbackNote = false}) {
+  Widget _newSale({bool voiceFallbackNote = false, bool startWithScan = false}) {
     return NewSaleScreen(
       ledgerRepository: widget.ledgerRepository,
       accessToken: widget.accessToken,
       voiceFallbackNote: voiceFallbackNote,
+      startWithScan: startWithScan,
       onDataChanged: _changed,
       onSaved: (entry) {
         _changed();
@@ -281,31 +288,56 @@ class _AppShellState extends State<AppShell> {
         onBack: _pop,
       ));
 
+  /// Voice V1 (D-057): push-to-talk with a live transcript. It only hears —
+  /// after a transcript the way on is the manual form, empty, with the note
+  /// that voice did not fill it.
   void _openVoice() {
-    _push(VoiceRecordingScreen(
-      onCancel: _pop,
-      onType: () => _replace(_newSale()),
-      onDone: () => _replace(BillProcessingScreen(
-        onFinished: () => _replace(_newSale(voiceFallbackNote: true)),
-      )),
-      onWatchDemo: () => showBillTutorialSheet(
-        context,
-        onStartVoice: () {},
-        onType: () => _replace(_newSale()),
-      ),
+    final microphone = DeviceMicrophone();
+    final controller = VoiceController(
+      requestTicket: (languageCode) =>
+          widget.ledgerRepository.requestVoiceTicket(widget.accessToken, languageCode: languageCode),
+      openSocket: (ticket) async {
+        final (uri, headers) = await widget.ledgerRepository.voiceStreamTarget(widget.accessToken, ticket);
+        return connectVoiceSocket(uri, headers);
+      },
+      recorder: microphone,
+      permissions: microphone,
+    );
+    _push(VoiceChatScreen(
+      controller: controller,
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      conversation: _conversation,
+      onClose: _pop,
+      onSaved: _changed,
+      onNavigate: _voiceNavigate,
+      onSpeak: speakText,
     ));
+  }
+
+  /// Voice V2: a command that asks to go somewhere ("Ramesh ka khata dikhao",
+  /// "Items kholo").
+  void _voiceNavigate(VoiceNavigation target) {
+    _popToRoot();
+    const tabs = {'HOME': 0, 'PARTIES': 1, 'BILLS': 2, 'ITEMS': 3, 'MORE': 4};
+    switch (target.screen) {
+      case 'KHATA' when target.customerId != null:
+        _openCustomerLedger(CustomerSummary(
+          id: target.customerId!,
+          name: target.customerName ?? '',
+          phone: null,
+          balancePaise: null,
+        ));
+      case 'DAYBOOK':
+        _openDaybook();
+      default:
+        _tab.value = tabs[target.screen] ?? 0;
+    }
   }
 
   /// "Add New Sale": the tutorial sheet the first time in a session, then
   /// straight to the voice screen, as in the reference.
-  void _addNewSale() {
-    if (_tutorialSeen) {
-      _openVoice();
-      return;
-    }
-    _tutorialSeen = true;
-    _showTutorial();
-  }
+  void _addNewSale() => _openVoice(); // Voice V2: straight to the mic (help stays in More)
 
   void _showTutorial() {
     showBillTutorialSheet(context, onStartVoice: _openVoice, onType: () => _push(_newSale()));
@@ -315,7 +347,7 @@ class _AppShellState extends State<AppShell> {
     final kind = await showCreateBillSheet(context, isOwner: _isOwner.value);
     if (kind == null || !mounted) return;
     if (kind == kScanBillsChoice) {
-      showComingSoon(context, 'Bill scan karke record karna');
+      _push(_newSale(startWithScan: true));
       return;
     }
     if (kind == 'SALE') {
@@ -447,6 +479,7 @@ class _AppShellState extends State<AppShell> {
         valueListenable: _isOwner,
         builder: (context, isOwner, _) => DashboardScreen(
           isOwner: isOwner,
+          onScanBill: () => _push(_newSale(startWithScan: true)),
           authRepository: widget.authRepository,
           ledgerRepository: widget.ledgerRepository,
           accessToken: widget.accessToken,

@@ -31,14 +31,15 @@ from sqlalchemy.orm import Session
 
 from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction, Decision
-from bahisaathi.auth.models import OtpRequest, PhoneDirectory
+from bahisaathi.auth.google import GoogleClaims
+from bahisaathi.auth.models import GoogleIdentity, OtpRequest, PhoneDirectory
 from bahisaathi.auth.otp import OtpSenderPort
 from bahisaathi.config import Settings, get_settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
 from bahisaathi.db.base import SCHEMA, utcnow
-from bahisaathi.db.session import set_tenant
+from bahisaathi.db.session import set_role, set_tenant
 from bahisaathi.tenancy.models import (
     AppUser,
     Device,
@@ -51,8 +52,12 @@ from bahisaathi.tenancy.models import (
 
 __all__ = [
     "REFRESH_TTL_DAYS",
+    "GoogleSignInResult",
     "OtpRequested",
     "SignInResult",
+    "google_sign_in",
+    "issue_google_session",
+    "link_google_identity",
     "refresh_tokens",
     "request_otp",
     "revoke_device",
@@ -120,6 +125,12 @@ class SignInResult:
     role: str
     seq_prefix: str
     needs_pin_setup: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GoogleSignInResult:
+    session: SignInResult | None
+    signup_required: bool
 
 
 def _hash_token(raw: str) -> bytes:
@@ -338,6 +349,266 @@ def verify_otp(
         seq_prefix=device.seq_prefix,
         needs_pin_setup=user.pin_hash is None,
     )
+
+
+# ------------------------------------------------------ Google sign-in
+
+
+def _email_bidx(claims: GoogleClaims, settings: Settings) -> bytes:
+    email = claims.normalised_email
+    if "@" not in email or len(email) > 320:
+        raise AppError(ErrorCode.GOOGLE_TOKEN_INVALID)
+    return security.blind_index(email, settings.blind_index_key)
+
+
+def link_google_identity(
+    session: Session,
+    settings: Settings,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    claims: GoogleClaims,
+) -> None:
+    """Link a verified Google account to exactly one existing app user."""
+    bidx = _email_bidx(claims, settings)
+    by_sub = session.execute(
+        select(GoogleIdentity).where(GoogleIdentity.google_sub == claims.sub).with_for_update()
+    ).scalar_one_or_none()
+    if by_sub is not None:
+        if by_sub.tenant_id != tenant_id or by_sub.user_id != user_id:
+            raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
+        return
+
+    by_email = session.execute(
+        select(GoogleIdentity).where(GoogleIdentity.email_bidx == bidx).with_for_update()
+    ).scalar_one_or_none()
+    if by_email is not None:
+        if by_email.tenant_id != tenant_id or by_email.user_id != user_id:
+            raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
+        if by_email.google_sub not in (None, claims.sub):
+            raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
+        by_email.google_sub = claims.sub
+    else:
+        session.add(
+            GoogleIdentity(
+                id=uuid7(),
+                google_sub=claims.sub,
+                email_bidx=bidx,
+                tenant_id=tenant_id,
+                user_id=user_id,
+            )
+        )
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=AuditAction.GOOGLE_ACCOUNT_LINKED,
+        actor_user_id=user_id,
+        target_type="app_user",
+        target_id=str(user_id),
+    )
+    session.flush()
+
+
+def issue_google_session(
+    session: Session,
+    settings: Settings,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    device_public_key_der: bytes,
+    device_kind: str,
+    device_info: dict[str, str | None],
+    action: str = AuditAction.GOOGLE_SIGN_IN,
+) -> SignInResult:
+    """Bind the device and issue the normal app session for a Google identity (or,
+    with `action=DEMO_SIGN_IN`, a demo login ID already checked against its PIN)."""
+    set_tenant(session, tenant_id)
+    user = session.get(AppUser, (tenant_id, user_id))
+    if user is None or user.status != UserStatus.ACTIVE:
+        raise AppError(ErrorCode.AUTH_INVALID)
+    set_role(session, user.role)
+    security.load_device_public_key(device_public_key_der)
+    device = _bind_device(
+        session,
+        tenant_id=tenant_id,
+        user=user,
+        public_key_der=device_public_key_der,
+        device_info=device_info,
+        kind=device_kind,
+    )
+    access, refresh_raw = _issue_token_pair(
+        session,
+        settings,
+        tenant_id=tenant_id,
+        user=user,
+        device=device,
+        reauth_at=(
+            int(utcnow().timestamp())
+            if device.kind == DeviceKind.PERSONAL and user.pin_hash is None
+            else None
+        ),
+        family_id=uuid7(),
+        generation=1,
+    )
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        action=action,
+        actor_user_id=user.id,
+        actor_device_id=device.id,
+        target_type="device",
+        target_id=str(device.id),
+        detail={"device_kind": device.kind},
+    )
+    return SignInResult(
+        access_token=access,
+        refresh_token=refresh_raw,
+        tenant_id=tenant_id,
+        user_id=user.id,
+        device_id=device.id,
+        role=user.role,
+        seq_prefix=device.seq_prefix,
+        needs_pin_setup=user.pin_hash is None,
+    )
+
+
+def google_sign_in(
+    session: Session,
+    settings: Settings,
+    *,
+    claims: GoogleClaims,
+    device_public_key_der: bytes,
+    device_kind: str,
+    device_info: dict[str, str | None],
+) -> GoogleSignInResult:
+    """Sign in a linked user or bind an owner-created email invitation.
+
+    An unknown verified Google account gets no shop token. It may only proceed through
+    the separate create-shop flow, which creates a new tenant owned by that identity.
+    """
+    row = session.execute(
+        select(GoogleIdentity)
+        .where(GoogleIdentity.google_sub == claims.sub)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if row is None:
+        bidx = _email_bidx(claims, settings)
+        row = session.execute(
+            select(GoogleIdentity)
+            .where(GoogleIdentity.email_bidx == bidx)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if row is None:
+            return GoogleSignInResult(session=None, signup_required=True)
+        if row.google_sub not in (None, claims.sub):
+            raise AppError(ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED)
+        row.google_sub = claims.sub
+        session.flush()
+    result = issue_google_session(
+        session,
+        settings,
+        tenant_id=row.tenant_id,
+        user_id=row.user_id,
+        device_public_key_der=device_public_key_der,
+        device_kind=device_kind,
+        device_info=device_info,
+    )
+    return GoogleSignInResult(session=result, signup_required=False)
+
+
+def claim_google_owner(
+    session: Session,
+    settings: Settings,
+    *,
+    claims: GoogleClaims,
+    phone: str,
+    recovery_code: str,
+    device_public_key_der: bytes,
+    device_kind: str,
+    device_info: dict[str, str | None],
+) -> tuple[SignInResult, str]:
+    """Claim a legacy owner account with its recovery code, then rotate that code."""
+    try:
+        phone_bidx = security.blind_index(
+            security.normalise_phone(phone), settings.blind_index_key
+        )
+    except ValueError:
+        raise AppError(ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED) from None
+    directory = session.execute(
+        select(PhoneDirectory).where(PhoneDirectory.phone_bidx == phone_bidx)
+    ).scalar_one_or_none()
+    if directory is None:
+        raise AppError(ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED)
+    set_tenant(session, directory.tenant_id)
+    user = session.get(
+        AppUser, (directory.tenant_id, directory.user_id), with_for_update=True
+    )
+    shop = session.get(Shop, directory.tenant_id, with_for_update=True)
+    if (
+        user is None
+        or user.role != Role.OWNER
+        or user.status != UserStatus.ACTIVE
+        or shop is None
+        or shop.recovery_hash is None
+        or shop.recovery_salt is None
+    ):
+        raise AppError(ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED)
+    set_role(session, Role.OWNER)
+
+    now = utcnow()
+    if user.recovery_locked_until is not None:
+        if user.recovery_locked_until > now:
+            raise AppError(
+                ErrorCode.PIN_LOCKED,
+                details={"reason": "recovery_locked", "retry_after_s": max(
+                    0, int((user.recovery_locked_until - now).total_seconds())
+                )},
+            )
+        user.recovery_locked_until = None
+        user.recovery_fail_count = 0
+    if not security.verify_recovery_code(
+        recovery_code, shop.recovery_salt, shop.recovery_hash
+    ):
+        user.recovery_fail_count += 1
+        if user.recovery_fail_count >= settings.recovery_max_attempts:
+            user.recovery_locked_until = now + dt.timedelta(
+                seconds=settings.recovery_lockout_duration_s
+            )
+        session.flush()
+        audit.record(
+            session,
+            tenant_id=directory.tenant_id,
+            action=AuditAction.PIN_FAILED,
+            decision=Decision.DENY,
+            deny_reason="recovery_code_mismatch",
+            actor_user_id=user.id,
+        )
+        _persist_then_fail(session, AppError(ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED))
+
+    link_google_identity(
+        session,
+        settings,
+        tenant_id=directory.tenant_id,
+        user_id=user.id,
+        claims=claims,
+    )
+    user.recovery_fail_count = 0
+    user.recovery_locked_until = None
+    from bahisaathi.tenancy.service import set_recovery_code
+
+    replacement_code = security.generate_recovery_code()
+    set_recovery_code(shop, replacement_code)
+    session.flush()
+    result = issue_google_session(
+        session,
+        settings,
+        tenant_id=directory.tenant_id,
+        user_id=user.id,
+        device_public_key_der=device_public_key_der,
+        device_kind=device_kind,
+        device_info=device_info,
+    )
+    return result, replacement_code
 
 
 # --------------------------------------------------------------- devices

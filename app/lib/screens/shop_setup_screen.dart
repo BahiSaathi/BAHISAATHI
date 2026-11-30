@@ -15,14 +15,16 @@ class ShopSetupScreen extends StatefulWidget {
   const ShopSetupScreen({
     super.key,
     required this.authRepository,
+    required this.googleIdToken,
     required this.onShopCreated,
     required this.onBack,
   });
 
   final AuthRepository authRepository;
+  final String googleIdToken;
 
   /// Called once the shop exists, with the phone that should now sign in.
-  final void Function(String ownerPhone) onShopCreated;
+  final void Function(SignInResult result) onShopCreated;
   final VoidCallback onBack;
 
   @override
@@ -33,17 +35,21 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
   final _formKey = GlobalKey<FormState>();
   final _shopNameController = TextEditingController();
   final _ownerNameController = TextEditingController();
-  final _phoneController = TextEditingController();
+  final _legacyPhoneController = TextEditingController();
+  final _recoveryCodeController = TextEditingController();
 
   bool _submitting = false;
   String? _errorMessage;
   String? _recoveryCode;
+  SignInResult? _createdSession;
+  bool _claimExisting = false;
 
   @override
   void dispose() {
     _shopNameController.dispose();
     _ownerNameController.dispose();
-    _phoneController.dispose();
+    _legacyPhoneController.dispose();
+    _recoveryCodeController.dispose();
     super.dispose();
   }
 
@@ -54,18 +60,25 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
       _errorMessage = null;
     });
     try {
-      final result = await widget.authRepository.createShop(
-        shopName: _shopNameController.text.trim(),
-        ownerPhone: _phoneController.text.trim(),
-        ownerName: _ownerNameController.text.trim(),
-      );
-      setState(() => _recoveryCode = result.recoveryCode);
+      final result = _claimExisting
+          ? await widget.authRepository.claimGoogleShop(
+              idToken: widget.googleIdToken,
+              phone: _legacyPhoneController.text.trim(),
+              recoveryCode: _recoveryCodeController.text.trim(),
+            )
+          : await widget.authRepository.createGoogleShop(
+              idToken: widget.googleIdToken,
+              shopName: _shopNameController.text.trim(),
+              ownerName: _ownerNameController.text.trim(),
+            );
+      setState(() {
+        _recoveryCode = result.$2;
+        _createdSession = result.$1;
+      });
     } on ApiException catch (e) {
       setState(() => _errorMessage = e.messageHi);
     } on ApiProtocolException catch (e) {
-      setState(
-        () => _errorMessage = 'Server se baat nahi ho payi. ($e)',
-      );
+      setState(() => _errorMessage = 'Server se baat nahi ho payi. ($e)');
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -76,14 +89,18 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
     if (_recoveryCode != null) {
       return _RecoveryCodeView(
         recoveryCode: _recoveryCode!,
-        onContinue: () => widget.onShopCreated(_phoneController.text.trim()),
+        onContinue: () => widget.onShopCreated(_createdSession!),
       );
     }
 
     return Scaffold(
       appBar: AppBar(
         leading: BahiBackButton(busy: _submitting, onBack: widget.onBack),
-        title: const Text('Apni dukaan banayein'),
+        title: Text(
+          _claimExisting
+              ? 'Purani dukaan claim karein'
+              : 'Apni dukaan banayein',
+        ),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(BahiSpacing.lg),
@@ -92,37 +109,57 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextFormField(
-                controller: _shopNameController,
-                decoration: const InputDecoration(labelText: 'Dukaan ka naam'),
-                textCapitalization: TextCapitalization.words,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Dukaan ka naam likhein' : null,
-              ),
-              const SizedBox(height: BahiSpacing.md),
-              TextFormField(
-                controller: _ownerNameController,
-                decoration: const InputDecoration(labelText: 'Aapka naam'),
-                textCapitalization: TextCapitalization.words,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Apna naam likhein' : null,
-              ),
-              const SizedBox(height: BahiSpacing.md),
-              TextFormField(
-                controller: _phoneController,
-                decoration: const InputDecoration(
-                  labelText: 'Mobile number',
-                  prefixText: '+91 ',
+              if (_claimExisting) ...[
+                TextFormField(
+                  controller: _legacyPhoneController,
+                  decoration: const InputDecoration(
+                    labelText: 'Purane account ka mobile number',
+                  ),
+                  keyboardType: TextInputType.phone,
+                  validator: (v) => (v == null || v.trim().length < 10)
+                      ? 'Mobile number likhein'
+                      : null,
                 ),
-                keyboardType: TextInputType.phone,
-                maxLength: 10,
-                validator: _validatePhone,
-              ),
+                const SizedBox(height: BahiSpacing.md),
+                TextFormField(
+                  controller: _recoveryCodeController,
+                  decoration: const InputDecoration(
+                    labelText: 'Dukaan recovery code',
+                  ),
+                  validator: (v) => (v == null || v.trim().length < 16)
+                      ? 'Recovery code likhein'
+                      : null,
+                ),
+              ] else ...[
+                TextFormField(
+                  controller: _shopNameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Dukaan ka naam',
+                  ),
+                  textCapitalization: TextCapitalization.words,
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? 'Dukaan ka naam likhein'
+                      : null,
+                ),
+                const SizedBox(height: BahiSpacing.md),
+                TextFormField(
+                  controller: _ownerNameController,
+                  decoration: const InputDecoration(labelText: 'Aapka naam'),
+                  textCapitalization: TextCapitalization.words,
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? 'Apna naam likhein'
+                      : null,
+                ),
+              ],
+              const SizedBox(height: BahiSpacing.md),
               if (_errorMessage != null) ...[
                 const SizedBox(height: BahiSpacing.md),
                 Text(
                   _errorMessage!,
-                  style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
+                  style: const TextStyle(
+                    color: BahiColors.moneyOut,
+                    fontSize: 16,
+                  ),
                 ),
               ],
               const SizedBox(height: BahiSpacing.lg),
@@ -136,6 +173,16 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
                       )
                     : const Text('Dukaan banayein'),
               ),
+              TextButton(
+                onPressed: _submitting
+                    ? null
+                    : () => setState(() => _claimExisting = !_claimExisting),
+                child: Text(
+                  _claimExisting
+                      ? 'Nayi dukaan banayein'
+                      : 'Meri pehle se dukaan hai',
+                ),
+              ),
             ],
           ),
         ),
@@ -144,17 +191,14 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
   }
 }
 
-String? _validatePhone(String? value) {
-  final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
-  if (digits.length != 10) return '10 digit ka mobile number likhein';
-  return null;
-}
-
 /// Shown exactly once. The server keeps only a hash of this code — there is
 /// no later screen that can show it again, so the warning here is literal,
 /// not decorative copy.
 class _RecoveryCodeView extends StatelessWidget {
-  const _RecoveryCodeView({required this.recoveryCode, required this.onContinue});
+  const _RecoveryCodeView({
+    required this.recoveryCode,
+    required this.onContinue,
+  });
 
   final String recoveryCode;
   final VoidCallback onContinue;

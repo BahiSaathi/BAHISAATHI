@@ -16,11 +16,13 @@ from sqlalchemy.exc import DBAPIError
 
 from bahisaathi.api import (
     routes_auth,
+    routes_demo,
     routes_expenses,
     routes_inventory,
     routes_ledger,
     routes_purchasing,
     routes_shop,
+    routes_voice,
 )
 from bahisaathi.config import get_settings
 from bahisaathi.core.errors import AppError, ErrorCode
@@ -31,6 +33,10 @@ logging.basicConfig(
     format='{"level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}',
 )
 logger = logging.getLogger("bahisaathi")
+# The websockets library logs handshakes (headers) and every frame (voice audio) at DEBUG.
+# Pinned to WARNING so a verbose log configuration can never write audio, a ticket or a
+# vendor key (Voice V1 review M-2; the vendor client also has its own muted logger).
+logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -56,6 +62,8 @@ app.include_router(routes_ledger.router)
 app.include_router(routes_inventory.router)
 app.include_router(routes_purchasing.router)
 app.include_router(routes_expenses.router)
+app.include_router(routes_voice.router)
+app.include_router(routes_demo.router)
 
 
 @app.exception_handler(AppError)
@@ -182,4 +190,4 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0012_owner_only_rules"}
+    return {"status": "ready", "schema_version": "0013_voice_ticket"}

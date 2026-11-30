@@ -5,6 +5,11 @@
          APK (the actual shippable artifact) cannot make a single HTTP
          request to the backend. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Voice V1 (D-057): push-to-talk. The microphone is on only while the
+         mic button is held; audio streams to the backend and is not stored
+         (CLAUDE.md rule 12). record_android also declares this; it is stated
+         here so the app's own manifest says what it asks for. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 
     <!-- android:networkSecurityConfig below is a DEVELOPMENT AFFORDANCE: it
          permits cleartext HTTP to the two dev loopback hosts (10.0.2.2,

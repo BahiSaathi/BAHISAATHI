@@ -65,7 +65,8 @@ class StoredSession {
 
 class SecureStorage {
   SecureStorage({KeyValueStore? store})
-      : _store = store ?? const _FlutterSecureKeyValueStore(FlutterSecureStorage());
+    : _store =
+          store ?? const _FlutterSecureKeyValueStore(FlutterSecureStorage());
 
   final KeyValueStore _store;
 
@@ -77,12 +78,21 @@ class SecureStorage {
   static const _kDeviceId = 'bahi.device_id';
   static const _kRole = 'bahi.role';
   static const _kSeqPrefix = 'bahi.seq_prefix';
+  static const _pendingMoneyPrefix = 'bahi.pending_money.';
+
+  Future<String?> readPendingMoneyWrite(String kind) =>
+      _store.read('$_pendingMoneyPrefix$kind');
+
+  Future<void> savePendingMoneyWrite(String kind, String json) =>
+      _store.write('$_pendingMoneyPrefix$kind', json);
+
+  Future<void> clearPendingMoneyWrite(String kind) =>
+      _store.delete('$_pendingMoneyPrefix$kind');
 
   /// The device's private key scalar, generated once per install and reused
   /// on every later sign-in. `null` means this install has never generated
   /// one yet.
-  Future<String?> readDevicePrivateScalar() =>
-      _store.read(_kPrivateScalar);
+  Future<String?> readDevicePrivateScalar() => _store.read(_kPrivateScalar);
 
   Future<void> saveDevicePrivateScalar(String hex) =>
       _store.write(_kPrivateScalar, hex);
@@ -160,7 +170,15 @@ class SecureStorage {
   /// phone stay. Used when the server requires a fresh OTP sign-in (offline
   /// limit, F7.3): the same phone signs back in as the same device.
   Future<void> clearSession() async {
-    for (final key in const [_kAccessToken, _kRefreshToken, _kTenantId, _kUserId, _kDeviceId, _kRole, _kSeqPrefix]) {
+    for (final key in const [
+      _kAccessToken,
+      _kRefreshToken,
+      _kTenantId,
+      _kUserId,
+      _kDeviceId,
+      _kRole,
+      _kSeqPrefix,
+    ]) {
       await _store.delete(key);
     }
   }

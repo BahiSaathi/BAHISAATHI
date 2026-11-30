@@ -6,7 +6,7 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # A relative env_file is resolved against the current working directory, which is
@@ -39,7 +39,7 @@ def _looks_like_unfilled_placeholder(value: str) -> bool:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="BAHI_", env_file=_ENV_FILE, extra="ignore"
+        env_prefix="BAHI_", env_file=_ENV_FILE, extra="ignore", populate_by_name=True
     )
 
     environment: str = "dev"  # dev | test | production
@@ -78,8 +78,54 @@ class Settings(BaseSettings):
     # project constraints forbid.
     otp_sender: str = "console"
 
+    # Google OAuth client IDs accepted by the backend. The mobile app sends Google's
+    # signed ID token; the backend validates its signature and audience before looking
+    # up a shop. Client IDs are public identifiers, never client secrets.
+    google_client_ids: str = ""
+    google_client_id: str = ""
+
     max_offline_days: int = 14
     reauth_window_s: int = 300
+
+    # ---- Voice V1 (D-057): push-to-talk speech-to-text through this backend.
+    # The vendor key lives only here, in the server's environment (rule 11). SecretStr
+    # keeps it out of reprs, tracebacks and logs; only the Sarvam adapter reads it, to
+    # send it to the vendor. Empty means voice is not configured, and the ticket
+    # endpoint then says so (VOICE_NOT_CONFIGURED) instead of pretending (rule 10).
+    sarvam_api_key: SecretStr = SecretStr("")
+    # Voice V2 (prototype): Gemini turns a transcript into a PROPOSED typed command; it
+    # never writes or computes money (rule 1). Key server-side only, sent in a header.
+    gemini_api_key: SecretStr = SecretStr("")
+    # Spoken replies: Sarvam Bulbul. Uses the Sarvam key unless a separate one is set.
+    sarvam_tts_api_key: SecretStr = SecretStr("")
+    sarvam_tts_model: str = "bulbul:v3"
+    sarvam_tts_speaker: str = ""
+    # Fast, non-thinking models first (measured 30 Nov 2026: flash-lite-latest ~2 s);
+    # the next is tried only if one is unavailable.
+    gemini_models: str = "gemini-flash-lite-latest,gemini-3.1-flash-lite,gemini-3.8-flash"
+    sarvam_stt_url: str = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
+    sarvam_stt_model: str = "saaras:v4"
+    # "balanced" is the vendor default; "fast" lowers partial latency at some cost in
+    # accuracy. See docs/VOICE.md for what was measured.
+    sarvam_stream_type: str = "balanced"
+    voice_ticket_ttl_s: int = 60
+    # Hard cap per recording -- 60 s, owner decision of 30 Nov 2026 (raised from the 15 s
+    # in ARCHITECTURE section 5). Audio past it is never forwarded or billed.
+    voice_max_utterance_s: int = 60
+    # Wall-clock time a stream may stay open beyond its audio cap, so a client that
+    # stops sending cannot hold a vendor connection open.
+    voice_stream_grace_s: float = 10.0
+    # Per shop: streams started in any rolling 60 seconds.
+    voice_streams_per_minute: int = 12
+    # Per shop per Asia/Kolkata day, in seconds of audio -- the cost ceiling. 1800 s is
+    # the owner's approved budget (30 Nov 2026).
+    voice_daily_seconds_cap: int = 1800
+    voice_vendor_connect_timeout_s: float = 5.0
+    # How long to wait for the final transcript after the user releases the button.
+    voice_final_timeout_s: float = 10.0
+    # Hackathon/demo only: sign up and sign in with a login ID + PIN, no Google and no
+    # SMS. Off unless set; refused outright in production (assert_production_safe).
+    demo_login: bool = False
 
     @field_validator("environment")
     @classmethod
@@ -95,11 +141,21 @@ class Settings(BaseSettings):
             raise ValueError("blind_index_key must be at least 32 bytes")
         return key
 
+    @property
+    def google_client_id_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip()
+            for item in f"{self.google_client_ids},{self.google_client_id}".split(",")
+            if item.strip()
+        )
+
     def assert_production_safe(self) -> None:
         """Fail fast rather than run production on development secrets."""
         if self.environment != "production":
             return
         problems: list[str] = []
+        if self.demo_login:
+            problems.append("BAHI_DEMO_LOGIN must not be enabled in production")
         if _looks_like_unfilled_placeholder(self.jwt_secret):
             problems.append(
                 "BAHI_JWT_SECRET is still a development or unfilled template value"
@@ -110,10 +166,8 @@ class Settings(BaseSettings):
             )
         elif b"dev-only" in base64.b64decode(self.blind_index_key_b64):
             problems.append("BAHI_BLIND_INDEX_KEY_B64 is still the development value")
-        if self.otp_sender == "console":
-            problems.append(
-                "BAHI_OTP_SENDER=console delivers no SMS; configure a real provider"
-            )
+        if not self.google_client_id_set:
+            problems.append("BAHI_GOOGLE_CLIENT_IDS is required for Google sign-in")
         if problems:
             raise RuntimeError("unsafe production configuration: " + "; ".join(problems))
 

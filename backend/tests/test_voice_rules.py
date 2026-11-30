@@ -1,0 +1,97 @@
+"""Basic voice mode (no AI key): spoken commands -> typed commands.
+
+Offline, no database. The amounts matter most: a misheard multiplier ("5 sau" read as
+100) would propose the wrong udhaar. Proposals are still read back before saving, but
+the parser must not be the thing that gets them wrong.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from bahisaathi.voice.rules import understand, understand_form
+
+
+@pytest.mark.parametrize(
+    ("said", "amount"),
+    [
+        ("5 sau rupees Ramesh ko udhar", "500"),
+        ("Ramesh ko paanch sau udhaar", "500"),
+        ("Ramesh ko do hazaar udhaar", "2000"),
+        ("Ramesh ko do hazaar paanch sau udhaar", "2500"),
+        ("Ramesh ko 1,500 rupaye udhaar", "1500"),
+        ("Ramesh ko ₹750 udhar", "750"),
+        ("Ramesh ko 250.50 rupees udhaar", "250.50"),
+        ("Ramesh ko ek lakh udhaar", "100000"),
+        ("Ramesh ko das rupaye udhaar", "10"),
+    ],
+)
+def test_udhaar_amounts(said: str, amount: str) -> None:
+    cmd = understand(said)
+    assert cmd["intent"] == "UDHAAR"
+    assert cmd["amount"] == amount
+    assert cmd["customer_name"] == "Ramesh"
+
+
+@pytest.mark.parametrize(
+    ("said", "amount", "method"),
+    [
+        ("Ramesh se 200 rupees mile", "200", "CASH"),
+        ("Ramesh se sau rupaye mile", "100", "CASH"),
+        ("Suresh ne 300 UPI se diye", "300", "DIGITAL"),
+    ],
+)
+def test_payments(said: str, amount: str, method: str) -> None:
+    cmd = understand(said)
+    assert (cmd["intent"], cmd["amount"], cmd["method"]) == ("PAYMENT", amount, method)
+
+
+def test_quantity_is_never_a_price() -> None:
+    # "1 packet Maggi" must stay a quantity, not become a ₹1 price for the line before.
+    cmd = understand_form("SALE", "Ramesh 2 kg chawal 1 packet Maggi")
+    assert cmd["customer_name"] == "Ramesh"
+    assert [(ln["name"], ln["qty"], ln["unit"], ln["price"]) for ln in cmd["lines"]] == [
+        ("Chawal", "2", "kg", None),
+        ("Maggi", "1", "packet", None),
+    ]
+
+
+def test_price_only_with_a_money_word() -> None:
+    cmd = understand("Ramesh ka 2 kg chawal 50 rupees kilo ka bill banao")
+    assert cmd["intent"] == "SALE"
+    assert cmd["lines"] == [{"name": "Chawal", "qty": "2", "unit": "kg", "price": "50"}]
+
+
+def test_spoken_fractions() -> None:
+    cmd = understand_form("SALE", "dedh kilo aata aur do packet maggi")
+    assert [(ln["qty"], ln["unit"]) for ln in cmd["lines"]] == [("1.5", "kg"), ("2", "packet")]
+
+
+def test_customer_form() -> None:
+    cmd = understand_form("CUSTOMER", "naam Suresh Kumar number 98765 43210")
+    assert (cmd["customer_name"], cmd["phone"]) == ("Suresh Kumar", "9876543210")
+
+
+def test_item_form() -> None:
+    cmd = understand_form("ITEM", "basmati rice 110 rupees per kg 25 kg stock")
+    assert (cmd["item_name"], cmd["price"], cmd["unit"], cmd["stock"]) == (
+        "Basmati Rice", "110", "kg", "25")
+    cmd = understand_form("ITEM", "Parle G biscuit ₹10")
+    assert (cmd["item_name"], cmd["price"], cmd["unit"]) == ("Parle G Biscuit", "10", None)
+
+
+@pytest.mark.parametrize(
+    ("said", "intent"),
+    [
+        ("naya customer Suresh Kumar", "ADD_CUSTOMER"),
+        ("Suresh Kumar ko customer add karo", "ADD_CUSTOMER"),
+        ("Maggi item add karo 15 rupees", "ADD_ITEM"),
+        ("Ramesh ka balance", "ASK_BALANCE"),
+        ("aaj ka profit batao", "BLOCKED"),
+        ("haan kar do", "YES"),
+        ("nahi sirf bill", "NO"),
+        ("hello", "UNKNOWN"),
+    ],
+)
+def test_intents(said: str, intent: str) -> None:
+    assert understand(said)["intent"] == intent

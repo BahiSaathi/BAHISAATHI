@@ -25,6 +25,8 @@ EXPECTED = {
     "txn": RO, "ledger_line": RO, "sale": RO, "sale_line": RO, "payment": RO,
     "stock_movement": RO, "purchase": RO, "purchase_line": RO, "supplier_payment": RO,
     "expense": RO, "shop_profile": RO, "audit_log": RO, "change_log": RO,
+    # Voice usage (0013): START and SETTLE rows, appended, never rewritten.
+    "voice_usage": RO,
     # Never updated by any code since 0011.
     "customer": RO, "supplier": RO, "expense_category": RO, "phone_directory": RO,
     "assertion_nonce": RO,
@@ -32,12 +34,13 @@ EXPECTED = {
     "sync_envelope": RO,
     # Updated: PIN state, device binding, OTP attempts, token rotation, the shop name,
     # item edits and weighted-average cost.
-    "app_user": RW, "device": RW, "otp_request": RW, "refresh_token": RW, "shop": RW,
+    "app_user": RW, "device": RW, "otp_request": RW, "google_identity": RW,
+    "refresh_token": RW, "shop": RW,
     "product": RW, "product_cost_state": RW,
 }
 
 NO_DELETE = ("app_user", "assertion_nonce", "customer", "device", "otp_request",
-             "phone_directory", "refresh_token", "shop", "sync_envelope")
+             "google_identity", "phone_directory", "refresh_token", "shop", "sync_envelope")
 NO_UPDATE = ("customer", "supplier", "expense_category", "phone_directory", "assertion_nonce",
              "sync_envelope")
 

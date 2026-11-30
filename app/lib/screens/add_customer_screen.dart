@@ -6,6 +6,7 @@ import '../core/money.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bahi_preview_card.dart';
 import '../widgets/ui_kit.dart';
+import '../widgets/voice_fill_sheet.dart';
 
 enum _BalanceDirection { youllGet, youllGive }
 
@@ -94,6 +95,22 @@ class AddCustomerScreen extends StatefulWidget {
 class _AddCustomerScreenState extends State<AddCustomerScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
+
+  /// Voice V2: speak the name (and number); the fields fill, the shopkeeper saves.
+  Future<void> _speak() async {
+    final f = await showVoiceFill(
+      context,
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      form: 'CUSTOMER',
+      example: 'Ramesh Kumar, 98765 43210',
+    );
+    if (f == null || !mounted) return;
+    setState(() {
+      if (f['name'] is String) _nameController.text = f['name'] as String;
+      if (f['phone'] is String) _phoneController.text = f['phone'] as String;
+    });
+  }
   final _phoneController = TextEditingController();
   final _balanceController = TextEditingController();
 
@@ -273,7 +290,7 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
         secondary: OutlinedButton(
           onPressed: preview
               ? () => setState(() => _step = _Step.entry)
-              : () => showComingSoon(context, 'Bolkar customer jodna'),
+              : _speak,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [

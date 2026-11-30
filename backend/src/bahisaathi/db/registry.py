@@ -17,6 +17,7 @@ from bahisaathi.ledger import models as ledger_models
 from bahisaathi.purchasing import models as purchasing_models
 from bahisaathi.sync import models as sync_models
 from bahisaathi.tenancy import models as tenancy_models
+from bahisaathi.voice import models as voice_models
 
 __all__ = ["ALL_MODEL_MODULES", "Base"]
 
@@ -29,4 +30,5 @@ ALL_MODEL_MODULES = (
     inventory_models,
     purchasing_models,
     expenses_models,
+    voice_models,
 )

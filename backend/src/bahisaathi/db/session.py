@@ -185,7 +185,7 @@ def system_session() -> Iterator[Session]:
 
     With no `app.tenant_id`, `current_setting(..., true)` is NULL and every RLS policy
     evaluates false, so this session sees nothing in any tenant-scoped table. It can
-    only reach the two deliberately exempt tables (`phone_directory`, `otp_request`).
+    only reach the deliberately exempt pre-authentication identity directories.
     That is the intended behaviour, and `tests/test_isolation.py` asserts it.
     """
     session = _maker(app_engine())()

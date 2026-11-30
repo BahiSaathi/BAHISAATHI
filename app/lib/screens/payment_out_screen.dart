@@ -39,7 +39,8 @@ class PaymentOutScreen extends StatefulWidget {
 }
 
 class _PaymentOutScreenState extends State<PaymentOutScreen> {
-  late final Future<List<SupplierRecord>> _suppliers = widget.ledgerRepository.listSuppliers(widget.accessToken);
+  late final Future<List<SupplierRecord>> _suppliers = widget.ledgerRepository
+      .listSuppliers(widget.accessToken);
   late SupplierRecord? _supplier = widget.supplier;
   final _amount = TextEditingController();
   final _note = TextEditingController();
@@ -96,8 +97,14 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
           '${after >= 0 ? 'Dena baaki: ₹${formatPaiseAsRupees(after)}' : 'Advance: ₹${formatPaiseAsRupees(-after)}'}',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Badlein')),
-          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Confirm & Save')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Badlein'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Confirm & Save'),
+          ),
         ],
       ),
     );
@@ -120,10 +127,17 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
       if (mounted) widget.onSaved();
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.messageHi);
+    } on PendingMoneyWriteRecovered<RecordTxnResult> {
+      if (mounted) widget.onSaved();
+    } on PendingMoneyWriteBlocked catch (e) {
+      if (mounted) setState(() => _error = e.messageHi);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Network se baat nahi ho payi. Dobara Save dabayein — '
-            'agar payment save ho chuka hai to dobara nahi jayega.');
+        setState(
+          () => _error =
+              'Network se baat nahi ho payi. Dobara Save dabayein — '
+              'agar payment save ho chuka hai to dobara nahi jayega.',
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -134,7 +148,11 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        leading: BahiBackButton(icon: Icons.arrow_back_ios_new_rounded, busy: _saving, onBack: widget.onBack),
+        leading: BahiBackButton(
+          icon: Icons.arrow_back_ios_new_rounded,
+          busy: _saving,
+          onBack: widget.onBack,
+        ),
         title: const Text('Payment Out'),
       ),
       body: !widget.isOwner
@@ -158,14 +176,17 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
                     final seen = <String>{};
                     final items = <DropdownMenuItem<String>>[
                       for (final s in [?picked, ...suppliers])
-                        if (seen.add(s.id)) DropdownMenuItem(value: s.id, child: Text(s.name)),
+                        if (seen.add(s.id))
+                          DropdownMenuItem(value: s.id, child: Text(s.name)),
                     ];
                     return DropdownButtonFormField<String>(
                       initialValue: picked?.id,
                       decoration: const InputDecoration(labelText: 'Supplier'),
                       items: items,
                       onChanged: (id) => setState(() {
-                        _supplier = suppliers.where((s) => s.id == id).firstOrNull ?? _supplier;
+                        _supplier =
+                            suppliers.where((s) => s.id == id).firstOrNull ??
+                            _supplier;
                         _error = null;
                       }),
                     );
@@ -178,13 +199,18 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
                       balance >= 0
                           ? 'Dena baaki: ₹${formatPaiseAsRupees(balance)}'
                           : 'Advance diya hua: ₹${formatPaiseAsRupees(-balance)}',
-                      style: const TextStyle(fontSize: 15, color: BahiColors.muted),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        color: BahiColors.muted,
+                      ),
                     ),
                   ),
                 const SizedBox(height: BahiSpacing.md),
                 TextField(
                   controller: _amount,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   decoration: const InputDecoration(labelText: 'Rashi (₹)'),
                 ),
                 const SizedBox(height: BahiSpacing.sm),
@@ -197,11 +223,20 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
                 TextField(
                   controller: _note,
                   maxLength: 500,
-                  decoration: const InputDecoration(labelText: 'Note — optional', counterText: ''),
+                  decoration: const InputDecoration(
+                    labelText: 'Note — optional',
+                    counterText: '',
+                  ),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: BahiSpacing.sm),
-                  Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+                  Text(
+                    _error!,
+                    style: const TextStyle(
+                      color: BahiColors.moneyOut,
+                      fontSize: 15,
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -211,7 +246,10 @@ class _PaymentOutScreenState extends State<PaymentOutScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(BahiSpacing.md),
                 child: _saving
-                    ? const Center(heightFactor: 1.5, child: CircularProgressIndicator())
+                    ? const Center(
+                        heightFactor: 1.5,
+                        child: CircularProgressIndicator(),
+                      )
                     : BahiPill(
                         label: 'Save',
                         icon: Icons.check_rounded,

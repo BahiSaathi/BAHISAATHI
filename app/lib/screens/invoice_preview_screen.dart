@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/amount_words.dart';
 import '../core/api_client.dart';
 import '../core/business_profile_store.dart';
+import '../core/voice/voice_io.dart' show shareText;
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
@@ -83,6 +84,26 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
 
   void _goTo(int page) {
     _pages.animateToPage(page, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+  }
+
+  /// The bill as plain text for WhatsApp / SMS (Android's own share sheet).
+  String _invoiceText() {
+    final e = widget.entry;
+    final shop = widget.profile.name.isEmpty ? 'BahiSaathi' : widget.profile.name;
+    final b = StringBuffer('*$shop*\n');
+    if (e.invoiceNo != null) b.writeln('Bill: ${e.invoiceNo}');
+    b.writeln('Date: ${e.businessDate}');
+    if (e.partyName.isNotEmpty) b.writeln('Customer: ${e.partyName}');
+    b.writeln('');
+    for (final l in e.lines) {
+      b.writeln('${l.name}  ${l.qtyLabel} x ₹${formatPaiseAsRupees(l.ratePaise)} = ₹${formatPaiseAsRupees(l.amountPaise)}');
+    }
+    b.writeln('');
+    b.writeln('Total: ₹${formatPaiseAsRupees(e.amountPaise)}');
+    b.writeln('Received: ₹${formatPaiseAsRupees(e.receivedPaise)}');
+    if (e.balancePaise > 0) b.writeln('Balance: ₹${formatPaiseAsRupees(e.balancePaise)}');
+    b.write('\nDhanyavaad! — BahiSaathi');
+    return b.toString();
   }
 
   @override
@@ -213,7 +234,7 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
                     label: 'Share invoice',
                     icon: Icons.ios_share_rounded,
                     expand: true,
-                    onPressed: () => showComingSoon(context, 'Invoice share karna'),
+                    onPressed: () => shareText(_invoiceText()),
                   ),
                 ),
                 const SizedBox(width: BahiSpacing.md),
@@ -489,11 +510,10 @@ class _InvoicePaper extends StatelessWidget {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _DashedBox(
-                          label: '+ Add\nPayment QR',
-                          size: const Size(70, 64),
-                          onTap: () => showComingSoon(context, 'Payment QR'),
-                        ),
+                        // Demo QR for the prototype -- clearly labelled, not a real UPI code.
+                        const SizedBox(width: 72, height: 72, child: CustomPaint(painter: _DemoQrPainter())),
+                        const SizedBox(height: 4),
+                        const Text('UPI QR (demo)', style: small),
                         const SizedBox(height: 8),
                         _DashedBox(
                           label: '+ Add bank details',
@@ -557,4 +577,42 @@ class _DashedBox extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// A QR-looking pattern for the prototype's bill -- deliberately labelled "demo" next
+/// to it; it encodes nothing and must be replaced by a real UPI QR before use.
+class _DemoQrPainter extends CustomPainter {
+  const _DemoQrPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const n = 21;
+    final cell = size.width / n;
+    final ink = Paint()..color = const Color(0xFF111111);
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFFFFFFFF));
+    bool finder(int r, int c) {
+      for (final (r0, c0) in [(0, 0), (0, n - 7), (n - 7, 0)]) {
+        final rr = r - r0, cc = c - c0;
+        if (rr >= 0 && rr < 7 && cc >= 0 && cc < 7) {
+          final edge = rr == 0 || rr == 6 || cc == 0 || cc == 6;
+          final core = rr >= 2 && rr <= 4 && cc >= 2 && cc <= 4;
+          return edge || core;
+        }
+      }
+      return false;
+    }
+
+    bool inFinderZone(int r, int c) =>
+        (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        final on = inFinderZone(r, c) ? finder(r, c) : ((r * 31 + c * 17 + r * c) % 5 < 2);
+        if (on) canvas.drawRect(Rect.fromLTWH(c * cell, r * cell, cell, cell), ink);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

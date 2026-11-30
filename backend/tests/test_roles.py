@@ -21,7 +21,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
@@ -475,6 +475,11 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/v1/expenses"): OWNER,
     ("GET", "/v1/expenses"): OWNER,
     ("GET", "/v1/expenses/{txn_id}"): OWNER,
+    # Voice V1: a ticket, the transcript stream, and names only (never balances) -- the
+    # counter view holds for a helper by construction (tests/test_voice.py).
+    ("POST", "/v1/voice/ticket"): BOTH,
+    ("GET", "/v1/voice/vocabulary"): BOTH,
+    ("WS", "/v1/voice/stream"): BOTH,
 }
 
 
@@ -484,6 +489,10 @@ def test_every_route_has_a_declared_audience():
         for route in app.routes
         if isinstance(route, APIRoute)
         for method in route.methods - {"HEAD", "OPTIONS"}
+    }
+    # WebSocket routes are not APIRoutes and were invisible to this census (Voice V1).
+    actual |= {
+        ("WS", route.path) for route in app.routes if isinstance(route, APIWebSocketRoute)
     }
     assert actual - ROUTES.keys() == set(), "classify these new routes in ROUTES"
     assert ROUTES.keys() - actual == set(), "these classified routes no longer exist"

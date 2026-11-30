@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'dart:convert';
+
+import 'package:image_picker/image_picker.dart';
+
 import '../core/api_client.dart';
 import '../core/business_date.dart';
 import '../core/ledger_repository.dart';
@@ -8,7 +12,9 @@ import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
 import '../core/units.dart';
 import '../theme/app_theme.dart';
+import '../widgets/barcode_scanner.dart';
 import '../widgets/ui_kit.dart';
+import '../widgets/voice_fill_sheet.dart';
 
 /// Description of the line an "Additional charge" becomes. The server has no
 /// separate charge field, so a charge is sent as a real line: stored,
@@ -59,11 +65,15 @@ class _PendingSale {
 
   /// The lines exactly as sent, the charge included as its own line.
   List<SaleLineInput> get wireLines => [
-        for (final l in lines) l.toInput(),
-        if (chargePaise > 0)
-          SaleLine(name: kAdditionalChargeLine, qtyMilli: kMilliPerUnit, unit: '', ratePaise: chargePaise)
-              .toInput(),
-      ];
+    for (final l in lines) l.toInput(),
+    if (chargePaise > 0)
+      SaleLine(
+        name: kAdditionalChargeLine,
+        qtyMilli: kMilliPerUnit,
+        unit: '',
+        ratePaise: chargePaise,
+      ).toInput(),
+  ];
 
   /// Same attempt iff every field the server hashes is the same. Comparing
   /// the total alone is not enough: "₹100 off plus a ₹100 charge" and
@@ -108,7 +118,11 @@ class NewSaleScreen extends StatefulWidget {
     required this.onBack,
     this.onDataChanged,
     this.voiceFallbackNote = false,
+    this.startWithScan = false,
   });
+
+  /// Opened from a "scan bill" button: ask for the photo straight away.
+  final bool startWithScan;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -139,12 +153,12 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
   final _receivedController = TextEditingController();
   final _noteController = TextEditingController();
 
-  late final Future<List<CustomerSummary>> _customers =
-      widget.ledgerRepository.listCustomers(widget.accessToken);
+  late final Future<List<CustomerSummary>> _customers = widget.ledgerRepository
+      .listCustomers(widget.accessToken);
 
   /// Items from the server, for the line editor's suggestions (F3).
-  late final Future<List<ProductRecord>> _products =
-      widget.ledgerRepository.listProducts(widget.accessToken);
+  late final Future<List<ProductRecord>> _products = widget.ledgerRepository
+      .listProducts(widget.accessToken);
 
   CustomerSummary? _party;
   bool _showPhone = false;
@@ -165,6 +179,72 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
   void initState() {
     super.initState();
     _partyFocus.addListener(() => setState(() {}));
+    if (widget.startWithScan) WidgetsBinding.instance.addPostFrameCallback((_) => _scan());
+  }
+
+  bool _scanning = false;
+
+  /// Bill scan: a photo of a bill or a written list -> the items fill in. The photo
+  /// goes to the backend once and is not stored; nothing is saved until "Save".
+  Future<void> _scan() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.photo_camera_rounded),
+            title: const Text('Camera se photo lein'),
+            onTap: () => Navigator.pop(sheet, ImageSource.camera),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_rounded),
+            title: const Text('Gallery se chunein'),
+            onTap: () => Navigator.pop(sheet, ImageSource.gallery),
+          ),
+        ]),
+      ),
+    );
+    if (source == null || !mounted) return;
+    final XFile? photo;
+    try {
+      photo = await ImagePicker().pickImage(source: source, maxWidth: 1400, imageQuality: 70);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Camera/gallery khul nahi paaya.')),
+        );
+      }
+      return;
+    }
+    if (photo == null || !mounted) return;
+    setState(() => _scanning = true);
+    try {
+      final bytes = await photo.readAsBytes();
+      final mime = photo.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+      final f = await widget.ledgerRepository.scanBill(widget.accessToken, base64Encode(bytes), mime);
+      if (!mounted) return;
+      final count = (f['lines'] as List? ?? const []).length;
+      await _applyFill(f);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(count == 0
+              ? 'Bill mein koi item padh nahi paaye. Saaf photo lein.'
+              : '$count item bill se bhar diye — jaanch kar Save karein.'),
+        ));
+      }
+    } catch (e) {
+      if (mounted) {
+        final noKey = e is ApiException && e.details['reason'] == 'llm_not_configured';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(noKey
+              ? 'Bill scan ke liye AI key (Gemini) set nahi hai. Items haath se ya barcode se jodiye.'
+              : 'Bill padh nahi paaye. Dobara koshish karein.'),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
   }
 
   @override
@@ -207,6 +287,98 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   // --------------------------------------------------------------- party
 
+  /// Voice V2 / bill scan: put the understood party and items into the form. Nothing
+  /// is saved; the shopkeeper checks the bill and taps Save as usual (rule 5).
+  Future<void> _applyFill(Map<String, dynamic> f) async {
+    final lines = (f['lines'] as List? ?? const []).cast<Map<String, dynamic>>();
+    final customerId = f['customer_id'] as String?;
+    CustomerSummary? party;
+    if (customerId != null) {
+      try {
+        party = (await _customers).where((c) => c.id == customerId).firstOrNull;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      if (party != null) {
+        _party = party;
+        _partyController.text = party.name;
+      } else if (f['customer_name'] is String && (f['customer_name'] as String).isNotEmpty) {
+        _party = null;
+        _partyController.text = f['customer_name'] as String;
+      }
+      for (final l in lines) {
+        _lines.add(SaleLine(
+          name: l['description'] as String,
+          qtyMilli: decimalStringToMilli(l['qty'] as String),
+          unit: l['unit'] as String? ?? '',
+          ratePaise: l['unit_price_paise'] as int? ?? 0,
+          productId: l['product_id'] as String?,
+        ));
+      }
+      _formError = lines.any((l) => (l['unit_price_paise'] as int? ?? 0) == 0)
+          ? 'Kuch items ka daam nahi mila — item par tap karke daam bhariye.'
+          : null;
+    });
+  }
+
+  /// Counter scan: a known pack adds one of it (or one more, if it is already on
+  /// the bill) at its price. An unknown code is said plainly -- nothing is guessed.
+  Future<void> _scanBarcode() async {
+    final code = await scanBarcode(context);
+    if (code == null || !mounted) return;
+    ProductRecord? p;
+    try {
+      p = productForBarcode(await _products, code);
+    } catch (_) {}
+    if (!mounted) return;
+    if (p == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Barcode $code kisi item par nahi hai. Items mein item par barcode jodiye.'),
+      ));
+      return;
+    }
+    final item = p;
+    setState(() {
+      final i = _lines.indexWhere((l) => l.productId == item.id);
+      if (i >= 0) {
+        final l = _lines[i];
+        _lines[i] = SaleLine(
+          name: l.name,
+          qtyMilli: l.qtyMilli + kMilliPerUnit,
+          unit: l.unit,
+          ratePaise: l.ratePaise,
+          productId: l.productId,
+        );
+      } else {
+        _lines.add(SaleLine(
+          name: item.name,
+          qtyMilli: kMilliPerUnit,
+          unit: item.unit,
+          ratePaise: item.salePricePaise,
+          productId: item.id,
+        ));
+      }
+      if (_receivedAll) _syncReceivedAll();
+      _formError = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 1),
+      content: Text('${item.name} jod diya'),
+    ));
+  }
+
+  Future<void> _speak() async {
+    final f = await showVoiceFill(
+      context,
+      ledgerRepository: widget.ledgerRepository,
+      accessToken: widget.accessToken,
+      form: 'SALE',
+      example: 'Ramesh, 2 kilo chawal, 1 kilo daal, cash',
+    );
+    if (f != null) await _applyFill(f);
+  }
+
   void _selectParty(CustomerSummary customer) {
     setState(() {
       _party = customer;
@@ -239,16 +411,20 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
         idempotencyKey: _newPartyKey!,
       );
       widget.onDataChanged?.call();
-      _selectParty(CustomerSummary(
-        id: result.customerId,
-        name: name,
-        phone: phone.isEmpty ? null : phone,
-        balancePaise: 0,
-      ));
+      _selectParty(
+        CustomerSummary(
+          id: result.customerId,
+          name: name,
+          phone: phone.isEmpty ? null : phone,
+          balancePaise: 0,
+        ),
+      );
     } on ApiException catch (e) {
       setState(() => _formError = e.messageHi);
     } catch (e) {
-      setState(() => _formError = 'Customer nahi ban paya. Dobara koshish karein.');
+      setState(
+        () => _formError = 'Customer nahi ban paya. Dobara koshish karein.',
+      );
     } finally {
       if (mounted) setState(() => _creatingParty = false);
     }
@@ -281,7 +457,9 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   void _syncReceivedAll() {
     final total = _totalPaise;
-    _receivedController.text = total == null || total <= 0 ? '' : formatPaiseAsRupees(total);
+    _receivedController.text = total == null || total <= 0
+        ? ''
+        : formatPaiseAsRupees(total);
   }
 
   // ---------------------------------------------------------------- save
@@ -341,7 +519,8 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
       context: context,
       isScrollControlled: true,
       isDismissible: false,
-      builder: (_) => _ConfirmSaleSheet(pending: pending, onConfirm: () => _post(pending)),
+      builder: (_) =>
+          _ConfirmSaleSheet(pending: pending, onConfirm: () => _post(pending)),
     );
     if (saved != null && mounted) widget.onSaved(saved);
   }
@@ -372,10 +551,17 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
       );
     } on ApiProtocolException catch (e) {
       throw _SaveError('Server se baat nahi ho payi.', '$e');
+    } on PendingMoneyWriteRecovered<SaleRecord> catch (e) {
+      return ActivityEntry.fromSale(e.result);
+    } on PendingMoneyWriteBlocked catch (e) {
+      throw _SaveError(
+        e.messageHi,
+        'A pending money write could not be safely replayed.',
+      );
     } catch (e) {
       throw _SaveError(
         'Network se baat nahi ho payi. Dobara Save dabayein — agar bill save ho chuka hai '
-        'to dobara nahi banega.',
+            'to dobara nahi banega.',
         '$e',
       );
     }
@@ -391,19 +577,38 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
     final today = DateTime.now();
     final total = _totalPaise;
     final received = _receivedPaise;
-    final balance = (total != null && received != null) ? total - received : null;
+    final balance = (total != null && received != null)
+        ? total - received
+        : null;
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), tooltip: 'Back', onPressed: widget.onBack),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          tooltip: 'Back',
+          onPressed: widget.onBack,
+        ),
         title: const Text('New Sale'),
         actions: [
+          IconButton(
+            tooltip: 'Barcode scan',
+            onPressed: _scanBarcode,
+            icon: const Icon(Icons.qr_code_scanner_rounded),
+          ),
+          IconButton(
+            tooltip: 'Bill scan karein',
+            onPressed: _scanning ? null : _scan,
+            icon: _scanning
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.document_scanner_rounded),
+          ),
           // The server allocates the bill number when the sale is saved; a
           // number guessed here could be wrong (another device, a retry).
           const _HeaderPill(icon: Icons.tag_rounded, label: 'Auto'),
           const SizedBox(width: BahiSpacing.sm),
           _HeaderPill(
-            label: '${today.day.toString().padLeft(2, '0')}/${today.month.toString().padLeft(2, '0')}/${today.year}',
+            label:
+                '${today.day.toString().padLeft(2, '0')}/${today.month.toString().padLeft(2, '0')}/${today.year}',
           ),
           const SizedBox(width: BahiSpacing.md),
         ],
@@ -413,7 +618,12 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
         children: [
           if (widget.voiceFallbackNote) _voiceNote(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.md, BahiSpacing.md, 0),
+            padding: const EdgeInsets.fromLTRB(
+              BahiSpacing.md,
+              BahiSpacing.md,
+              BahiSpacing.md,
+              0,
+            ),
             child: _partySection(),
           ),
           Padding(
@@ -429,7 +639,10 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
               controller: _noteController,
               minLines: 2,
               maxLines: 4,
-              decoration: const InputDecoration(labelText: 'Note', hintText: 'Optional'),
+              decoration: const InputDecoration(
+                labelText: 'Note',
+                hintText: 'Optional',
+              ),
             ),
           ),
         ],
@@ -446,13 +659,26 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                 : Container(
                     width: double.infinity,
                     color: BahiColors.moneyOut.withValues(alpha: 0.08),
-                    padding: const EdgeInsets.symmetric(horizontal: BahiSpacing.md, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: BahiSpacing.md,
+                      vertical: 10,
+                    ),
                     child: Row(
                       children: [
-                        const Icon(Icons.error_outline, color: BahiColors.moneyOut, size: 20),
+                        const Icon(
+                          Icons.error_outline,
+                          color: BahiColors.moneyOut,
+                          size: 20,
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(_formError!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+                          child: Text(
+                            _formError!,
+                            style: const TextStyle(
+                              color: BahiColors.moneyOut,
+                              fontSize: 15,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -460,12 +686,15 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
           ),
           BahiBottomActions(
             secondary: OutlinedButton.icon(
-              onPressed: () => showComingSoon(context, 'Aawaz se bill bharna'),
+              onPressed: _speak,
               icon: const Icon(Icons.mic_none_rounded),
               label: const Text('Voice'),
             ),
             primary: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: BahiColors.brand,
+                foregroundColor: Colors.white,
+              ),
               onPressed: _creatingParty ? null : _onSavePressed,
               icon: const Icon(Icons.check_rounded),
               label: const Text('Save'),
@@ -478,7 +707,12 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   Widget _voiceNote() {
     return Container(
-      margin: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 0),
+      margin: const EdgeInsets.fromLTRB(
+        BahiSpacing.md,
+        BahiSpacing.sm,
+        BahiSpacing.md,
+        0,
+      ),
       padding: const EdgeInsets.all(BahiSpacing.md),
       decoration: BoxDecoration(
         color: BahiColors.attention.withValues(alpha: 0.12),
@@ -493,7 +727,8 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   Widget _partySection() {
     final query = _partyController.text.trim();
-    final showSuggestions = _partyFocus.hasFocus && _party == null && query.isNotEmpty;
+    final showSuggestions =
+        _partyFocus.hasFocus && _party == null && query.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -507,9 +742,15 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
             suffixIcon: _creatingParty
                 ? const Padding(
                     padding: EdgeInsets.all(14),
-                    child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
                   )
-                : (_party != null ? const Icon(Icons.check_circle, color: BahiColors.brand) : null),
+                : (_party != null
+                      ? const Icon(Icons.check_circle, color: BahiColors.brand)
+                      : null),
           ),
         ),
         if (showSuggestions) _suggestions(query),
@@ -519,7 +760,10 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
             controller: _phoneController,
             keyboardType: TextInputType.phone,
             maxLength: 10,
-            decoration: const InputDecoration(labelText: 'Phone (naye customer ke liye)', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: 'Phone (naye customer ke liye)',
+              counterText: '',
+            ),
           ),
         ],
         const SizedBox(height: BahiSpacing.sm),
@@ -533,7 +777,7 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                   _party!.balancePaise == 0
                       ? 'Purana balance: ₹0'
                       : 'Purana balance: ₹${formatPaiseAsRupees(_party!.balancePaise!.abs())}'
-                          '${_party!.balancePaise! > 0 ? ' (aapko milega)' : ' (aapko dena hoga)'}',
+                            '${_party!.balancePaise! > 0 ? ' (aapko milega)' : ' (aapko dena hoga)'}',
                   style: const TextStyle(fontSize: 14, color: BahiColors.muted),
                 ),
               ),
@@ -556,7 +800,10 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
       builder: (context, snapshot) {
         final lower = query.toLowerCase();
         final matches = snapshot.hasData
-            ? snapshot.data!.where((c) => c.name.toLowerCase().contains(lower)).take(5).toList()
+            ? snapshot.data!
+                  .where((c) => c.name.toLowerCase().contains(lower))
+                  .take(5)
+                  .toList()
             : const <CustomerSummary>[];
         final exact = matches.any((c) => c.name.toLowerCase() == lower);
         return Card(
@@ -564,18 +811,26 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
           child: Column(
             children: [
               if (snapshot.connectionState != ConnectionState.done)
-                const Padding(padding: EdgeInsets.all(12), child: LinearProgressIndicator()),
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: LinearProgressIndicator(),
+                ),
               if (snapshot.hasError)
                 const ListTile(
                   dense: true,
-                  title: Text('Customers load nahi hue', style: TextStyle(color: BahiColors.moneyOut)),
+                  title: Text(
+                    'Customers load nahi hue',
+                    style: TextStyle(color: BahiColors.moneyOut),
+                  ),
                 ),
               for (final c in matches)
                 ListTile(
                   leading: CircleAvatar(
                     backgroundColor: BahiColors.brandTint,
                     child: Text(
-                      c.name.isEmpty ? '?' : c.name.characters.first.toUpperCase(),
+                      c.name.isEmpty
+                          ? '?'
+                          : c.name.characters.first.toUpperCase(),
                       style: const TextStyle(color: BahiColors.brand),
                     ),
                   ),
@@ -587,7 +842,11 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                 ListTile(
                   leading: const CircleAvatar(
                     backgroundColor: BahiColors.brand,
-                    child: Icon(Icons.person_add_alt_1, color: Colors.white, size: 20),
+                    child: Icon(
+                      Icons.person_add_alt_1,
+                      color: Colors.white,
+                      size: 20,
+                    ),
                   ),
                   title: Text('Naya customer jodein: "$query"'),
                   subtitle: const Text('Khate mein naya customer banega'),
@@ -616,7 +875,11 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
               child: Center(
                 child: Text(
                   '+ Add item',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: BahiColors.brand),
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: BahiColors.brand,
+                  ),
                 ),
               ),
             ),
@@ -657,14 +920,27 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                       spacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text(line.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                        if (typed) const BahiChip('Items mein nahi', color: BahiColors.muted),
+                        Text(
+                          line.name,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (typed)
+                          const BahiChip(
+                            'Items mein nahi',
+                            color: BahiColors.muted,
+                          ),
                       ],
                     ),
                     const SizedBox(height: 4),
                     Text(
                       '${line.qtyLabel} × ₹${formatPaiseAsRupees(line.ratePaise)}',
-                      style: const TextStyle(fontSize: 16, color: BahiColors.muted),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        color: BahiColors.muted,
+                      ),
                     ),
                   ],
                 ),
@@ -674,9 +950,15 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                 children: [
                   Text(
                     '₹${formatPaiseAsRupees(line.amountPaise)}',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                  const Text('Tax (0%)', style: TextStyle(fontSize: 14, color: BahiColors.muted)),
+                  const Text(
+                    'Tax (0%)',
+                    style: TextStyle(fontSize: 14, color: BahiColors.muted),
+                  ),
                 ],
               ),
             ],
@@ -688,8 +970,13 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
 
   Widget _totalsSection(int? total, int? balance) {
     return Container(
-      color: BahiColors.brandTint.withValues(alpha: 0.55),
+      margin: const EdgeInsets.symmetric(horizontal: BahiSpacing.md),
       padding: const EdgeInsets.all(BahiSpacing.md),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F4F7),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: BahiColors.cardBorder),
+      ),
       child: Column(
         children: [
           Row(
@@ -713,17 +1000,29 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
             ],
           ),
           if (_showDiscount)
-            _amountRow('Discount', _discountController, onRemove: () {
-              _discountController.clear();
-              setState(() => _showDiscount = false);
-            }),
+            _amountRow(
+              'Discount',
+              _discountController,
+              onRemove: () {
+                _discountController.clear();
+                setState(() => _showDiscount = false);
+              },
+            ),
           if (_showCharge)
-            _amountRow('Additional charge', _chargeController, onRemove: () {
-              _chargeController.clear();
-              setState(() => _showCharge = false);
-            }),
+            _amountRow(
+              'Additional charge',
+              _chargeController,
+              onRemove: () {
+                _chargeController.clear();
+                setState(() => _showCharge = false);
+              },
+            ),
           const SizedBox(height: BahiSpacing.sm),
-          _valueRow('Total amount', total == null ? '—' : formatPaiseAsRupees(total), bold: true),
+          _valueRow(
+            'Total amount',
+            total == null ? '—' : formatPaiseAsRupees(total),
+            bold: true,
+          ),
           Row(
             children: [
               Checkbox(
@@ -737,16 +1036,23 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                   }
                 }),
               ),
-              const Expanded(child: Text('Received', style: TextStyle(fontSize: 18))),
+              const Expanded(
+                child: Text('Received', style: TextStyle(fontSize: 18)),
+              ),
               SizedBox(
                 width: 150,
                 child: TextField(
                   controller: _receivedController,
                   enabled: !_receivedAll,
                   textAlign: TextAlign.end,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   onChanged: (_) => setState(() {}),
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
                   decoration: _underlineDecoration(),
                 ),
               ),
@@ -764,21 +1070,35 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
   }
 
   InputDecoration _underlineDecoration() => const InputDecoration(
-        prefixText: '₹  ',
-        filled: false,
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(vertical: 8),
-        border: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.muted)),
-        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.cardBorder)),
-        focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: BahiColors.brand, width: 2)),
-      );
+    prefixText: '₹  ',
+    filled: false,
+    isDense: true,
+    contentPadding: EdgeInsets.symmetric(vertical: 8),
+    border: UnderlineInputBorder(
+      borderSide: BorderSide(color: BahiColors.muted),
+    ),
+    enabledBorder: UnderlineInputBorder(
+      borderSide: BorderSide(color: BahiColors.cardBorder),
+    ),
+    focusedBorder: UnderlineInputBorder(
+      borderSide: BorderSide(color: BahiColors.brand, width: 2),
+    ),
+  );
 
-  Widget _amountRow(String label, TextEditingController controller, {required VoidCallback onRemove}) {
+  Widget _amountRow(
+    String label,
+    TextEditingController controller, {
+    required VoidCallback onRemove,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(top: BahiSpacing.sm),
       child: Row(
         children: [
-          IconButton(icon: const Icon(Icons.close, size: 20), tooltip: 'Hatayein', onPressed: onRemove),
+          IconButton(
+            icon: const Icon(Icons.close, size: 20),
+            tooltip: 'Hatayein',
+            onPressed: onRemove,
+          ),
           Expanded(child: Text(label, style: const TextStyle(fontSize: 18))),
           SizedBox(
             width: 150,
@@ -786,7 +1106,9 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
               controller: controller,
               autofocus: true,
               textAlign: TextAlign.end,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
               onChanged: (_) => setState(() {
                 if (_receivedAll) _syncReceivedAll();
               }),
@@ -799,7 +1121,12 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
     );
   }
 
-  Widget _valueRow(String label, String value, {bool bold = false, Color? color}) {
+  Widget _valueRow(
+    String label,
+    String value, {
+    bool bold = false,
+    Color? color,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: BahiSpacing.sm),
       child: Row(
@@ -807,7 +1134,11 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
           Expanded(
             child: Text(
               label,
-              style: TextStyle(fontSize: 18, fontWeight: bold ? FontWeight.w700 : FontWeight.w400, color: color),
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+                color: color,
+              ),
             ),
           ),
           SizedBox(
@@ -817,12 +1148,19 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
               children: [
                 Row(
                   children: [
-                    const Text('₹', style: TextStyle(fontSize: 18, color: BahiColors.muted)),
+                    const Text(
+                      '₹',
+                      style: TextStyle(fontSize: 18, color: BahiColors.muted),
+                    ),
                     Expanded(
                       child: Text(
                         value,
                         textAlign: TextAlign.end,
-                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color),
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          color: color,
+                        ),
                       ),
                     ),
                   ],
@@ -840,10 +1178,18 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
   Widget _paymentTypeRow() {
     return Container(
       color: BahiColors.card,
-      padding: const EdgeInsets.symmetric(horizontal: BahiSpacing.md, vertical: 4),
+      padding: const EdgeInsets.symmetric(
+        horizontal: BahiSpacing.md,
+        vertical: 4,
+      ),
       child: Row(
         children: [
-          const Expanded(child: Text('Payment type', style: TextStyle(fontSize: 18, color: BahiColors.muted))),
+          const Expanded(
+            child: Text(
+              'Payment type',
+              style: TextStyle(fontSize: 18, color: BahiColors.muted),
+            ),
+          ),
           PopupMenuButton<String>(
             initialValue: _method,
             onSelected: (m) => setState(() => _method = m),
@@ -857,7 +1203,10 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
                 children: [
                   Text(
                     _method == 'CASH' ? 'Cash' : 'Digital / UPI',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const Icon(Icons.arrow_drop_down),
                 ],
@@ -887,8 +1236,14 @@ class _HeaderPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[Icon(icon, size: 16, color: BahiColors.muted), const SizedBox(width: 4)],
-          Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          if (icon != null) ...[
+            Icon(icon, size: 16, color: BahiColors.muted),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
         ],
       ),
     );
@@ -921,7 +1276,8 @@ class _LineEditorSheet extends StatefulWidget {
   State<_LineEditorSheet> createState() => _LineEditorSheetState();
 }
 
-String _normalisedName(String name) => name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+String _normalisedName(String name) =>
+    name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
 class _LineEditorSheetState extends State<_LineEditorSheet> {
   late final _name = TextEditingController(text: widget.initial?.name);
@@ -929,7 +1285,9 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
     text: widget.initial == null ? '1' : widget.initial!.qtyText,
   );
   late final _rate = TextEditingController(
-    text: widget.initial == null ? '' : formatPaiseAsRupees(widget.initial!.ratePaise),
+    text: widget.initial == null
+        ? ''
+        : formatPaiseAsRupees(widget.initial!.ratePaise),
   );
   late String _unit = widget.initial?.unit ?? '';
   String? _error;
@@ -951,17 +1309,20 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
   @override
   void initState() {
     super.initState();
-    widget.products.then((list) {
-      if (!mounted) return;
-      setState(() {
-        _products = list;
-        if (_linkedId != null) {
-          _linked = list.where((p) => p.id == _linkedId).firstOrNull;
-        }
-      });
-    }, onError: (Object _) {
-      if (mounted) setState(() => _productsFailed = true);
-    });
+    widget.products.then(
+      (list) {
+        if (!mounted) return;
+        setState(() {
+          _products = list;
+          if (_linkedId != null) {
+            _linked = list.where((p) => p.id == _linkedId).firstOrNull;
+          }
+        });
+      },
+      onError: (Object _) {
+        if (mounted) setState(() => _productsFailed = true);
+      },
+    );
   }
 
   @override
@@ -986,7 +1347,8 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
 
   void _onNameChanged(String value) {
     setState(() {
-      if (_linkedId != null && _normalisedName(value) != _normalisedName(_linked?.name ?? '')) {
+      if (_linkedId != null &&
+          _normalisedName(value) != _normalisedName(_linked?.name ?? '')) {
         _linked = null;
         _linkedId = null;
       }
@@ -1086,9 +1448,16 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
         idempotencyKey: _createKey!,
       );
     } on ApiException catch (e) {
-      setState(() => _error = e.details['reason'] == 'duplicate' ? 'Is naam ka item pehle se hai' : e.messageHi);
+      setState(
+        () => _error = e.details['reason'] == 'duplicate'
+            ? 'Is naam ka item pehle se hai'
+            : e.messageHi,
+      );
     } catch (_) {
-      setState(() => _error = 'Item Items list mein nahi jud paya. Dobara koshish karein.');
+      setState(
+        () => _error =
+            'Item Items list mein nahi jud paya. Dobara koshish karein.',
+      );
     } finally {
       if (mounted) setState(() => _creating = false);
     }
@@ -1100,18 +1469,32 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
     final query = _normalisedName(_name.text);
     final suggestions = query.isEmpty || _linkedId != null
         ? const <ProductRecord>[]
-        : _products.where((p) => _normalisedName(p.name).contains(query)).take(4).toList();
-    final exact = _linkedId == null && query.isNotEmpty ? _exactMatch(_name.text) : null;
+        : _products
+              .where((p) => _normalisedName(p.name).contains(query))
+              .take(4)
+              .toList();
+    final exact = _linkedId == null && query.isNotEmpty
+        ? _exactMatch(_name.text)
+        : null;
     final linked = _linked ?? exact;
     final qty = _qtyMilli();
     final rate = _ratePaise();
-    final amount = (qty == null || rate == null || qty < 0 || rate < 0) ? null : _amount(qty, rate);
+    final amount = (qty == null || rate == null || qty < 0 || rate < 0)
+        ? null
+        : _amount(qty, rate);
     final unitLocked = linked != null || _linkedId != null;
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
+        padding: const EdgeInsets.fromLTRB(
+          BahiSpacing.lg,
+          0,
+          BahiSpacing.lg,
+          BahiSpacing.lg,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1131,14 +1514,17 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
               Wrap(
                 spacing: 8,
                 children: [
-                  for (final p in suggestions) ActionChip(label: Text(p.name), onPressed: () => _link(p)),
+                  for (final p in suggestions)
+                    ActionChip(label: Text(p.name), onPressed: () => _link(p)),
                 ],
               ),
             if (_productsFailed)
               const Padding(
                 padding: EdgeInsets.only(top: 6),
-                child: Text('Items load nahi hue — naam likh kar bech sakte hain.',
-                    style: TextStyle(fontSize: 13, color: BahiColors.muted)),
+                child: Text(
+                  'Items load nahi hue — naam likh kar bech sakte hain.',
+                  style: TextStyle(fontSize: 13, color: BahiColors.muted),
+                ),
               ),
             if (linked != null)
               Padding(
@@ -1148,7 +1534,9 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                   '${linked.unit.isEmpty ? '' : ' ${linked.unit}'} · bechne par stock kam hoga',
                   style: TextStyle(
                     fontSize: 14,
-                    color: linked.isNegative ? BahiColors.moneyOut : BahiColors.brand,
+                    color: linked.isNegative
+                        ? BahiColors.moneyOut
+                        : BahiColors.brand,
                   ),
                 ),
               )
@@ -1159,7 +1547,9 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                 value: _addToItems,
                 onChanged: (v) => setState(() => _addToItems = v ?? false),
                 title: const Text('Items list mein bhi jodein'),
-                subtitle: const Text('Na jodein to yeh sirf bill ki line rahegi, stock par asar nahi'),
+                subtitle: const Text(
+                  'Na jodein to yeh sirf bill ki line rahegi, stock par asar nahi',
+                ),
               ),
             const SizedBox(height: BahiSpacing.md),
             Row(
@@ -1167,7 +1557,9 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                 Expanded(
                   child: TextField(
                     controller: _qty,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     onChanged: (_) => setState(() {}),
                     decoration: const InputDecoration(labelText: 'Quantity'),
                   ),
@@ -1179,9 +1571,15 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
                     initialValue: linked?.unit ?? _unit,
                     decoration: const InputDecoration(labelText: 'Unit'),
                     items: [
-                      for (final u in kUnitOptions) DropdownMenuItem(value: u, child: Text(unitDisplayName(u))),
+                      for (final u in kUnitOptions)
+                        DropdownMenuItem(
+                          value: u,
+                          child: Text(unitDisplayName(u)),
+                        ),
                     ],
-                    onChanged: unitLocked ? null : (u) => setState(() => _unit = u ?? ''),
+                    onChanged: unitLocked
+                        ? null
+                        : (u) => setState(() => _unit = u ?? ''),
                   ),
                 ),
               ],
@@ -1189,31 +1587,51 @@ class _LineEditorSheetState extends State<_LineEditorSheet> {
             const SizedBox(height: BahiSpacing.md),
             TextField(
               controller: _rate,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
               onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(labelText: _unit.isEmpty ? 'Rate (₹)' : 'Rate (₹ per $_unit)'),
+              decoration: InputDecoration(
+                labelText: _unit.isEmpty ? 'Rate (₹)' : 'Rate (₹ per $_unit)',
+              ),
             ),
             const SizedBox(height: BahiSpacing.md),
             Text(
-              amount == null ? 'Amount: —' : 'Amount: ₹${formatPaiseAsRupees(amount)}',
+              amount == null
+                  ? 'Amount: —'
+                  : 'Amount: ₹${formatPaiseAsRupees(amount)}',
               textAlign: TextAlign.end,
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
             if (_error != null) ...[
               const SizedBox(height: BahiSpacing.sm),
-              Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+              Text(
+                _error!,
+                style: const TextStyle(
+                  color: BahiColors.moneyOut,
+                  fontSize: 15,
+                ),
+              ),
             ],
             const SizedBox(height: BahiSpacing.md),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: BahiColors.brand,
+                foregroundColor: Colors.white,
+              ),
               onPressed: _creating ? null : _submit,
               child: _creating
                   ? const SizedBox(
                       width: 22,
                       height: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
-                  : Text(widget.initial == null ? 'Item jodein' : 'Update karein'),
+                  : Text(
+                      widget.initial == null ? 'Item jodein' : 'Update karein',
+                    ),
             ),
           ],
         ),
@@ -1269,14 +1687,27 @@ class _ConfirmSaleSheetState extends State<_ConfirmSaleSheet> {
   @override
   Widget build(BuildContext context) {
     final p = widget.pending;
-    Widget row(String label, String value, {bool bold = false, Color? color}) => Padding(
+    Widget row(String label, String value, {bool bold = false, Color? color}) =>
+        Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             children: [
-              Expanded(child: Text(label, style: TextStyle(fontSize: 17, fontWeight: bold ? FontWeight.w700 : null))),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: bold ? FontWeight.w700 : null,
+                  ),
+                ),
+              ),
               Text(
                 value,
-                style: TextStyle(fontSize: 17, fontWeight: bold ? FontWeight.w700 : FontWeight.w600, color: color),
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+                  color: color,
+                ),
               ),
             ],
           ),
@@ -1287,82 +1718,129 @@ class _ConfirmSaleSheetState extends State<_ConfirmSaleSheet> {
     return PopScope<Object?>(
       canPop: !_submitting,
       child: SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Yeh save hoga', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text('${p.customerName} ke khate mein', style: const TextStyle(fontSize: 16, color: BahiColors.muted)),
-            const SizedBox(height: BahiSpacing.md),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(BahiSpacing.md),
-                child: Column(
-                  children: [
-                    for (final l in p.lines)
-                      row('${l.name}  ·  ${l.qtyLabel} × ₹${formatPaiseAsRupees(l.ratePaise)}',
-                          '₹${formatPaiseAsRupees(l.amountPaise)}'),
-                    if (p.discountPaise > 0) row('Discount', '− ₹${formatPaiseAsRupees(p.discountPaise)}'),
-                    if (p.chargePaise > 0) row('Additional charge', '+ ₹${formatPaiseAsRupees(p.chargePaise)}'),
-                    const Divider(color: BahiColors.cardBorder),
-                    row('Total', '₹${formatPaiseAsRupees(p.totalPaise)}', bold: true),
-                    if (p.receivedPaise > 0)
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            BahiSpacing.lg,
+            0,
+            BahiSpacing.lg,
+            BahiSpacing.lg,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Yeh save hoga',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${p.customerName} ke khate mein',
+                style: const TextStyle(fontSize: 16, color: BahiColors.muted),
+              ),
+              const SizedBox(height: BahiSpacing.md),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(BahiSpacing.md),
+                  child: Column(
+                    children: [
+                      for (final l in p.lines)
+                        row(
+                          '${l.name}  ·  ${l.qtyLabel} × ₹${formatPaiseAsRupees(l.ratePaise)}',
+                          '₹${formatPaiseAsRupees(l.amountPaise)}',
+                        ),
+                      if (p.discountPaise > 0)
+                        row(
+                          'Discount',
+                          '− ₹${formatPaiseAsRupees(p.discountPaise)}',
+                        ),
+                      if (p.chargePaise > 0)
+                        row(
+                          'Additional charge',
+                          '+ ₹${formatPaiseAsRupees(p.chargePaise)}',
+                        ),
+                      const Divider(color: BahiColors.cardBorder),
                       row(
-                        'Received (${p.method == 'CASH' ? 'Cash' : 'Digital'})',
-                        '₹${formatPaiseAsRupees(p.receivedPaise)}',
-                        color: BahiColors.moneyIn,
+                        'Total',
+                        '₹${formatPaiseAsRupees(p.totalPaise)}',
+                        bold: true,
                       ),
-                    row(
-                      p.balanceDuePaise > 0 ? 'Udhaar (khate mein jayega)' : 'Balance due',
-                      '₹${formatPaiseAsRupees(p.balanceDuePaise)}',
-                      bold: true,
-                      color: BahiColors.brand,
-                    ),
-                  ],
+                      if (p.receivedPaise > 0)
+                        row(
+                          'Received (${p.method == 'CASH' ? 'Cash' : 'Digital'})',
+                          '₹${formatPaiseAsRupees(p.receivedPaise)}',
+                          color: BahiColors.moneyIn,
+                        ),
+                      row(
+                        p.balanceDuePaise > 0
+                            ? 'Udhaar (khate mein jayega)'
+                            : 'Balance due',
+                        '₹${formatPaiseAsRupees(p.balanceDuePaise)}',
+                        bold: true,
+                        color: BahiColors.brand,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: BahiSpacing.sm),
-            const Text(
-              'Khate ki entry pakki hoti hai — baad mein galti ho to nayi entry se sudhaari jaati hai.',
-              style: TextStyle(fontSize: 13, color: BahiColors.muted),
-            ),
-            if (_errorHi != null) ...[
-              const SizedBox(height: BahiSpacing.md),
-              Text(_errorHi!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16)),
-              if (_errorEn != null)
-                Text(_errorEn!, style: const TextStyle(color: BahiColors.muted, fontSize: 13)),
-            ],
-            const SizedBox(height: BahiSpacing.lg),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _submitting ? null : () => Navigator.pop(context),
-                    child: const Text('Badlein'),
+              const SizedBox(height: BahiSpacing.sm),
+              const Text(
+                'Khate ki entry pakki hoti hai — baad mein galti ho to nayi entry se sudhaari jaati hai.',
+                style: TextStyle(fontSize: 13, color: BahiColors.muted),
+              ),
+              if (_errorHi != null) ...[
+                const SizedBox(height: BahiSpacing.md),
+                Text(
+                  _errorHi!,
+                  style: const TextStyle(
+                    color: BahiColors.moneyOut,
+                    fontSize: 16,
                   ),
                 ),
-                const SizedBox(width: BahiSpacing.md),
-                Expanded(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
-                    onPressed: _submitting ? null : _confirm,
-                    child: _submitting
-                        ? const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Text('Confirm & Save'),
+                if (_errorEn != null)
+                  Text(
+                    _errorEn!,
+                    style: const TextStyle(
+                      color: BahiColors.muted,
+                      fontSize: 13,
+                    ),
                   ),
-                ),
               ],
-            ),
-          ],
+              const SizedBox(height: BahiSpacing.lg),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _submitting
+                          ? null
+                          : () => Navigator.pop(context),
+                      child: const Text('Badlein'),
+                    ),
+                  ),
+                  const SizedBox(width: BahiSpacing.md),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: BahiColors.brand,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: _submitting ? null : _confirm,
+                      child: _submitting
+                          ? const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('Confirm & Save'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }

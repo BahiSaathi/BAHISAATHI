@@ -19,14 +19,15 @@ class _PurchaseLine {
   /// recomputes it and its figure is what is stored.
   int get amountPaise => lineAmountPaise(qtyMilli, unitCostPaise);
 
-  String get qtyLabel =>
-      product.unit.isEmpty ? formatQuantity(qtyMilli) : '${formatQuantity(qtyMilli)} ${product.unit}';
+  String get qtyLabel => product.unit.isEmpty
+      ? formatQuantity(qtyMilli)
+      : '${formatQuantity(qtyMilli)} ${product.unit}';
 
   PurchaseLineInput toInput() => PurchaseLineInput(
-        productId: product.id,
-        qtyBase: milliToDecimalString(qtyMilli),
-        unitCostPaise: unitCostPaise,
-      );
+    productId: product.id,
+    qtyBase: milliToDecimalString(qtyMilli),
+    unitCostPaise: unitCostPaise,
+  );
 }
 
 /// Record stock bought from a supplier (F4): ONE `POST /v1/purchases`.
@@ -56,8 +57,10 @@ class PurchaseScreen extends StatefulWidget {
 }
 
 class _PurchaseScreenState extends State<PurchaseScreen> {
-  late final Future<List<SupplierRecord>> _suppliers = widget.ledgerRepository.listSuppliers(widget.accessToken);
-  late final Future<List<ProductRecord>> _products = widget.ledgerRepository.listProducts(widget.accessToken);
+  late final Future<List<SupplierRecord>> _suppliers = widget.ledgerRepository
+      .listSuppliers(widget.accessToken);
+  late final Future<List<ProductRecord>> _products = widget.ledgerRepository
+      .listProducts(widget.accessToken);
 
   SupplierRecord? _supplier;
   final _billNo = TextEditingController();
@@ -98,7 +101,10 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
     final products = await _products.catchError((_) => const <ProductRecord>[]);
     if (!mounted) return;
     if (products.isEmpty) {
-      setState(() => _error = 'Pehle Items mein item jodein — kharid sirf items ki hoti hai.');
+      setState(
+        () => _error =
+            'Pehle Items mein item jodein — kharid sirf items ki hoti hai.',
+      );
       return;
     }
     final line = await showModalBottomSheet<_PurchaseLine>(
@@ -138,7 +144,8 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
     final snapshot = [
       _supplier?.id,
       billNo,
-      for (final l in _lines) '${l.product.id}:${l.qtyMilli}:${l.unitCostPaise}',
+      for (final l in _lines)
+        '${l.product.id}:${l.qtyMilli}:${l.unitCostPaise}',
       paid,
       _method,
       note,
@@ -160,24 +167,45 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(_supplier == null ? 'Bina supplier ki kharid' : 'Supplier: ${_supplier!.name}'),
+              Text(
+                _supplier == null
+                    ? 'Bina supplier ki kharid'
+                    : 'Supplier: ${_supplier!.name}',
+              ),
               const SizedBox(height: 8),
               for (final l in _lines)
-                Text('${l.product.name} · ${l.qtyLabel} × ₹${formatPaiseAsRupees(l.unitCostPaise)} '
-                    '= ₹${formatPaiseAsRupees(l.amountPaise)}'),
+                Text(
+                  '${l.product.name} · ${l.qtyLabel} × ₹${formatPaiseAsRupees(l.unitCostPaise)} '
+                  '= ₹${formatPaiseAsRupees(l.amountPaise)}',
+                ),
               const Divider(),
-              Text('Total: ₹${formatPaiseAsRupees(total)}', style: const TextStyle(fontWeight: FontWeight.w700)),
-              if (paid > 0) Text('Abhi diya (${_method == 'CASH' ? 'Cash' : 'Digital'}): ₹${formatPaiseAsRupees(paid)}'),
-              if (credit > 0) Text('Supplier ko dena baaki: ₹${formatPaiseAsRupees(credit)}'),
+              Text(
+                'Total: ₹${formatPaiseAsRupees(total)}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if (paid > 0)
+                Text(
+                  'Abhi diya (${_method == 'CASH' ? 'Cash' : 'Digital'}): ₹${formatPaiseAsRupees(paid)}',
+                ),
+              if (credit > 0)
+                Text('Supplier ko dena baaki: ₹${formatPaiseAsRupees(credit)}'),
               const SizedBox(height: 8),
-              const Text('Stock badhega aur kharid ki entry pakki hogi.',
-                  style: TextStyle(fontSize: 13, color: BahiColors.muted)),
+              const Text(
+                'Stock badhega aur kharid ki entry pakki hogi.',
+                style: TextStyle(fontSize: 13, color: BahiColors.muted),
+              ),
             ],
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Badlein')),
-          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Confirm & Save')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Badlein'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Confirm & Save'),
+          ),
         ],
       ),
     );
@@ -203,14 +231,23 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       if (mounted) widget.onSaved(saved);
     } on ApiException catch (e) {
       if (mounted) {
-        setState(() => _error = e.code == 'IDEMPOTENCY_CONFLICT'
-            ? 'Yeh entry pehle se alag jaankari ke saath save hai. Dobara koshish karein.'
-            : e.messageHi);
+        setState(
+          () => _error = e.code == 'IDEMPOTENCY_CONFLICT'
+              ? 'Yeh entry pehle se alag jaankari ke saath save hai. Dobara koshish karein.'
+              : e.messageHi,
+        );
       }
+    } on PendingMoneyWriteRecovered<PurchaseRecord> catch (e) {
+      if (mounted) widget.onSaved(e.result);
+    } on PendingMoneyWriteBlocked catch (e) {
+      if (mounted) setState(() => _error = e.messageHi);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Network se baat nahi ho payi. Dobara Save dabayein — '
-            'agar kharid save ho chuki hai to dobara nahi banegi.');
+        setState(
+          () => _error =
+              'Network se baat nahi ho payi. Dobara Save dabayein — '
+              'agar kharid save ho chuki hai to dobara nahi banegi.',
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -223,7 +260,11 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
     final total = _total;
     return Scaffold(
       appBar: AppBar(
-        leading: BahiBackButton(icon: Icons.arrow_back_ios_new_rounded, busy: _saving, onBack: widget.onBack),
+        leading: BahiBackButton(
+          icon: Icons.arrow_back_ios_new_rounded,
+          busy: _saving,
+          onBack: widget.onBack,
+        ),
         title: const Text('Purchase'),
       ),
       body: ListView(
@@ -237,17 +278,24 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                 initialValue: _supplier?.id,
                 decoration: InputDecoration(
                   labelText: 'Supplier',
-                  helperText: snapshot.hasError ? 'Suppliers load nahi hue' : null,
+                  helperText: snapshot.hasError
+                      ? 'Suppliers load nahi hue'
+                      : null,
                 ),
                 items: [
-                  const DropdownMenuItem<String?>(value: null, child: Text('Bina supplier (pura abhi diya)')),
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Bina supplier (pura abhi diya)'),
+                  ),
                   for (final s in suppliers)
                     DropdownMenuItem<String?>(
                       value: s.id,
                       // No dues for a helper (counter view, F7.4): the name only.
-                      child: Text(s.balancePaise == null || s.balancePaise == 0
-                          ? s.name
-                          : '${s.name} · dena ₹${formatPaiseAsRupees(s.balancePaise!)}'),
+                      child: Text(
+                        s.balancePaise == null || s.balancePaise == 0
+                            ? s.name
+                            : '${s.name} · dena ₹${formatPaiseAsRupees(s.balancePaise!)}',
+                      ),
                     ),
                 ],
                 onChanged: (id) => setState(() {
@@ -261,7 +309,10 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
           TextField(
             controller: _billNo,
             maxLength: 40,
-            decoration: const InputDecoration(labelText: 'Supplier ka bill no. — optional', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: 'Supplier ka bill no. — optional',
+              counterText: '',
+            ),
           ),
           const SizedBox(height: BahiSpacing.md),
           Card(
@@ -269,17 +320,29 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
               children: [
                 for (var i = 0; i < _lines.length; i++) ...[
                   ListTile(
-                    title: Text(_lines[i].product.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: Text('${_lines[i].qtyLabel} × ₹${formatPaiseAsRupees(_lines[i].unitCostPaise)}'),
+                    title: Text(
+                      _lines[i].product.name,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      '${_lines[i].qtyLabel} × ₹${formatPaiseAsRupees(_lines[i].unitCostPaise)}',
+                    ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('₹${formatPaiseAsRupees(_lines[i].amountPaise)}',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        Text(
+                          '₹${formatPaiseAsRupees(_lines[i].amountPaise)}',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                         IconButton(
                           tooltip: 'Hatayein',
                           icon: const Icon(Icons.close),
-                          onPressed: _saving ? null : () => setState(() => _lines.removeAt(i)),
+                          onPressed: _saving
+                              ? null
+                              : () => setState(() => _lines.removeAt(i)),
                         ),
                       ],
                     ),
@@ -290,7 +353,13 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
                   onPressed: _saving ? null : _addLine,
                   child: const Padding(
                     padding: EdgeInsets.symmetric(vertical: 10),
-                    child: Text('+ Item jodein', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    child: Text(
+                      '+ Item jodein',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -299,8 +368,19 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
           const SizedBox(height: BahiSpacing.md),
           Row(
             children: [
-              const Expanded(child: Text('Total', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
-              Text('₹${formatPaiseAsRupees(total)}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+              const Expanded(
+                child: Text(
+                  'Total',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                ),
+              ),
+              Text(
+                '₹${formatPaiseAsRupees(total)}',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: BahiSpacing.sm),
@@ -308,7 +388,10 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             controller: _paid,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: 'Abhi diya (₹)', hintText: '0 — sab udhaar'),
+            decoration: const InputDecoration(
+              labelText: 'Abhi diya (₹)',
+              hintText: '0 — sab udhaar',
+            ),
           ),
           const SizedBox(height: BahiSpacing.sm),
           BahiSegmentedPills<String>(
@@ -320,17 +403,27 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
           if (paid != null && paid <= total && total > 0)
             Text(
               'Supplier ko dena baaki: ₹${formatPaiseAsRupees(total - paid)}',
-              style: const TextStyle(fontSize: 16, color: BahiColors.moneyOut, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: 16,
+                color: BahiColors.moneyOut,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           const SizedBox(height: BahiSpacing.sm),
           TextField(
             controller: _note,
             maxLength: 500,
-            decoration: const InputDecoration(labelText: 'Note — optional', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: 'Note — optional',
+              counterText: '',
+            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: BahiSpacing.sm),
-            Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+            Text(
+              _error!,
+              style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15),
+            ),
           ],
         ],
       ),
@@ -338,8 +431,17 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
         child: Padding(
           padding: const EdgeInsets.all(BahiSpacing.md),
           child: _saving
-              ? const Center(heightFactor: 1.5, child: CircularProgressIndicator())
-              : BahiPill(label: 'Save', icon: Icons.check_rounded, style: BahiPillStyle.filled, expand: true, onPressed: _save),
+              ? const Center(
+                  heightFactor: 1.5,
+                  child: CircularProgressIndicator(),
+                )
+              : BahiPill(
+                  label: 'Save',
+                  icon: Icons.check_rounded,
+                  style: BahiPillStyle.filled,
+                  expand: true,
+                  onPressed: _save,
+                ),
         ),
       ),
     );
@@ -406,46 +508,79 @@ class _PurchaseLineSheetState extends State<_PurchaseLineSheet> {
   Widget build(BuildContext context) {
     final unit = _product?.unit ?? '';
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, 0, BahiSpacing.lg, BahiSpacing.lg),
+        padding: const EdgeInsets.fromLTRB(
+          BahiSpacing.lg,
+          0,
+          BahiSpacing.lg,
+          BahiSpacing.lg,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('Kharida gaya item', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            const Text(
+              'Kharida gaya item',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
             const SizedBox(height: BahiSpacing.md),
             DropdownButtonFormField<String>(
               initialValue: _product?.id,
               decoration: const InputDecoration(labelText: 'Item'),
               items: [
-                for (final p in widget.products) DropdownMenuItem(value: p.id, child: Text(p.name)),
+                for (final p in widget.products)
+                  DropdownMenuItem(value: p.id, child: Text(p.name)),
               ],
               onChanged: (id) => setState(() {
                 _product = widget.products.firstWhere((p) => p.id == id);
-                if (_cost.text.trim().isEmpty && _product!.purchasePricePaise != null) {
-                  _cost.text = formatPaiseAsRupees(_product!.purchasePricePaise!);
+                if (_cost.text.trim().isEmpty &&
+                    _product!.purchasePricePaise != null) {
+                  _cost.text = formatPaiseAsRupees(
+                    _product!.purchasePricePaise!,
+                  );
                 }
               }),
             ),
             const SizedBox(height: BahiSpacing.md),
             TextField(
               controller: _qty,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(labelText: unit.isEmpty ? 'Matra' : 'Matra ($unit)'),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: unit.isEmpty ? 'Matra' : 'Matra ($unit)',
+              ),
             ),
             const SizedBox(height: BahiSpacing.md),
             TextField(
               controller: _cost,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(labelText: unit.isEmpty ? 'Kimat (₹ per unit)' : 'Kimat (₹ per $unit)'),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: unit.isEmpty
+                    ? 'Kimat (₹ per unit)'
+                    : 'Kimat (₹ per $unit)',
+              ),
             ),
             if (_error != null) ...[
               const SizedBox(height: BahiSpacing.sm),
-              Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+              Text(
+                _error!,
+                style: const TextStyle(
+                  color: BahiColors.moneyOut,
+                  fontSize: 15,
+                ),
+              ),
             ],
             const SizedBox(height: BahiSpacing.md),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: BahiColors.brand, foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: BahiColors.brand,
+                foregroundColor: Colors.white,
+              ),
               onPressed: _submit,
               child: const Text('Jodein'),
             ),

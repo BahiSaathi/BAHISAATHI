@@ -22,6 +22,7 @@ import uuid
 
 from sqlalchemy import (
     CheckConstraint,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -34,9 +35,46 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from bahisaathi.db.base import Base, TZDateTime
 
-__all__ = ["RLS_EXEMPT_TABLES", "OtpRequest", "PhoneDirectory"]
+__all__ = ["RLS_EXEMPT_TABLES", "GoogleIdentity", "OtpRequest", "PhoneDirectory"]
 
-RLS_EXEMPT_TABLES: frozenset[str] = frozenset({"phone_directory", "otp_request"})
+RLS_EXEMPT_TABLES: frozenset[str] = frozenset(
+    {"phone_directory", "otp_request", "google_identity"}
+)
+
+
+class GoogleIdentity(Base):
+    """Pre-authentication Google subject or owner-created email invite.
+
+    Email is stored only as a keyed blind index. A row is linked to an existing user
+    before it can issue a session; an unlisted Google account can only create its own
+    shop. This table is intentionally outside RLS for the pre-auth lookup, like the
+    legacy phone directory.
+    """
+
+    __tablename__ = "google_identity"
+    __table_args__ = (
+        Index("uq_google_identity_sub", "google_sub", unique=True),
+        Index("uq_google_identity_email_bidx", "email_bidx", unique=True),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["bahi.app_user.tenant_id", "bahi.app_user.id"],
+            name="fk_google_identity_user",
+        ),
+        CheckConstraint(
+            "google_sub IS NOT NULL OR email_bidx IS NOT NULL",
+            name="ck_google_identity_has_claim",
+        ),
+        {"comment": "Pre-auth map from verified Google subject or invited email to one user."},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    google_sub: Mapped[str | None] = mapped_column(String(255))
+    email_bidx: Mapped[bytes | None] = mapped_column(LargeBinary)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        TZDateTime, nullable=False, server_default=text("now()")
+    )
 
 
 class PhoneDirectory(Base):

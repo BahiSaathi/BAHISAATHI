@@ -79,6 +79,9 @@ stale data — credit limits above all. See §4.
 | **NEW (F7.4)** Customer list without balances; one customer's balance | Yes | Yes | app | T0 | allowed |
 | **NEW (F7.4)** A customer's history, all-customer dues, shop totals, supplier dues | No | Yes | app | T0 | server_only |
 | **NEW (F7.4)** See the shop's phones | No | Yes | app only | T0 | server_only |
+| **NEW (Voice V1)** Get a voice ticket (`POST /v1/voice/ticket`, device-signed; 60 s, single use) | Yes | Yes | app | T0 | server_only |
+| **NEW (Voice V1)** Stream speech for a transcript (`WS /v1/voice/stream`; transcript only, nothing parsed or saved) | Yes | Yes | app | T0 | server_only |
+| **NEW (Voice V1)** Biasing vocabulary (`GET /v1/voice/vocabulary`; customer and product names only, never balances) | Yes | Yes | app | T0 | server_only |
 
 ### Owner's authenticated app only — never by voice
 
@@ -211,3 +214,20 @@ Primary plan for Milestone 5 is **tap a profile plus PIN**. Speaker ID ships off
 opt-in experiment behind `SpeakerIdPort`, because Azure's retirement on 30 September 2025 removed
 the obvious managed option and an on-device engine's real-world reliability with three speakers in
 a noisy shop is unknown until we measure it.
+
+## 7. Authentication and shop membership
+
+Google verifies a person's identity; it does not grant membership in a shop. The backend
+verifies the ID token signature, issuer, expiry, verified email and configured audience. A
+known Google subject signs into its linked user. A verified invited email may bind to the
+owner-created helper account. An unlinked account may create its own shop, or a legacy owner
+may claim a shop using its recovery code. Phone OTP and phone-based shop provisioning are
+test-only.
+
+| Endpoint | Access rule |
+|---|---|
+| `POST /v1/auth/google` | Verified Google account; session only for linked user or invitation |
+| `POST /v1/shops/google` | Verified Google account; creates a new shop and owner session |
+| `POST /v1/auth/google/claim` | Verified Google account plus legacy owner phone and recovery code |
+| `POST /v1/auth/google/link` | Existing device session, device signature and fresh PIN re-check |
+| `POST /v1/users/google-invite` | Owner session, device signature and fresh PIN re-check |

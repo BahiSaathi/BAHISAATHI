@@ -104,6 +104,61 @@ class OtpVerifyIn(Strict):
         return base64.b64decode(self.device_public_key_b64)
 
 
+class GoogleIdentityIn(Strict):
+    id_token: str = Field(min_length=20, max_length=16384)
+
+
+class GoogleDeviceIn(GoogleIdentityIn):
+    device_public_key_b64: str
+    device_kind: str = "PERSONAL"
+    model: str | None = None
+    os_version: str | None = None
+    app_version: str | None = None
+
+    @field_validator("device_public_key_b64")
+    @classmethod
+    def _google_key_decodable(cls, value: str) -> str:
+        try:
+            base64.b64decode(value, validate=True)
+        except Exception as exc:
+            raise ValueError("device_public_key_b64 is not valid base64") from exc
+        return value
+
+    @field_validator("device_kind")
+    @classmethod
+    def _google_device_kind(cls, value: str) -> str:
+        if value not in {"PERSONAL", "SHARED"}:
+            raise ValueError("device_kind must be PERSONAL or SHARED")
+        return value
+
+    @property
+    def device_public_key_der(self) -> bytes:
+        return base64.b64decode(self.device_public_key_b64)
+
+    @property
+    def device_info(self) -> dict[str, str | None]:
+        return {
+            "model": self.model,
+            "os_version": self.os_version,
+            "app_version": self.app_version,
+        }
+
+
+class GoogleShopCreateIn(GoogleDeviceIn):
+    shop_name: str = Field(min_length=1, max_length=120)
+    owner_name: str = Field(min_length=1, max_length=120)
+
+
+class GoogleOwnerClaimIn(GoogleDeviceIn):
+    phone: str = Field(min_length=10, max_length=20)
+    recovery_code: str = Field(min_length=16, max_length=40)
+
+
+class GoogleHelperInviteIn(Strict):
+    email: str = Field(min_length=3, max_length=320)
+    display_name: str = Field(min_length=1, max_length=120)
+
+
 class SignInOut(Strict):
     access_token: str
     refresh_token: str
@@ -114,6 +169,21 @@ class SignInOut(Strict):
     role: str
     seq_prefix: str
     needs_pin_setup: bool
+
+
+class GoogleShopCreateOut(Strict):
+    session: SignInOut
+    recovery_code: str
+
+
+class GoogleOwnerClaimOut(Strict):
+    session: SignInOut
+    recovery_code: str
+
+
+class GoogleSignInOut(Strict):
+    status: str
+    session: SignInOut | None = None
 
 
 class RefreshIn(Strict):
@@ -464,6 +534,7 @@ class CreateProductIn(Strict):
     occurred_at: dt.datetime
     business_date: dt.date
     idempotency_key: uuid.UUID
+    barcode: str | None = Field(default=None, max_length=64)
 
 
 class UpdateProductIn(Strict):
@@ -475,6 +546,7 @@ class UpdateProductIn(Strict):
     purchase_price_paise: int | None = None
     low_stock_qty: str | None = Field(default=None, max_length=24)
     archived: bool | None = None
+    barcode: str | None = Field(default=None, max_length=64)
 
 
 class ProductOut(Strict):
@@ -484,6 +556,7 @@ class ProductOut(Strict):
     sale_price_paise: int
     purchase_price_paise: int | None
     low_stock_qty: str | None
+    barcode: str | None = None
     # Stock on hand in the item's unit, as a decimal string: SUM of its movements.
     stock_qty: str
     is_negative: bool
@@ -668,3 +741,62 @@ class ExpensePageOut(Strict):
     # Pass back as `cursor` for the next page; null when there is none.
     next_cursor: str | None
     summary: ExpenseSummaryOut
+
+
+# ------------------------------------------------------------------ voice (V1, D-057)
+
+
+class VoiceTicketIn(Strict):
+    # Hindi and Hinglish are spoken as hi-IN; English as en-IN. Others wait for the owner.
+    language_code: str = Field(default="hi-IN", pattern=r"^(hi-IN|en-IN)$")
+
+
+class VoiceInterpretIn(Strict):
+    """Voice V2: one final transcript to understand. Nothing is written."""
+
+    transcript: str = Field(min_length=1, max_length=1000)
+    # The session's memory (kept by the app): recent turns and any open question.
+    history: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    pending: dict[str, Any] | None = None
+
+
+class VoiceSpeakIn(Strict):
+    """Voice V2: a reply to say aloud."""
+
+    text: str = Field(min_length=1, max_length=500)
+    language: str = Field(default="hi-IN", pattern="^(hi-IN|en-IN)$")
+
+
+class VoiceFillIn(Strict):
+    """Voice V2: fill one form (CUSTOMER, ITEM or SALE) from what was said."""
+
+    transcript: str = Field(min_length=1, max_length=1000)
+    form: str = Field(pattern="^(CUSTOMER|ITEM|SALE)$")
+
+
+class BillScanIn(Strict):
+    """A bill photo (JPEG/PNG, base64) to read into New Sale lines."""
+
+    image_b64: str = Field(min_length=100, max_length=8_000_000)
+    mime: str = Field(pattern="^image/(jpeg|png|webp)$")
+
+
+class VoiceTicketOut(Strict):
+    ticket: str
+    expires_in_s: int
+    # Audio the stream will accept: the utterance cap, or less if today's shop cap is
+    # nearly used up.
+    max_utterance_ms: int
+    sample_rate_hz: int
+    encoding: str  # always "pcm_s16le": 16-bit little-endian mono
+    stream_path: str
+
+
+class VoiceVocabularyOut(Strict):
+    """Names only. No balance, limit, price or phone -- the same for owner and helper."""
+
+    version: str
+    customers: list[str]
+    products: list[str]
+    # What is actually sent to the STT vendor (its documented limit is 50 terms).
+    keyterms: list[str]

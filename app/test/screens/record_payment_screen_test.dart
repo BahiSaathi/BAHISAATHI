@@ -23,10 +23,10 @@ final _uuidV4 = RegExp(
 );
 
 http.Response _json(Object body, int status) => http.Response(
-      jsonEncode(body),
-      status,
-      headers: const {'content-type': 'application/json'},
-    );
+  jsonEncode(body),
+  status,
+  headers: const {'content-type': 'application/json'},
+);
 
 Widget _screen({
   required http.Client client,
@@ -53,8 +53,9 @@ Widget _screen({
 }
 
 void main() {
-  testWidgets('no Save button exists until a valid amount has been previewed',
-      (tester) async {
+  testWidgets('no Save button exists until a valid amount has been previewed', (
+    tester,
+  ) async {
     final mock = MockClient((request) async => _json({}, 404));
     await tester.pumpWidget(_screen(client: mock));
 
@@ -63,113 +64,128 @@ void main() {
   });
 
   testWidgets(
-      'the read-back shows the amount, method and predicted new balance, then '
-      'Save sends exact integer paise with an idempotency key', (tester) async {
-    Map<String, dynamic>? sentBody;
-    final mock = MockClient((request) async {
-      sentBody = jsonDecode(request.body) as Map<String, dynamic>;
-      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
-    });
+    'the read-back shows the amount, method and predicted new balance, then '
+    'Save sends exact integer paise with an idempotency key',
+    (tester) async {
+      Map<String, dynamic>? sentBody;
+      final mock = MockClient((request) async {
+        sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
+      });
 
-    var saved = false;
-    await tester.pumpWidget(
-      _screen(client: mock, onSaved: () => saved = true, currentBalancePaise: 60000),
-    );
+      var saved = false;
+      await tester.pumpWidget(
+        _screen(
+          client: mock,
+          onSaved: () => saved = true,
+          currentBalancePaise: 60000,
+        ),
+      );
 
-    await tester.enterText(find.byType(TextField).first, '500');
-    await tester.tap(find.text('Digital'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
-    await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '500');
+      await tester.tap(find.text('Digital'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
+      await tester.pumpAndSettle();
 
-    // 60000 paise (₹600.00) owed, less a ₹500.00 payment, is ₹100.00 left.
-    expect(find.textContaining('₹500.00'), findsOneWidget);
-    expect(find.textContaining('Digital'), findsWidgets);
-    expect(find.textContaining('₹100.00'), findsOneWidget);
-    expect(find.widgetWithText(ElevatedButton, 'Save'), findsOneWidget);
+      // 60000 paise (₹600.00) owed, less a ₹500.00 payment, is ₹100.00 left.
+      expect(find.textContaining('₹500.00'), findsOneWidget);
+      expect(find.textContaining('Digital'), findsWidgets);
+      expect(find.textContaining('₹100.00'), findsOneWidget);
+      expect(find.widgetWithText(ElevatedButton, 'Save'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
 
-    expect(saved, isTrue);
-    expect(sentBody!['amount_paise'], 50000);
-    expect(sentBody!['amount_paise'], isA<int>());
-    expect(sentBody!['method'], 'DIGITAL');
-    expect(sentBody!['idempotency_key'], matches(_uuidV4));
-  });
+      expect(saved, isTrue);
+      expect(sentBody!['amount_paise'], 50000);
+      expect(sentBody!['amount_paise'], isA<int>());
+      expect(sentBody!['method'], 'DIGITAL');
+      expect(sentBody!['idempotency_key'], matches(_uuidV4));
+    },
+  );
 
   testWidgets(
-      'a retry after a lost response reuses the SAME idempotency key and the '
-      'same occurred_at', (tester) async {
-    final keys = <String>[];
-    final occurredAts = <String>[];
-    var calls = 0;
+    'a retry after a lost response reuses the SAME idempotency key and the '
+    'same occurred_at',
+    (tester) async {
+      final keys = <String>[];
+      final occurredAts = <String>[];
+      var calls = 0;
 
-    final mock = MockClient((request) async {
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      keys.add(body['idempotency_key'] as String);
-      occurredAts.add(body['occurred_at'] as String);
-      calls++;
-      if (calls == 1) {
-        // The committed write whose reply never came back.
-        throw http.ClientException('connection closed before full header');
-      }
-      return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
-    });
+      final mock = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        keys.add(body['idempotency_key'] as String);
+        occurredAts.add(body['occurred_at'] as String);
+        calls++;
+        if (calls == 1) {
+          // The committed write whose reply never came back.
+          throw http.ClientException('connection closed before full header');
+        }
+        return _json({'txn_id': 't1', 'new_balance_paise': 10000}, 201);
+      });
 
-    var saved = false;
-    await tester.pumpWidget(_screen(client: mock, onSaved: () => saved = true));
+      var saved = false;
+      await tester.pumpWidget(
+        _screen(client: mock, onSaved: () => saved = true),
+      );
 
-    await tester.enterText(find.byType(TextField).first, '500');
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
-    await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '500');
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
-    await tester.pumpAndSettle();
-    expect(saved, isFalse);
-    expect(find.textContaining('Network se baat nahi ho payi'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(saved, isFalse);
+      expect(
+        find.textContaining('Network se baat nahi ho payi'),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
 
-    expect(calls, 2);
-    expect(keys[1], keys[0]);
-    expect(occurredAts[1], occurredAts[0]);
-    expect(saved, isTrue);
-  });
+      expect(calls, 2);
+      expect(keys[1], keys[0]);
+      expect(occurredAts[1], occurredAts[0]);
+      expect(saved, isTrue);
+    },
+  );
 
-  testWidgets('changing the payment method mints a new idempotency key',
-      (tester) async {
-    // `method` is hashed into the server's content_hash, so reusing the key
-    // across a method change would be a 409 conflict, not a replay.
-    final keys = <String>[];
-    final methods = <String>[];
-    final mock = MockClient((request) async {
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      keys.add(body['idempotency_key'] as String);
-      methods.add(body['method'] as String);
-      throw http.ClientException('offline');
-    });
+  testWidgets(
+    'changing method while prior write is unresolved replays the prior method',
+    (tester) async {
+      // `method` is hashed into the server's content_hash, so reusing the key
+      // across a method change would be a 409 conflict, not a replay.
+      final keys = <String>[];
+      final methods = <String>[];
+      final mock = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        keys.add(body['idempotency_key'] as String);
+        methods.add(body['method'] as String);
+        throw http.ClientException('offline');
+      });
 
-    await tester.pumpWidget(_screen(client: mock));
+      await tester.pumpWidget(_screen(client: mock));
 
-    await tester.enterText(find.byType(TextField).first, '500');
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
-    await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '500');
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Back'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Digital'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Digital'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Aage Dekhein'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
 
-    expect(methods, ['CASH', 'DIGITAL']);
-    expect(keys, hasLength(2));
-    expect(keys[1], isNot(keys[0]));
-  });
+      expect(methods, ['CASH', 'CASH']);
+      expect(keys, hasLength(2));
+      expect(keys[1], keys[0]);
+    },
+  );
 }

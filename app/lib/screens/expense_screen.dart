@@ -40,7 +40,8 @@ DateTime _todayIst() {
   return DateTime(t.year, t.month, t.day);
 }
 
-String _ymd(DateTime d) => formatBusinessDate(DateTime.utc(d.year, d.month, d.day));
+String _ymd(DateTime d) =>
+    formatBusinessDate(DateTime.utc(d.year, d.month, d.day));
 
 /// Owns its controller, so it is disposed with the dialog — after the closing
 /// animation, not while the field is still on screen.
@@ -71,7 +72,10 @@ class _NewCategoryDialogState extends State<_NewCategoryDialog> {
         decoration: const InputDecoration(hintText: 'Jaise: Chai-paani, Safai'),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Rehne dein')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Rehne dein'),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(context, _controller.text.trim()),
           child: const Text('Jodein'),
@@ -120,7 +124,9 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   Future<void> _loadCategories() async {
     setState(() => _loadError = null);
     try {
-      final list = await widget.ledgerRepository.listExpenseCategories(widget.accessToken);
+      final list = await widget.ledgerRepository.listExpenseCategories(
+        widget.accessToken,
+      );
       if (mounted) setState(() => _categories = list);
     } catch (e) {
       if (mounted) setState(() => _loadError = e);
@@ -128,7 +134,10 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   }
 
   Future<void> _addCategory() async {
-    final name = await showDialog<String>(context: context, builder: (_) => const _NewCategoryDialog());
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => const _NewCategoryDialog(),
+    );
     if (name == null || name.isEmpty || !mounted) return;
     try {
       final added = await widget.ledgerRepository.createExpenseCategory(
@@ -146,7 +155,11 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.messageHi);
     } catch (_) {
-      if (mounted) setState(() => _error = 'Category nahi jud payi — network check karke dobara koshish karein.');
+      if (mounted) {
+        setState(
+          () => _error = 'Category nahi jud payi — network check karke dobara koshish karein.',
+        );
+      }
     }
   }
 
@@ -183,7 +196,8 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     final note = _note.text.trim();
     final reference = _reference.text.trim();
     final businessDate = _ymd(_date);
-    final snapshot = '${_category!.id}|$amount|$_method|$businessDate|$note|$reference';
+    final snapshot =
+        '${_category!.id}|$amount|$_method|$businessDate|$note|$reference';
     if (snapshot != _frozen) {
       _frozen = snapshot;
       _key = newIdempotencyKey();
@@ -203,8 +217,14 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
           style: const TextStyle(fontSize: 17, height: 1.4),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Badlein')),
-          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Confirm & Save')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Badlein'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Confirm & Save'),
+          ),
         ],
       ),
     );
@@ -234,11 +254,16 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
           _error = e.messageHi;
         });
       }
+    } on PendingMoneyWriteRecovered<ExpenseRecord> catch (e) {
+      if (mounted) widget.onSaved(e.result);
+    } on PendingMoneyWriteBlocked catch (e) {
+      if (mounted) setState(() => _error = e.messageHi);
     } catch (_) {
       if (mounted) {
         setState(() {
           _uncertain = true;
-          _error = 'Network se baat nahi ho payi — pata nahi kharcha save hua ya nahi. '
+          _error =
+              'Network se baat nahi ho payi — pata nahi kharcha save hua ya nahi. '
               'Dobara Save dabayein: wahi kharcha bheja jayega, do baar nahi judega. '
               'Kuch badalna ho to pehle Kharche list mein dekh lein.';
         });
@@ -252,13 +277,20 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     if (_loadError != null) {
       return Row(
         children: [
-          const Expanded(child: Text('Categories load nahi hui.', style: TextStyle(fontSize: 16))),
+          const Expanded(
+            child: Text(
+              'Categories load nahi hui.',
+              style: TextStyle(fontSize: 16),
+            ),
+          ),
           TextButton(onPressed: _loadCategories, child: const Text('Dobara')),
         ],
       );
     }
     final categories = _categories;
-    if (categories == null) return const Center(child: CircularProgressIndicator());
+    if (categories == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -267,10 +299,12 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
           ChoiceChip(
             label: Text(c.name),
             selected: _category?.id == c.id,
-            onSelected: _uncertain ? null : (_) => setState(() {
-              _category = c;
-              _error = null;
-            }),
+            onSelected: _uncertain
+                ? null
+                : (_) => setState(() {
+                    _category = c;
+                    _error = null;
+                  }),
           ),
         ActionChip(
           avatar: const Icon(Icons.add_rounded, size: 18),
@@ -286,7 +320,11 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     final businessDate = _ymd(_date);
     return Scaffold(
       appBar: AppBar(
-        leading: BahiBackButton(icon: Icons.arrow_back_ios_new_rounded, busy: _saving, onBack: widget.onBack),
+        leading: BahiBackButton(
+          icon: Icons.arrow_back_ios_new_rounded,
+          busy: _saving,
+          onBack: widget.onBack,
+        ),
         title: const Text('Expense'),
       ),
       body: !widget.isOwner
@@ -307,7 +345,9 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                 TextField(
                   controller: _amount,
                   readOnly: _uncertain,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   decoration: const InputDecoration(labelText: 'Rashi (₹)'),
                 ),
                 const SizedBox(height: BahiSpacing.sm),
@@ -323,7 +363,9 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.event_outlined),
                   title: Text(
-                    businessDate == businessDateNowIst() ? 'Aaj ($businessDate)' : businessDate,
+                    businessDate == businessDateNowIst()
+                        ? 'Aaj ($businessDate)'
+                        : businessDate,
                     style: const TextStyle(fontSize: 17),
                   ),
                   trailing: TextButton(
@@ -335,7 +377,10 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                   controller: _note,
                   readOnly: _uncertain,
                   maxLength: 500,
-                  decoration: const InputDecoration(labelText: 'Description — optional', counterText: ''),
+                  decoration: const InputDecoration(
+                    labelText: 'Description — optional',
+                    counterText: '',
+                  ),
                 ),
                 const SizedBox(height: BahiSpacing.sm),
                 TextField(
@@ -349,7 +394,13 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: BahiSpacing.sm),
-                  Text(_error!, style: const TextStyle(color: BahiColors.moneyOut, fontSize: 15)),
+                  Text(
+                    _error!,
+                    style: const TextStyle(
+                      color: BahiColors.moneyOut,
+                      fontSize: 15,
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -359,7 +410,10 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(BahiSpacing.md),
                 child: _saving
-                    ? const Center(heightFactor: 1.5, child: CircularProgressIndicator())
+                    ? const Center(
+                        heightFactor: 1.5,
+                        child: CircularProgressIndicator(),
+                      )
                     : BahiPill(
                         label: 'Save',
                         icon: Icons.check_rounded,

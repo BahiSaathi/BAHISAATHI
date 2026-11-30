@@ -25,8 +25,7 @@ class BahiSaathiApp extends StatefulWidget {
 }
 
 class _BahiSaathiAppState extends State<BahiSaathiApp> {
-  late final AuthRepository _auth =
-      widget.authRepository ?? AuthRepository();
+  late final AuthRepository _auth = widget.authRepository ?? AuthRepository();
   late final LedgerRepository _ledger =
       widget.ledgerRepository ?? LedgerRepository();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
@@ -45,19 +44,16 @@ class _BahiSaathiAppState extends State<BahiSaathiApp> {
       debugShowCheckedModeBanner: false,
       theme: buildBahiTheme(),
       scaffoldMessengerKey: _messenger,
-      home: _RootNavigator(authRepository: _auth, ledgerRepository: _ledger, messenger: _messenger),
+      home: _RootNavigator(
+        authRepository: _auth,
+        ledgerRepository: _ledger,
+        messenger: _messenger,
+      ),
     );
   }
 }
 
-enum _Screen {
-  resuming,
-  offline,
-  welcome,
-  login,
-  shopSetup,
-  shell,
-}
+enum _Screen { resuming, offline, welcome, login, shopSetup, shell }
 
 /// A plain state-based navigator rather than a routing package: this is
 /// still few enough top-level states that a router would add indirection
@@ -81,7 +77,7 @@ class _RootNavigator extends StatefulWidget {
 
 class _RootNavigatorState extends State<_RootNavigator> {
   _Screen _screen = _Screen.resuming;
-  String? _phoneForLogin;
+  String? _googleIdTokenForShop;
   String? _accessTokenForSignedIn;
 
   /// Why the cold start could not resume (shown on the offline screen).
@@ -118,11 +114,15 @@ class _RootNavigatorState extends State<_RootNavigator> {
         _accessTokenForSignedIn = null;
         _screen = _Screen.login;
       });
-      widget.messenger.currentState?.showSnackBar(const SnackBar(
-        duration: Duration(seconds: 8),
-        content: Text('Aap kaafi din se offline the. Suraksha ke liye OTP se dobara sign in '
-            'karein — aapka hisaab server par surakshit hai.'),
-      ));
+      widget.messenger.currentState?.showSnackBar(
+        const SnackBar(
+          duration: Duration(seconds: 8),
+          content: Text(
+            'Aap kaafi din se offline the. Suraksha ke liye OTP se dobara sign in '
+            'karein — aapka hisaab server par surakshit hai.',
+          ),
+        ),
+      );
       return;
     }
     setState(() {
@@ -132,9 +132,13 @@ class _RootNavigatorState extends State<_RootNavigator> {
     // Mid-use, the shopkeeper needs to know why they are back at the start. On a
     // cold start the app simply opens at Welcome, as it always has (no banner).
     if (wasInUse) {
-      widget.messenger.currentState?.showSnackBar(const SnackBar(
-        content: Text('Aapka session khatam ho gaya — kripya dobara sign in karein.'),
-      ));
+      widget.messenger.currentState?.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Aapka session khatam ho gaya — kripya dobara sign in karein.',
+          ),
+        ),
+      );
     }
   }
 
@@ -152,7 +156,8 @@ class _RootNavigatorState extends State<_RootNavigator> {
   /// sign-in (F7.2). Now the session and key are kept, and the shopkeeper is
   /// offered a retry.
   Future<void> _resumeSession() async {
-    if (mounted && _screen != _Screen.resuming) setState(() => _screen = _Screen.resuming);
+    if (mounted && _screen != _Screen.resuming)
+      setState(() => _screen = _Screen.resuming);
     try {
       final token = await _session.resume();
       if (!mounted) return;
@@ -164,7 +169,8 @@ class _RootNavigatorState extends State<_RootNavigator> {
       if (!mounted) return;
       // `_sessionEnded` may already have chosen where to go (offline limit ->
       // Login); only fall back to Welcome if it did not.
-      if (_screen == _Screen.resuming) setState(() => _screen = _Screen.welcome);
+      if (_screen == _Screen.resuming)
+        setState(() => _screen = _Screen.welcome);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -179,10 +185,18 @@ class _RootNavigatorState extends State<_RootNavigator> {
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('Sign out karein?'),
-        content: const Text('Dobara aane ke liye OTP lagega. Server par aapka hisaab surakshit rehta hai.'),
+        content: const Text(
+          'Dobara aane ke liye OTP lagega. Server par aapka hisaab surakshit rehta hai.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
-          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign out')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Nahi'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Sign out'),
+          ),
         ],
       ),
     );
@@ -203,7 +217,8 @@ class _RootNavigatorState extends State<_RootNavigator> {
 
       case _Screen.offline:
         final error = _resumeError;
-        final clockWrong = error is ApiException &&
+        final clockWrong =
+            error is ApiException &&
             error.code == 'DEVICE_ASSERTION_INVALID' &&
             '${error.details['reason']}'.contains('timestamp');
         final serverSaidNo = error is ApiException && !clockWrong;
@@ -214,22 +229,34 @@ class _RootNavigatorState extends State<_RootNavigator> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.wifi_off_rounded, size: 48, color: BahiColors.muted),
+                  const Icon(
+                    Icons.wifi_off_rounded,
+                    size: 48,
+                    color: BahiColors.muted,
+                  ),
                   const SizedBox(height: BahiSpacing.md),
                   Text(
-                    clockWrong ? 'Phone ka samay galat lag raha hai' : 'Server se jud nahi paaye',
+                    clockWrong
+                        ? 'Phone ka samay galat lag raha hai'
+                        : 'Server se jud nahi paaye',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: BahiSpacing.sm),
                   Text(
                     clockWrong
                         ? 'Phone ki settings mein "automatic date & time" chalu karein, phir dobara koshish karein.'
                         : serverSaidNo
-                            ? 'Server ne abhi session nahi maana. Dobara koshish karein, ya sign out karke sign in karein.'
-                            : 'Internet check karke dobara koshish karein. Aap sign in hi rahenge.',
+                        ? 'Server ne abhi session nahi maana. Dobara koshish karein, ya sign out karke sign in karein.'
+                        : 'Internet check karke dobara koshish karein. Aap sign in hi rahenge.',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 16, color: BahiColors.muted),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      color: BahiColors.muted,
+                    ),
                   ),
                   const SizedBox(height: BahiSpacing.lg),
                   BahiPill(
@@ -258,9 +285,11 @@ class _RootNavigatorState extends State<_RootNavigator> {
       case _Screen.login:
         return LoginScreen(
           authRepository: widget.authRepository,
-          initialPhone: _phoneForLogin,
           onBack: () => setState(() => _screen = _Screen.welcome),
-          onCreateShop: () => setState(() => _screen = _Screen.shopSetup),
+          onCreateShop: (token) => setState(() {
+            _googleIdTokenForShop = token;
+            _screen = _Screen.shopSetup;
+          }),
           onSignedIn: (SignInResult result) => setState(() {
             _session.adopt(result.accessToken);
             _accessTokenForSignedIn = result.accessToken;
@@ -274,10 +303,14 @@ class _RootNavigatorState extends State<_RootNavigator> {
       case _Screen.shopSetup:
         return ShopSetupScreen(
           authRepository: widget.authRepository,
+          googleIdToken: _googleIdTokenForShop!,
           onBack: () => setState(() => _screen = _Screen.login),
-          onShopCreated: (phone) => setState(() {
-            _phoneForLogin = phone;
-            _screen = _Screen.login;
+          onShopCreated: (SignInResult result) => setState(() {
+            _session.adopt(result.accessToken);
+            _accessTokenForSignedIn = result.accessToken;
+            _offerPinSetup = result.needsPinSetup && result.role == 'OWNER';
+            _googleIdTokenForShop = null;
+            _screen = _Screen.shell;
           }),
         );
 
@@ -292,7 +325,6 @@ class _RootNavigatorState extends State<_RootNavigator> {
           onSignOut: () => setState(() {
             _session.reset();
             _accessTokenForSignedIn = null;
-            _phoneForLogin = null;
             _screen = _Screen.welcome;
           }),
         );

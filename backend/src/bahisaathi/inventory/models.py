@@ -72,6 +72,18 @@ class Product(Base):
             unique=True,
             postgresql_where=text("archived_at IS NULL"),
         ),
+        CheckConstraint(
+            "barcode IS NULL OR "
+            "(length(barcode) BETWEEN 1 AND 64 AND barcode = btrim(barcode))",
+            name="ck_product_barcode",
+        ),
+        Index(
+            "uq_product_active_barcode",
+            "tenant_id",
+            "barcode",
+            unique=True,
+            postgresql_where=text("archived_at IS NULL AND barcode IS NOT NULL"),
+        ),
         {
             "comment": (
                 "Mutable master data. App role has SELECT, INSERT, UPDATE; "
@@ -88,6 +100,8 @@ class Product(Base):
     sale_price_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
     purchase_price_paise: Mapped[int | None] = mapped_column(BigInteger)
     low_stock_qty: Mapped[Decimal | None] = mapped_column(Numeric(18, 3))
+    # Printed code on the pack (EAN/UPC/QR text); unique among a shop's active items.
+    barcode: Mapped[str | None] = mapped_column(String(64))
     archived_at: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     created_by: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(

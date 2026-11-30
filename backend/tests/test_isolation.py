@@ -57,6 +57,7 @@ TENANT_TABLES = [
     "expense_category",
     "expense",
     "shop_profile",
+    "voice_usage",
 ]
 
 

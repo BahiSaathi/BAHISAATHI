@@ -16,13 +16,46 @@ from bahisaathi.api.deps import (
     system_db,
     verify_request_assertion,
 )
+from bahisaathi.auth import google as google_auth
+from bahisaathi.auth import service as auth_service
 from bahisaathi.config import Settings
+from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
+from bahisaathi.core.security import ACCESS_TOKEN_TTL_S
 from bahisaathi.tenancy import profile as shop_profile
 from bahisaathi.tenancy import service as shop_service
 from bahisaathi.tenancy.models import Role
 
 router = APIRouter(prefix="/v1", tags=["shop"])
+
+
+@router.post("/shops/google", response_model=s.GoogleShopCreateOut, status_code=201)
+def create_google_shop(
+    payload: s.GoogleShopCreateIn,
+    db: Session = Depends(system_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.GoogleShopCreateOut:
+    claims = google_auth.verify_id_token(payload.id_token, settings)
+    email_bidx = auth_service._email_bidx(claims, settings)
+    created = shop_service.create_google_shop(
+        db, settings, shop_name=payload.shop_name, owner_name=payload.owner_name,
+        google_sub=claims.sub, email_bidx=email_bidx,
+    )
+    session = auth_service.issue_google_session(
+        db, settings, tenant_id=created.tenant_id, user_id=created.owner_user_id,
+        device_public_key_der=payload.device_public_key_der,
+        device_kind=payload.device_kind, device_info=payload.device_info,
+    )
+    return s.GoogleShopCreateOut(
+        session=s.SignInOut(
+            access_token=session.access_token, refresh_token=session.refresh_token,
+            expires_in_s=ACCESS_TOKEN_TTL_S,
+            tenant_id=session.tenant_id,
+            user_id=session.user_id,
+            device_id=session.device_id, role=session.role, seq_prefix=session.seq_prefix,
+            needs_pin_setup=session.needs_pin_setup,
+        ), recovery_code=created.recovery_code,
+    )
 
 
 @router.post("/shops", response_model=s.CreateShopOut, status_code=201)
@@ -38,6 +71,8 @@ def create_shop(
     self-provisioning is a pilot convenience and is listed as such in PROGRESS.md
     rather than left to be discovered.
     """
+    if settings.environment != "test":
+        raise AppError(ErrorCode.NOT_FOUND)
     created = shop_service.create_shop_with_owner(
         db,
         settings,
@@ -112,6 +147,8 @@ def add_helper(
     caller: Caller = Depends(require_owner_reauth_signed),
     settings: Settings = Depends(get_settings_dep),
 ) -> s.AddHelperOut:
+    if settings.environment != "test":
+        raise AppError(ErrorCode.NOT_FOUND)
     user_id = shop_service.add_helper(
         caller.session,
         settings,
@@ -119,5 +156,22 @@ def add_helper(
         by_user_id=caller.user_id,
         phone=payload.phone,
         display_name=payload.display_name,
+    )
+    return s.AddHelperOut(user_id=user_id)
+
+
+@router.post("/users/google-invite", response_model=s.AddHelperOut, status_code=201)
+def invite_google_helper(
+    payload: s.GoogleHelperInviteIn,
+    caller: Caller = Depends(require_owner_reauth_signed),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.AddHelperOut:
+    email = payload.email.strip().casefold()
+    if "@" not in email or len(email) > 320:
+        raise AppError(ErrorCode.VALIDATION_FAILED)
+    email_bidx = security.blind_index(email, settings.blind_index_key)
+    user_id = shop_service.invite_google_helper(
+        caller.session, tenant_id=caller.tenant_id, by_user_id=caller.user_id,
+        email_bidx=email_bidx, display_name=payload.display_name,
     )
     return s.AddHelperOut(user_id=user_id)

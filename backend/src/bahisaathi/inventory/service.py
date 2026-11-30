@@ -113,6 +113,27 @@ def stock_of(session: Session, *, tenant_id: uuid.UUID, product_id: uuid.UUID) -
     return Decimal(total)
 
 
+def _barcode(value: object) -> str | None:
+    """A scanned code: trimmed, 1-64 printable characters; empty means none."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "barcode"})
+    code = value.strip()
+    if not code:
+        return None
+    if len(code) > 64 or not code.isprintable():
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "barcode"})
+    return code
+
+
+def _duplicate(exc: IntegrityError) -> AppError:
+    field = "barcode" if "uq_product_active_barcode" in str(exc.orig) else "name"
+    return AppError(
+        ErrorCode.VALIDATION_FAILED, details={"field": field, "reason": "duplicate"}
+    )
+
+
 def _product_dict(product: Product, stock: Decimal) -> dict[str, Any]:
     return {
         "id": product.id,
@@ -121,6 +142,7 @@ def _product_dict(product: Product, stock: Decimal) -> dict[str, Any]:
         "sale_price_paise": product.sale_price_paise,
         "purchase_price_paise": product.purchase_price_paise,
         "low_stock_qty": product.low_stock_qty,
+        "barcode": product.barcode,
         "stock_qty": stock,
         "is_negative": stock < 0,
         "is_low": product.low_stock_qty is not None and stock <= product.low_stock_qty,
@@ -215,6 +237,7 @@ def create_product(
     occurred_at: dt.datetime,
     business_date: dt.date,
     idempotency_key: uuid.UUID,
+    barcode: object = None,
 ) -> dict[str, Any]:
     """Add an item, optionally with opening stock (an OPENING movement in a STOCK txn).
 
@@ -231,20 +254,23 @@ def create_product(
     )
     low_stock = _qty(low_stock_qty, field="low_stock_qty", allow_none=True)
     opening = _qty(opening_stock_qty, field="opening_stock_qty", allow_none=True) or Decimal(0)
+    code = _barcode(barcode)
 
-    digest = security.content_hash(
-        {
-            "op": "CREATE_PRODUCT",
-            "name": clean,
-            "unit": unit_value,
-            "sale_price_paise": sale_price,
-            "purchase_price_paise": purchase_price,
-            "low_stock_qty": str(low_stock) if low_stock is not None else None,
-            "opening_stock_qty": str(opening),
-            "occurred_at": occurred_at.isoformat(),
-            "business_date": business_date.isoformat(),
-        }
-    )
+    hashed: dict[str, Any] = {
+        "op": "CREATE_PRODUCT",
+        "name": clean,
+        "unit": unit_value,
+        "sale_price_paise": sale_price,
+        "purchase_price_paise": purchase_price,
+        "low_stock_qty": str(low_stock) if low_stock is not None else None,
+        "opening_stock_qty": str(opening),
+        "occurred_at": occurred_at.isoformat(),
+        "business_date": business_date.isoformat(),
+    }
+    if code is not None:
+        # Only when present, so items created before barcodes keep their content hash.
+        hashed["barcode"] = code
+    digest = security.content_hash(hashed)
     existing = _check_idempotency(
         session, tenant_id=tenant_id, idempotency_key=idempotency_key, digest=digest
     )
@@ -262,17 +288,16 @@ def create_product(
             sale_price_paise=sale_price,
             purchase_price_paise=purchase_price,
             low_stock_qty=low_stock,
+            barcode=code,
             created_by=actor_user_id,
         )
     )
     try:
         session.flush()
     except IntegrityError as exc:
-        # uq_product_active_name: the check-free path, so two concurrent creates of the
-        # same name cannot both succeed.
-        raise AppError(
-            ErrorCode.VALIDATION_FAILED, details={"field": "name", "reason": "duplicate"}
-        ) from exc
+        # uq_product_active_name / uq_product_active_barcode: the check-free path, so two
+        # concurrent creates of the same name or code cannot both succeed.
+        raise _duplicate(exc) from exc
     # Opening stock has no purchase behind it, so no known cost (D-050): it is uncosted.
     session.add(
         ProductCostState(
@@ -353,6 +378,7 @@ def update_product(
     purchase_price_paise: Any = _UNSET,
     low_stock_qty: Any = _UNSET,
     archived: Any = _UNSET,
+    barcode: Any = _UNSET,
 ) -> dict[str, Any]:
     """Change an item's details. Owner only (checked by the route). Audited field by field.
 
@@ -412,6 +438,10 @@ def update_product(
             str(low) if low is not None else None,
         )
         product.low_stock_qty = low
+    if barcode is not _UNSET:
+        code = _barcode(barcode)
+        change("barcode", product.barcode, code)
+        product.barcode = code
     if archived is not _UNSET:
         if not isinstance(archived, bool):
             raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "archived"})
@@ -427,10 +457,8 @@ def update_product(
     try:
         session.flush()
     except IntegrityError as exc:
-        # Renaming (or un-archiving) onto another active item's name.
-        raise AppError(
-            ErrorCode.VALIDATION_FAILED, details={"field": "name", "reason": "duplicate"}
-        ) from exc
+        # Renaming (or un-archiving) onto another active item's name or barcode.
+        raise _duplicate(exc) from exc
 
     audit.record(
         session,

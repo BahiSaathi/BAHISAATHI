@@ -51,6 +51,7 @@ def _product_out(p: dict[str, Any], caller: Caller) -> s.ProductOut:
         # Cost, and so the margin, is the owner's (F7.4 review LOW-3, owner decision).
         purchase_price_paise=p["purchase_price_paise"] if caller.is_owner else None,
         low_stock_qty=_qty_str(p["low_stock_qty"]),
+        barcode=p.get("barcode"),
         stock_qty=str(p["stock_qty"]),
         is_negative=p["is_negative"],
         is_low=p["is_low"],
@@ -92,6 +93,7 @@ def create_product(
         occurred_at=payload.occurred_at,
         business_date=payload.business_date,
         idempotency_key=payload.idempotency_key,
+        barcode=payload.barcode,
     )
     return _product_out(product, caller)
 

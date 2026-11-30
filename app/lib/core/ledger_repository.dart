@@ -5,23 +5,238 @@
 /// per write attempt; see [LedgerRepository.recordUdhaar].
 library;
 
+import 'dart:async';
 import 'dart:math';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'api_client.dart';
 import 'secure_storage.dart';
 
+/// A previously uncertain write was replayed from encrypted storage. The
+/// current form was intentionally not sent; the user should inspect the
+/// ledger before entering another transaction.
+class PendingMoneyWriteRecovered<T> implements Exception {
+  const PendingMoneyWriteRecovered(this.result);
+  final T result;
+}
+
+abstract class PendingMoneyWriteBlocked implements Exception {
+  const PendingMoneyWriteBlocked();
+  String get messageHi;
+}
+
+class PendingMoneyWriteIdentityMismatch extends PendingMoneyWriteBlocked {
+  const PendingMoneyWriteIdentityMismatch();
+  @override
+  String get messageHi =>
+      'Is device par doosre account ki ek adhuri entry hai. Purane account mein sign in karke uska hisaab dekhein.';
+}
+
+class PendingMoneyWriteCorrupt extends PendingMoneyWriteBlocked {
+  const PendingMoneyWriteCorrupt();
+  @override
+  String get messageHi =>
+      'Ek purani adhuri entry khul nahi pa rahi. Nayi entry dobara bhejne se pehle ledger check karein ya support se baat karein.';
+}
+
 class LedgerRepository {
   LedgerRepository({BahiApiClient? apiClient, SecureStorage? secureStorage})
-      : _api = apiClient ?? BahiApiClient(),
-        _storage = secureStorage ?? SecureStorage();
+    : _api = apiClient ?? BahiApiClient(),
+      _storage = secureStorage ?? SecureStorage();
 
   final BahiApiClient _api;
+  final Map<String, String> _activeMoneyWrites = {};
+  final Map<String, String> _activeMoneyTokens = {};
+  final Map<String, Future<void>> _moneyWriteTails = {};
 
   /// Where this device's signing key lives — the same key `AuthRepository`
   /// generates at sign-in, loaded here rather than regenerated, since every
   /// money-writing call below needs to sign with it too.
   final SecureStorage _storage;
+
+  Future<T> _durableMoneyWrite<T>(
+    String kind,
+    String accessToken,
+    Map<String, dynamic> request,
+    Future<T> Function(Map<String, dynamic>) send,
+  ) async {
+    final previous = _moneyWriteTails[kind] ?? Future<void>.value();
+    final release = Completer<void>();
+    _moneyWriteTails[kind] = release.future;
+    await previous;
+    try {
+      return await _durableMoneyWriteLocked(kind, accessToken, request, send);
+    } finally {
+      release.complete();
+      if (identical(_moneyWriteTails[kind], release.future)) {
+        _moneyWriteTails.remove(kind);
+      }
+    }
+  }
+
+  Future<T> _durableMoneyWriteLocked<T>(
+    String kind,
+    String accessToken,
+    Map<String, dynamic> request,
+    Future<T> Function(Map<String, dynamic>) send,
+  ) async {
+    final session = await _storage.readSession();
+    final identity = session == null
+        ? null
+        : {
+            'tenant_id': session.tenantId,
+            'user_id': session.userId,
+            'device_id': session.deviceId,
+          };
+    final encodedRequest = jsonEncode({
+      'version': 1,
+      'identity': identity,
+      'request': request,
+    });
+    final priorJson = await _storage.readPendingMoneyWrite(kind);
+    if (priorJson != null) {
+      final dynamic decoded;
+      try {
+        decoded = jsonDecode(priorJson);
+      } on FormatException {
+        throw const PendingMoneyWriteCorrupt();
+      }
+      if (decoded is! Map<String, dynamic> ||
+          decoded['version'] != 1 ||
+          decoded['request'] is! Map<String, dynamic> ||
+          (decoded['identity'] != null &&
+              decoded['identity'] is! Map<String, dynamic>)) {
+        throw const PendingMoneyWriteCorrupt();
+      }
+      final envelope = decoded;
+      final priorIdentity = envelope['identity'] as Map<String, dynamic>?;
+      final isSameLiveAttempt =
+          _activeMoneyWrites[kind] == priorJson && encodedRequest == priorJson;
+      if (priorIdentity == null && _activeMoneyTokens[kind] != accessToken) {
+        throw const PendingMoneyWriteIdentityMismatch();
+      }
+      if (priorIdentity != null &&
+          (identity == null ||
+              priorIdentity['tenant_id'] != identity['tenant_id'] ||
+              priorIdentity['user_id'] != identity['user_id'] ||
+              priorIdentity['device_id'] != identity['device_id'])) {
+        throw const PendingMoneyWriteIdentityMismatch();
+      }
+      final prior = envelope['request'] as Map<String, dynamic>;
+      const requiredFields = {
+        'udhaar': [
+          'customer_id',
+          'amount_paise',
+          'note',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+        'payment_in': [
+          'customer_id',
+          'amount_paise',
+          'method',
+          'note',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+        'sale': [
+          'customer_id',
+          'lines',
+          'discount_paise',
+          'cash_paise',
+          'digital_paise',
+          'note',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+        'purchase': [
+          'supplier_id',
+          'supplier_bill_no',
+          'lines',
+          'cash_paise',
+          'digital_paise',
+          'note',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+        'payment_out': [
+          'supplier_id',
+          'amount_paise',
+          'method',
+          'note',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+        'expense': [
+          'category_id',
+          'amount_paise',
+          'method',
+          'note',
+          'reference',
+          'occurred_at',
+          'business_date',
+          'idempotency_key',
+        ],
+      };
+      if (!requiredFields.containsKey(kind) ||
+          !requiredFields[kind]!.every(prior.containsKey)) {
+        throw const PendingMoneyWriteCorrupt();
+      }
+      late final T result;
+      try {
+        result = await send(prior);
+      } on ApiException catch (error) {
+        if (error.statusCode < 500 &&
+            error.statusCode != 408 &&
+            error.statusCode != 425 &&
+            error.statusCode != 429) {
+          await _storage.clearPendingMoneyWrite(kind);
+          _activeMoneyWrites.remove(kind);
+          _activeMoneyTokens.remove(kind);
+        }
+        rethrow;
+      } on TypeError {
+        throw const PendingMoneyWriteCorrupt();
+      } on FormatException {
+        throw const PendingMoneyWriteCorrupt();
+      }
+      await _storage.clearPendingMoneyWrite(kind);
+      _activeMoneyWrites.remove(kind);
+      _activeMoneyTokens.remove(kind);
+      if (!isSameLiveAttempt) throw PendingMoneyWriteRecovered<T>(result);
+      return result;
+    }
+
+    final encoded = encodedRequest;
+    await _storage.savePendingMoneyWrite(kind, encoded);
+    _activeMoneyWrites[kind] = encoded;
+    _activeMoneyTokens[kind] = accessToken;
+    try {
+      final result = await send(request);
+      await _storage.clearPendingMoneyWrite(kind);
+      _activeMoneyWrites.remove(kind);
+      _activeMoneyTokens.remove(kind);
+      return result;
+    } on ApiException catch (error) {
+      // A 4xx is a definite refusal. A 5xx can happen after commit and must
+      // retain the exact request for an idempotent replay.
+      if (error.statusCode < 500 &&
+          error.statusCode != 408 &&
+          error.statusCode != 425 &&
+          error.statusCode != 429) {
+        await _storage.clearPendingMoneyWrite(kind);
+        _activeMoneyWrites.remove(kind);
+        _activeMoneyTokens.remove(kind);
+      }
+      rethrow;
+    }
+  }
 
   /// Where every request's access token comes from once signed in (F7.2).
   set tokenSource(AccessTokenSource? source) => _api.tokenSource = source;
@@ -35,8 +250,7 @@ class LedgerRepository {
   Future<List<LedgerEntry>> customerLedger(
     String accessToken,
     String customerId,
-  ) =>
-      _api.customerLedger(accessToken, customerId);
+  ) => _api.customerLedger(accessToken, customerId);
 
   Future<CreateCustomerResult> createCustomer({
     required String accessToken,
@@ -91,16 +305,30 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.recordUdhaar(
-      accessToken: accessToken,
-      customerId: customerId,
-      amountPaise: amountPaise,
-      note: note,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'udhaar',
+      accessToken,
+      {
+        'customer_id': customerId,
+        'amount_paise': amountPaise,
+        'note': note,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        return _api.recordUdhaar(
+          accessToken: accessToken,
+          customerId: p['customer_id'] as String,
+          amountPaise: p['amount_paise'] as int,
+          note: p['note'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -118,17 +346,32 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.recordPayment(
-      accessToken: accessToken,
-      customerId: customerId,
-      amountPaise: amountPaise,
-      method: method,
-      note: note,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'payment_in',
+      accessToken,
+      {
+        'customer_id': customerId,
+        'amount_paise': amountPaise,
+        'method': method,
+        'note': note,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        return _api.recordPayment(
+          accessToken: accessToken,
+          customerId: p['customer_id'] as String,
+          amountPaise: p['amount_paise'] as int,
+          method: p['method'] as String,
+          note: p['note'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -149,19 +392,48 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.createSale(
-      accessToken: accessToken,
-      customerId: customerId,
-      lines: lines,
-      discountPaise: discountPaise,
-      cashPaise: cashPaise,
-      digitalPaise: digitalPaise,
-      note: note,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'sale',
+      accessToken,
+      {
+        'customer_id': customerId,
+        'lines': [for (final line in lines) line.toJson()],
+        'discount_paise': discountPaise,
+        'cash_paise': cashPaise,
+        'digital_paise': digitalPaise,
+        'note': note,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        final savedLines = (p['lines'] as List)
+            .cast<Map<String, dynamic>>()
+            .map(
+              (line) => SaleLineInput(
+                description: line['description'] as String,
+                qtyBase: line['qty_base'] as String,
+                unit: line['unit'] as String?,
+                unitPricePaise: line['unit_price_paise'] as int,
+                productId: line['product_id'] as String?,
+              ),
+            )
+            .toList();
+        return _api.createSale(
+          accessToken: accessToken,
+          customerId: p['customer_id'] as String?,
+          lines: savedLines,
+          discountPaise: p['discount_paise'] as int,
+          cashPaise: p['cash_paise'] as int,
+          digitalPaise: p['digital_paise'] as int,
+          note: p['note'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -171,22 +443,20 @@ class LedgerRepository {
     String? to,
     String? customerId,
     int? limit,
-  }) =>
-      _api.listSales(
-        accessToken,
-        from: from,
-        to: to,
-        customerId: customerId,
-        limit: limit,
-      );
+  }) => _api.listSales(
+    accessToken,
+    from: from,
+    to: to,
+    customerId: customerId,
+    limit: limit,
+  );
 
   Future<List<TransactionRecord>> listTransactions(
     String accessToken, {
     String? from,
     String? to,
     int? limit,
-  }) =>
-      _api.listTransactions(accessToken, from: from, to: to, limit: limit);
+  }) => _api.listTransactions(accessToken, from: from, to: to, limit: limit);
 
   Future<SaleRecord> getSale(String accessToken, String txnId) =>
       _api.getSale(accessToken, txnId);
@@ -195,11 +465,15 @@ class LedgerRepository {
   // Same caller-owned idempotency-key and frozen-occurredAt contract as the
   // money writes above.
 
-  Future<List<ProductRecord>> listProducts(String accessToken, {bool includeArchived = false}) =>
-      _api.listProducts(accessToken, includeArchived: includeArchived);
+  Future<List<ProductRecord>> listProducts(
+    String accessToken, {
+    bool includeArchived = false,
+  }) => _api.listProducts(accessToken, includeArchived: includeArchived);
 
-  Future<List<StockMovementRecord>> listMovements(String accessToken, String productId) =>
-      _api.listMovements(accessToken, productId);
+  Future<List<StockMovementRecord>> listMovements(
+    String accessToken,
+    String productId,
+  ) => _api.listMovements(accessToken, productId);
 
   Future<ProductRecord> createProduct({
     required String accessToken,
@@ -209,6 +483,7 @@ class LedgerRepository {
     int? purchasePricePaise,
     String? lowStockQty,
     String? openingStockQty,
+    String? barcode,
     required DateTime occurredAt,
     required String businessDate,
     required String idempotencyKey,
@@ -222,6 +497,7 @@ class LedgerRepository {
       purchasePricePaise: purchasePricePaise,
       lowStockQty: lowStockQty,
       openingStockQty: openingStockQty,
+      barcode: barcode,
       occurredAt: occurredAt.toUtc().toIso8601String(),
       businessDate: businessDate,
       idempotencyKey: idempotencyKey,
@@ -271,7 +547,8 @@ class LedgerRepository {
 
   // ------------------------------------------------- suppliers and purchases (F4)
 
-  Future<List<SupplierRecord>> listSuppliers(String accessToken) => _api.listSuppliers(accessToken);
+  Future<List<SupplierRecord>> listSuppliers(String accessToken) =>
+      _api.listSuppliers(accessToken);
 
   Future<SupplierRecord> createSupplier({
     required String accessToken,
@@ -303,19 +580,46 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.createPurchase(
-      accessToken: accessToken,
-      supplierId: supplierId,
-      supplierBillNo: supplierBillNo,
-      lines: lines,
-      cashPaise: cashPaise,
-      digitalPaise: digitalPaise,
-      note: note,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'purchase',
+      accessToken,
+      {
+        'supplier_id': supplierId,
+        'supplier_bill_no': supplierBillNo,
+        'lines': [for (final line in lines) line.toJson()],
+        'cash_paise': cashPaise,
+        'digital_paise': digitalPaise,
+        'note': note,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        final savedLines = (p['lines'] as List)
+            .cast<Map<String, dynamic>>()
+            .map(
+              (line) => PurchaseLineInput(
+                productId: line['product_id'] as String,
+                qtyBase: line['qty_base'] as String,
+                unitCostPaise: line['unit_cost_paise'] as int,
+              ),
+            )
+            .toList();
+        return _api.createPurchase(
+          accessToken: accessToken,
+          supplierId: p['supplier_id'] as String?,
+          supplierBillNo: p['supplier_bill_no'] as String?,
+          lines: savedLines,
+          cashPaise: p['cash_paise'] as int,
+          digitalPaise: p['digital_paise'] as int,
+          note: p['note'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -329,17 +633,32 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.payOut(
-      accessToken: accessToken,
-      supplierId: supplierId,
-      amountPaise: amountPaise,
-      method: method,
-      note: note,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'payment_out',
+      accessToken,
+      {
+        'supplier_id': supplierId,
+        'amount_paise': amountPaise,
+        'method': method,
+        'note': note,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        return _api.payOut(
+          accessToken: accessToken,
+          supplierId: p['supplier_id'] as String,
+          amountPaise: p['amount_paise'] as int,
+          method: p['method'] as String,
+          note: p['note'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -353,15 +672,26 @@ class LedgerRepository {
     required BusinessProfileRecord details,
   }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.saveBusinessProfile(accessToken: accessToken, details: details, deviceKeyPair: keyPair);
+    return _api.saveBusinessProfile(
+      accessToken: accessToken,
+      details: details,
+      deviceKeyPair: keyPair,
+    );
   }
 
   // ------------------------------------------------------ PIN and team (F7.4)
 
   /// Sets this person's own PIN (device-signed).
-  Future<void> setPin({required String accessToken, required String pin}) async {
+  Future<void> setPin({
+    required String accessToken,
+    required String pin,
+  }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    await _api.setPin(accessToken: accessToken, pin: pin, deviceKeyPair: keyPair);
+    await _api.setPin(
+      accessToken: accessToken,
+      pin: pin,
+      deviceKeyPair: keyPair,
+    );
   }
 
   /// Checks the PIN; on success the session carries a fresh PIN check for a
@@ -370,7 +700,11 @@ class LedgerRepository {
       _api.verifyPin(accessToken: accessToken, pin: pin);
 
   /// A forgotten PIN, replaced with the shop's recovery code (device-signed).
-  Future<void> resetPin({required String accessToken, required String recoveryCode, required String newPin}) async {
+  Future<void> resetPin({
+    required String accessToken,
+    required String recoveryCode,
+    required String newPin,
+  }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
     await _api.resetPin(
       accessToken: accessToken,
@@ -382,12 +716,18 @@ class LedgerRepository {
 
   Future<String> createRecoveryCode(String accessToken) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.createRecoveryCode(accessToken: accessToken, deviceKeyPair: keyPair);
+    return _api.createRecoveryCode(
+      accessToken: accessToken,
+      deviceKeyPair: keyPair,
+    );
   }
 
   Future<PinResetState> requestPinReset(String accessToken) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.requestPinReset(accessToken: accessToken, deviceKeyPair: keyPair);
+    return _api.requestPinReset(
+      accessToken: accessToken,
+      deviceKeyPair: keyPair,
+    );
   }
 
   Future<void> cancelPinReset(String accessToken) async {
@@ -395,31 +735,96 @@ class LedgerRepository {
     await _api.cancelPinReset(accessToken: accessToken, deviceKeyPair: keyPair);
   }
 
-  Future<List<ShopUser>> listUsers(String accessToken) => _api.listUsers(accessToken);
+  Future<List<ShopUser>> listUsers(String accessToken) =>
+      _api.listUsers(accessToken);
 
-  Future<List<ShopDevice>> listDevices(String accessToken) => _api.listDevices(accessToken);
+  Future<List<ShopDevice>> listDevices(String accessToken) =>
+      _api.listDevices(accessToken);
 
-  Future<void> addHelper({required String accessToken, required String phone, required String displayName}) async {
+  Future<void> addHelper({
+    required String accessToken,
+    required String email,
+    required String displayName,
+  }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    await _api.addHelper(accessToken: accessToken, phone: phone, displayName: displayName, deviceKeyPair: keyPair);
+    await _api.addHelper(
+      accessToken: accessToken,
+      email: email,
+      displayName: displayName,
+      deviceKeyPair: keyPair,
+    );
   }
 
-  Future<void> revokeDevice({required String accessToken, required String deviceId}) async {
+  Future<void> revokeDevice({
+    required String accessToken,
+    required String deviceId,
+  }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    await _api.revokeDevice(accessToken: accessToken, deviceId: deviceId, deviceKeyPair: keyPair);
+    await _api.revokeDevice(
+      accessToken: accessToken,
+      deviceId: deviceId,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  // ------------------------------------------------------------ voice (V1, D-057)
+
+  /// Voice V2: what the shopkeeper said, as a proposal to confirm. Nothing is written.
+  Future<String> speakAudio(String accessToken, String text, {String language = 'hi-IN'}) =>
+      _api.speakAudio(accessToken: accessToken, text: text, language: language);
+
+  Future<Map<String, dynamic>> voiceFill(String accessToken, String transcript, String form) =>
+      _api.voiceFill(accessToken: accessToken, transcript: transcript, form: form);
+
+  Future<Map<String, dynamic>> scanBill(String accessToken, String imageB64, String mime) =>
+      _api.scanBill(accessToken: accessToken, imageB64: imageB64, mime: mime);
+
+  Future<Map<String, dynamic>> interpretVoice(
+    String accessToken,
+    String transcript, {
+    List<Map<String, String>> history = const [],
+    Map<String, dynamic>? pending,
+  }) =>
+      _api.interpretVoice(accessToken: accessToken, transcript: transcript, history: history, pending: pending);
+
+
+  /// A signed request for one utterance's voice ticket. Nothing is written.
+  Future<VoiceTicket> requestVoiceTicket(String accessToken, {required String languageCode}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.requestVoiceTicket(
+      accessToken: accessToken,
+      languageCode: languageCode,
+      deviceKeyPair: keyPair,
+    );
+  }
+
+  /// Where to open the stream for [ticket], and the headers to open it with:
+  /// the same device's bearer token, which the server matches to the ticket,
+  /// and the ticket itself in a header (never in the URL).
+  Future<(Uri, Map<String, String>)> voiceStreamTarget(String accessToken, VoiceTicket ticket) async {
+    final token = await _api.currentAccessToken(accessToken);
+    return (
+      _api.voiceStreamUri(ticket),
+      {'Authorization': 'Bearer $token', 'X-Voice-Ticket': ticket.ticket},
+    );
   }
 
   // -------------------------------------------------------------- expenses (F5)
 
-  Future<List<ExpenseCategoryRecord>> listExpenseCategories(String accessToken) =>
-      _api.listExpenseCategories(accessToken);
+  Future<List<ExpenseCategoryRecord>> listExpenseCategories(
+    String accessToken,
+  ) => _api.listExpenseCategories(accessToken);
 
   Future<ExpenseCategoryRecord> createExpenseCategory({
     required String accessToken,
     required String name,
   }) async {
     final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.createExpenseCategory(accessToken: accessToken, name: name, deviceKeyPair: keyPair);
+    return _api.createExpenseCategory(
+      accessToken: accessToken,
+      name: name,
+      deviceKeyPair: keyPair,
+    );
   }
 
   Future<ExpenseRecord> createExpense({
@@ -433,18 +838,34 @@ class LedgerRepository {
     required String businessDate,
     required String idempotencyKey,
   }) async {
-    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
-    return _api.createExpense(
-      accessToken: accessToken,
-      categoryId: categoryId,
-      amountPaise: amountPaise,
-      method: method,
-      note: note,
-      reference: reference,
-      occurredAt: occurredAt.toUtc().toIso8601String(),
-      businessDate: businessDate,
-      idempotencyKey: idempotencyKey,
-      deviceKeyPair: keyPair,
+    return _durableMoneyWrite(
+      'expense',
+      accessToken,
+      {
+        'category_id': categoryId,
+        'amount_paise': amountPaise,
+        'method': method,
+        'note': note,
+        'reference': reference,
+        'occurred_at': occurredAt.toUtc().toIso8601String(),
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      (p) async {
+        final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+        return _api.createExpense(
+          accessToken: accessToken,
+          categoryId: p['category_id'] as String,
+          amountPaise: p['amount_paise'] as int,
+          method: p['method'] as String,
+          note: p['note'] as String?,
+          reference: p['reference'] as String?,
+          occurredAt: p['occurred_at'] as String,
+          businessDate: p['business_date'] as String,
+          idempotencyKey: p['idempotency_key'] as String,
+          deviceKeyPair: keyPair,
+        );
+      },
     );
   }
 
@@ -456,22 +877,20 @@ class LedgerRepository {
     String? method,
     String? cursor,
     int? limit,
-  }) =>
-      _api.listExpenses(
-        accessToken,
-        from: from,
-        to: to,
-        categoryId: categoryId,
-        method: method,
-        cursor: cursor,
-        limit: limit,
-      );
+  }) => _api.listExpenses(
+    accessToken,
+    from: from,
+    to: to,
+    categoryId: categoryId,
+    method: method,
+    cursor: cursor,
+    limit: limit,
+  );
 
   Future<DashboardSummary> dashboardSummary(
     String accessToken,
     String businessDate,
-  ) =>
-      _api.dashboardSummary(accessToken, businessDate);
+  ) => _api.dashboardSummary(accessToken, businessDate);
 
   void dispose() => _api.close();
 }

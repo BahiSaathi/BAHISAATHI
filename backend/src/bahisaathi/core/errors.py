@@ -20,6 +20,10 @@ class ErrorCode:
     OTP_EXPIRED = "OTP_EXPIRED"
     OTP_ATTEMPTS_EXCEEDED = "OTP_ATTEMPTS_EXCEEDED"
     AUTH_REQUIRED = "AUTH_REQUIRED"
+    GOOGLE_AUTH_NOT_CONFIGURED = "GOOGLE_AUTH_NOT_CONFIGURED"
+    GOOGLE_TOKEN_INVALID = "GOOGLE_TOKEN_INVALID"
+    GOOGLE_ACCOUNT_NOT_LINKED = "GOOGLE_ACCOUNT_NOT_LINKED"
+    GOOGLE_ACCOUNT_ALREADY_LINKED = "GOOGLE_ACCOUNT_ALREADY_LINKED"
     AUTH_INVALID = "AUTH_INVALID"
     DEVICE_ASSERTION_INVALID = "DEVICE_ASSERTION_INVALID"
     DEVICE_REVOKED = "DEVICE_REVOKED"
@@ -34,6 +38,15 @@ class ErrorCode:
     # Saved from details that someone else has since changed (F6 business details).
     STALE_VERSION = "STALE_VERSION"
     SMS_NOT_CONFIGURED = "SMS_NOT_CONFIGURED"
+    # Voice V1 (D-057).
+    VOICE_NOT_CONFIGURED = "VOICE_NOT_CONFIGURED"
+    VOICE_TICKET_INVALID = "VOICE_TICKET_INVALID"
+    VOICE_RATE_LIMITED = "VOICE_RATE_LIMITED"
+    VOICE_DAILY_LIMIT = "VOICE_DAILY_LIMIT"
+    VOICE_STT_UNAVAILABLE = "VOICE_STT_UNAVAILABLE"
+    VOICE_STT_TIMEOUT = "VOICE_STT_TIMEOUT"
+    VOICE_PROTOCOL = "VOICE_PROTOCOL"
+    VOICE_STREAM_OPEN = "VOICE_STREAM_OPEN"
 
 
 _MESSAGES: dict[str, tuple[str, str]] = {
@@ -51,6 +64,22 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "बहुत बार गलत कोड डाला गया। नया कोड मांगें।",
     ),
     ErrorCode.AUTH_REQUIRED: ("Please sign in.", "कृपया साइन इन करें।"),
+    ErrorCode.GOOGLE_AUTH_NOT_CONFIGURED: (
+        "Google sign-in is not configured on this server.",
+        "इस सर्वर पर Google साइन-इन सेट नहीं है।",
+    ),
+    ErrorCode.GOOGLE_TOKEN_INVALID: (
+        "Google sign-in could not be verified. Please try again.",
+        "Google साइन-इन की पुष्टि नहीं हो सकी। फिर कोशिश करें।",
+    ),
+    ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED: (
+        "This Google account is not linked to a shop yet.",
+        "यह Google खाता अभी किसी दुकान से नहीं जुड़ा है।",
+    ),
+    ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED: (
+        "This Google account is already linked to another user.",
+        "यह Google खाता पहले से किसी दूसरे उपयोगकर्ता से जुड़ा है।",
+    ),
     ErrorCode.AUTH_INVALID: (
         "Your session has ended. Please sign in again.",
         "आपका सेशन खत्म हो गया। दोबारा साइन इन करें।",
@@ -91,6 +120,38 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "SMS delivery is not configured on this server.",
         "इस सर्वर पर SMS भेजना सेट नहीं है।",
     ),
+    ErrorCode.VOICE_NOT_CONFIGURED: (
+        "Voice is not set up on this server yet. Please type instead.",
+        "इस सर्वर पर आवाज़ अभी सेट नहीं है। कृपया टाइप करें।",
+    ),
+    ErrorCode.VOICE_TICKET_INVALID: (
+        "The voice session could not be started. Please try again.",
+        "आवाज़ सेशन शुरू नहीं हो सका। दोबारा कोशिश करें।",
+    ),
+    ErrorCode.VOICE_RATE_LIMITED: (
+        "Too many voice requests just now. Please wait a moment.",
+        "अभी बहुत बार आवाज़ इस्तेमाल हुई है। थोड़ी देर रुकें।",
+    ),
+    ErrorCode.VOICE_DAILY_LIMIT: (
+        "Today's voice limit for this shop is used up. Please type instead.",
+        "इस दुकान की आज की आवाज़ सीमा पूरी हो गई। कृपया टाइप करें।",
+    ),
+    ErrorCode.VOICE_STT_UNAVAILABLE: (
+        "Speech recognition is not available right now. Please type instead.",
+        "आवाज़ पहचान अभी उपलब्ध नहीं है। कृपया टाइप करें।",
+    ),
+    ErrorCode.VOICE_STT_TIMEOUT: (
+        "Speech recognition took too long. Please try again.",
+        "आवाज़ पहचानने में बहुत समय लगा। दोबारा कोशिश करें।",
+    ),
+    ErrorCode.VOICE_STREAM_OPEN: (
+        "This phone is already recording. Finish that first.",
+        "यह फ़ोन पहले से रिकॉर्ड कर रहा है। पहले उसे पूरा करें।",
+    ),
+    ErrorCode.VOICE_PROTOCOL: (
+        "The app sent something the server did not understand.",
+        "ऐप ने कुछ ऐसा भेजा जो सर्वर नहीं समझ सका।",
+    ),
 }
 
 _STATUS: dict[str, int] = {
@@ -99,6 +160,10 @@ _STATUS: dict[str, int] = {
     ErrorCode.OTP_EXPIRED: 400,
     ErrorCode.OTP_ATTEMPTS_EXCEEDED: 429,
     ErrorCode.AUTH_REQUIRED: 401,
+    ErrorCode.GOOGLE_AUTH_NOT_CONFIGURED: 503,
+    ErrorCode.GOOGLE_TOKEN_INVALID: 401,
+    ErrorCode.GOOGLE_ACCOUNT_NOT_LINKED: 404,
+    ErrorCode.GOOGLE_ACCOUNT_ALREADY_LINKED: 409,
     ErrorCode.AUTH_INVALID: 401,
     ErrorCode.DEVICE_ASSERTION_INVALID: 401,
     ErrorCode.DEVICE_REVOKED: 403,
@@ -114,6 +179,14 @@ _STATUS: dict[str, int] = {
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.STALE_VERSION: 409,
     ErrorCode.SMS_NOT_CONFIGURED: 503,
+    ErrorCode.VOICE_NOT_CONFIGURED: 503,
+    ErrorCode.VOICE_TICKET_INVALID: 401,
+    ErrorCode.VOICE_RATE_LIMITED: 429,
+    ErrorCode.VOICE_DAILY_LIMIT: 429,
+    ErrorCode.VOICE_STT_UNAVAILABLE: 502,
+    ErrorCode.VOICE_STT_TIMEOUT: 504,
+    ErrorCode.VOICE_PROTOCOL: 400,
+    ErrorCode.VOICE_STREAM_OPEN: 409,
 }
 
 
