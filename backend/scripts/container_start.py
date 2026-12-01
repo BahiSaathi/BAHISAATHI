@@ -39,14 +39,19 @@ def wait_for_db(url: str, seconds: int = 60) -> None:
 
 def main() -> None:
     settings = get_settings()
-    print("waiting for the database ...", flush=True)
-    wait_for_db(settings.database_url)
-    app_password = conn_parts(settings.app_database_url).password
-    if not app_password:
-        raise SystemExit("BAHI_APP_DATABASE_URL needs a password")
-    apply_bootstrap(conn_parts(settings.database_url), app_password)
-    print("bootstrap applied; migrating ...", flush=True)
-    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, check=True)
+    # BAHI_DB_SETUP=0 (a hosted database such as Supabase, migrated by its owner on
+    # purpose): only serve. A deploy must never bootstrap or migrate a shared database
+    # on its own.
+    if os.environ.get("BAHI_DB_SETUP", "1") != "0":
+        print("waiting for the database ...", flush=True)
+        wait_for_db(settings.database_url)
+        app_password = conn_parts(settings.app_database_url).password
+        if not app_password:
+            raise SystemExit("BAHI_APP_DATABASE_URL needs a password")
+        apply_bootstrap(conn_parts(settings.database_url), app_password)
+        print("bootstrap applied; migrating ...", flush=True)
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT,
+                       check=True)
     port = os.environ.get("PORT", "8000")
     os.execvp(sys.executable, [
         sys.executable, "-m", "uvicorn", "bahisaathi.main:app",

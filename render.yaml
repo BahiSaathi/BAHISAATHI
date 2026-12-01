@@ -1,0 +1,31 @@
+# Render Blueprint: the live demo as one web service (API + web app, one link).
+# Database: an existing Postgres (Supabase) that is already migrated -- this service
+# never bootstraps or migrates it (BAHI_DB_SETUP=0). Secrets are entered in the Render
+# dashboard (sync: false), never stored in this file.
+services:
+  - type: web
+    name: bahisaathi
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/render.Dockerfile
+    dockerContext: .
+    healthCheckPath: /v1/health
+    envVars:
+      - key: BAHI_ENVIRONMENT
+        value: dev
+      - key: BAHI_DEMO_LOGIN
+        value: "true"
+      - key: BAHI_DB_SETUP
+        value: "0"
+      - key: BAHI_JWT_SECRET
+        generateValue: true
+      - key: BAHI_BLIND_INDEX_KEY_B64
+        generateValue: true
+      - key: BAHI_DATABASE_URL
+        sync: false
+      - key: BAHI_APP_DATABASE_URL
+        sync: false
+      - key: BAHI_GEMINI_API_KEY
+        sync: false
+      - key: BAHI_SARVAM_API_KEY
+        sync: false

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -190,4 +192,14 @@ def ready() -> dict[str, Any]:
     """
     with app_engine().connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ready", "schema_version": "0013_voice_ticket"}
+    return {"status": "ready", "schema_version": "0015_product_barcode"}
+
+
+# One-service deploys (Render): the prebuilt Flutter web app is served from the same
+# origin as the API, so the app calls /v1 directly -- no CORS, one link. Mounted last,
+# so every /v1 route above always wins. Unset (docker compose, development) = API only.
+_web_dir = os.environ.get("BAHI_WEB_DIR")
+if _web_dir and Path(_web_dir).is_dir():
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=_web_dir, html=True), name="web")
