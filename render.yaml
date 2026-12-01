@@ -7,6 +7,9 @@ services:
     name: bahisaathi
     runtime: docker
     plan: free
+    # Next to the database (Supabase ap-south-1, Mumbai): every request makes several
+    # database round trips, so the default US region made each one ~4x slower.
+    region: singapore
     dockerfilePath: ./deploy/render.Dockerfile
     dockerContext: .
     healthCheckPath: /v1/health
