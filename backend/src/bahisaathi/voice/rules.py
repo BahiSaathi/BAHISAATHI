@@ -71,6 +71,96 @@ _YES = re.compile(r"^(haan|haa|ha|han|hanji|haan ji|yes|yeah|ok|okay|theek|thik|
 _NO = re.compile(r"^(nahi|nahin|nai|na|no|cancel|mat|rehne do|sirf bill)\b")
 
 
+# ------------------------------------------------------------------ Devanagari
+# Browser speech recognition in Hindi returns Devanagari ("सुरेश को पांच सौ उधार").
+# Basic mode matches Roman keywords, so it is transliterated first, simply and
+# predictably: consonant + matra, an inherent "a" only before another consonant, and
+# "aa" written as "a" -- "suresh ko panch sau udhar". Names are matched fuzzily later.
+
+_DEVA_VOWELS = {
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e",
+    "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o",
+}
+_DEVA_MATRAS = {
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "ृ": "ri", "े": "e", "ै": "ai",
+    "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e",
+}
+_DEVA_CONS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "ch", "छ": "chh", "ज": "j",
+    "झ": "jh", "ञ": "n", "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n", "त": "t",
+    "थ": "th", "द": "d", "ध": "dh", "न": "n", "प": "p", "फ": "ph", "ब": "b", "भ": "bh",
+    "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s",
+    "ह": "h", "ड़": "d", "ढ़": "dh", "क़": "k", "ख़": "kh", "ग़": "g", "ज़": "z", "फ़": "f",
+}
+_NUKTA_FORMS = {"ड़": "ड़", "ढ़": "ढ़", "क़": "क़", "ख़": "ख़", "ग़": "ग़",
+                "ज़": "ज़", "फ़": "फ़"}
+_DEVA_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _deva_to_roman(text: str) -> str:
+    if not re.search(r"[ऀ-ॿ]", text):
+        return text
+    for composed, decomposed in _NUKTA_FORMS.items():
+        text = text.replace(composed, decomposed)
+    text = text.translate(_DEVA_DIGITS)
+    out: list[str] = []
+    chars = list(text)
+    i = 0
+    while i < len(chars):
+        c = chars[i]
+        pair = c + chars[i + 1] if i + 1 < len(chars) else ""
+        if pair in _DEVA_CONS:
+            c, step = pair, 2
+        else:
+            step = 1
+        if c in _DEVA_CONS:
+            out.append(_DEVA_CONS[c])
+            nxt = chars[i + step] if i + step < len(chars) else ""
+            after = chars[i + step + 1] if i + step + 1 < len(chars) else ""
+            if nxt in _DEVA_MATRAS:
+                out.append(_DEVA_MATRAS[nxt])
+                step += 1
+            elif nxt == "्":
+                step += 1  # virama: no vowel
+            elif nxt in _DEVA_CONS or nxt + after in _DEVA_CONS:
+                out.append("a")  # inherent vowel before another consonant
+            i += step
+            continue
+        if c in _DEVA_VOWELS:
+            out.append(_DEVA_VOWELS[c])
+        elif c in ("ं", "ँ"):
+            out.append("n")
+        elif c == chr(0x0903):  # visarga
+            out.append("h")
+        elif c in _DEVA_MATRAS or c in ("्", "़"):
+            pass
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# Common spellings the transliteration gives for keywords, mapped to the Roman ones.
+_DEVA_ALIASES = {
+    "bil": "bill", "bilal": "bill", "bailens": "balance", "bailans": "balance",
+    "die": "diye", "diya": "diye", "rupaye": "rupaye", "rupe": "rupaye", "rupay": "rupaye",
+    "kilogram": "kilo", "grahak": "customer", "aitam": "item", "saman": "item",
+    "baki": "baki", "chhod": "nahi", "han": "haan", "ha": "haan", "jodie": "jodo",
+    "jodiye": "jodo", "joda": "jodo", "dikhaie": "dikhao", "dikhaiye": "dikhao",
+    "klier": "clear", "kliyar": "clear", "pemeint": "payment", "pement": "payment",
+    "yupiai": "upi", "kaish": "cash", "kesh": "cash", "pekat": "packet", "paiket": "packet",
+    "litar": "litre", "darjan": "dozen", "darjen": "dozen", "rupye": "rupaye",
+    "rupaya": "rupaye", "kastamar": "customer", "prophit": "profit", "aj": "aaj",
+    "saf": "saaf", "maigi": "maggi", "ata": "aata", "chaval": "chawal", "nai": "nayi",
+    "naya": "naya", "nae": "naye", "becha": "becha", "bikri": "bikri", "stak": "stock",
+    "stok": "stock", "kilo": "kilo", "gram": "gram", "pis": "piece", "pees": "piece",
+}
+
+
+def _roman_aliases(t: str) -> str:
+    return " ".join(_DEVA_ALIASES.get(w, w) for w in t.split())
+
+
 # ------------------------------------------------------------------ text cleanup
 
 
@@ -97,7 +187,10 @@ def _numbers(t: str) -> str:
 
 
 def _clean(text: str) -> str:
-    t = text.lower()
+    deva = bool(re.search(r"[ऀ-ॿ]", text))
+    t = _deva_to_roman(text).lower()
+    if deva:
+        t = _roman_aliases(re.sub(r"[^\w.\s]", " ", t))
     t = re.sub(r"(\d),(\d)", r"\1\2", t)  # 1,000 -> 1000
     t = t.replace("₹", " rs ").replace("/-", " rs ")
     t = re.sub(r"[^\w.\s]", " ", t)
@@ -167,7 +260,7 @@ def _lines(t: str) -> list[dict[str, Any]]:
     A price is taken only when said with rupees, and only for the line it follows."""
     lines: list[dict[str, Any]] = []
     name_re = rf"((?:(?!{_STOP_NAME}\b)[a-z]+ ?){{1,3}})"
-    price_re = rf"(?: ?(?:at|@)? ?(\d+(?:\.\d+)?) ?rupees\b(?: ?(?:per|ka|ki|ke|/))?" \
+    price_re = rf"(?: ?(?:at|@)? ?(\d+(?:\.\d+)?) ?{_CURRENCY}\b(?: ?(?:per|ka|ki|ke|/))?" \
                rf"(?: ?(?:{_UNITS_RE})\b)?)?"
     qty_first = re.compile(rf"(\d+(?:\.\d+)?) ?({_UNITS_RE})?\b ?{name_re}{price_re}")
     for m in qty_first.finditer(t):

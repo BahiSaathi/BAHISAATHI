@@ -47,8 +47,8 @@ void _finish([String? error]) {
 /// when [browserListenStop] is called) and then calls [onDone] with the text, or
 /// with an error message the screen should show.
 ///
-/// "Hinglish" is recognised as Indian English, which keeps it in Roman script
-/// ("Ramesh ko 500 udhaar"); "Hindi" gives Devanagari.
+/// "Hindi / Hinglish" (hi-IN) hears Indian names and Hindi words correctly and gives
+/// Devanagari; "English" (en-IN) gives Roman script.
 void browserListenStart(
   String language, {
   required void Function(String partial) onPartial,
@@ -66,7 +66,9 @@ void browserListenStart(
   _interim = '';
   _onDone = onDone;
   final r = ctor.callAsConstructor<JSObject>();
-  r['lang'] = (language == 'hi-IN-deva' ? 'hi-IN' : 'en-IN').toJS;
+  // Hindi recognition hears Indian names and Hindi words correctly ("सुरेश", not
+  // "Swedish"); the server reads Devanagari (Gemini, or basic mode's transliteration).
+  r['lang'] = (language == 'en-IN' ? 'en-IN' : 'hi-IN').toJS;
   r['interimResults'] = true.toJS;
   r['continuous'] = true.toJS;
   r['maxAlternatives'] = 1.toJS;

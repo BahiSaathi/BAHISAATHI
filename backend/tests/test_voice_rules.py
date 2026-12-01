@@ -95,3 +95,27 @@ def test_item_form() -> None:
 )
 def test_intents(said: str, intent: str) -> None:
     assert understand(said)["intent"] == intent
+
+
+@pytest.mark.parametrize(
+    ("said", "intent", "fields"),
+    [
+        # Chrome's Hindi recognition returns Devanagari; basic mode transliterates it.
+        ("सुरेश को पांच सौ रुपये उधार", "UDHAAR", {"amount": "500", "customer_name": "Suresh"}),
+        ("रमेश से दो हज़ार रुपये मिले", "PAYMENT", {"amount": "2000", "customer_name": "Ramesh"}),
+        ("नया कस्टमर सुरेश कुमार", "ADD_CUSTOMER", {"customer_name": "Suresh Kumar"}),
+        ("सुरेश का बैलेंस", "ASK_BALANCE", {"customer_name": "Suresh"}),
+        ("आज का प्रॉफिट बताओ", "BLOCKED", {}),
+    ],
+)
+def test_devanagari(said: str, intent: str, fields: dict[str, str]) -> None:
+    cmd = understand(said)
+    assert cmd["intent"] == intent
+    for key, value in fields.items():
+        assert cmd[key] == value
+
+
+def test_devanagari_bill_price() -> None:
+    cmd = understand("रमेश का 2 किलो चावल 50 रुपये किलो का बिल बनाओ")
+    assert cmd["customer_name"] == "Ramesh"
+    assert cmd["lines"] == [{"name": "Chawal", "qty": "2", "unit": "kg", "price": "50"}]

@@ -10213,7 +10213,7 @@ return}try{o=$.b1B
 if(o!=null)A.kt(o,"abort",null,t.X)}catch(r){}$.b1c=$.b13=""
 $.b6R=b
 s=A.anx(p,null,t.m)
-q=a==="hi-IN-deva"?"hi-IN":"en-IN"
+q=a==="en-IN"?"en-IN":"hi-IN"
 s.lang=q
 s.interimResults=!0
 s.continuous=!0
