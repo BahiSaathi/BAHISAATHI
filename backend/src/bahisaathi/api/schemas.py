@@ -312,6 +312,35 @@ class CustomerLedgerEntryOut(Strict):
     occurred_at: str
     recorded_at: str
     running_balance_paise: int
+    # F7.6 (D-064): set on a REVERSAL -- the entry it takes back.
+    reverses_txn_id: uuid.UUID | None = None
+    # Set on an entry the owner took back: by which reversal, when, by whom, and why.
+    reversed_by_txn_id: uuid.UUID | None = None
+    reversed_at: str | None = None
+    reversed_by_name: str | None = None
+    reversal_reason: str | None = None
+    # The owner may still take this entry back (plain udhaar, payment, opening balance).
+    reversible: bool = False
+
+
+class ReverseEntriesIn(Strict):
+    """F7.6: take back one or more of this customer's khata entries, all or nothing."""
+
+    txn_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)
+    reason: str | None = Field(default=None, max_length=200)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class ReversalOut(Strict):
+    txn_id: uuid.UUID
+    reversal_txn_id: uuid.UUID
+
+
+class ReverseEntriesOut(Strict):
+    reversals: list[ReversalOut]
+    new_balance_paise: int
 
 
 class RecordUdhaarIn(Strict):

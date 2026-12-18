@@ -80,7 +80,10 @@ class _PinDialogState extends State<PinDialog> {
     super.dispose();
   }
 
-  static bool _valid(String pin) => RegExp(r'^\d{4,8}$').hasMatch(pin);
+  /// A new PIN is exactly 4 digits (D-064); checking accepts the 4-8 digits a
+  /// PIN chosen before that rule may have.
+  bool _valid(String pin) =>
+      RegExp(_mode == _Mode.check ? r'^\d{4,8}$' : r'^\d{4}$').hasMatch(pin);
 
   void _switchTo(_Mode mode, {String? error}) => setState(() {
         _mode = mode;
@@ -93,7 +96,9 @@ class _PinDialogState extends State<PinDialog> {
   Future<void> _submit() async {
     final pin = _pin.text;
     if (!_valid(pin)) {
-      setState(() => _error = 'PIN 4 se 8 ankon ka hona chahiye.');
+      setState(() => _error = _mode == _Mode.check
+          ? 'PIN 4 se 8 ankon ka hota hai.'
+          : 'Naya PIN 4 ankon ka hona chahiye.');
       return;
     }
     if (_mode != _Mode.check && pin != _again.text) {
@@ -200,7 +205,10 @@ class _PinDialogState extends State<PinDialog> {
         keyboardType: secret ? TextInputType.number : TextInputType.visiblePassword,
         textCapitalization: secret ? TextCapitalization.none : TextCapitalization.characters,
         inputFormatters: secret
-            ? [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(8)]
+            ? [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(_mode == _Mode.check ? 8 : 4),
+              ]
             : [LengthLimitingTextInputFormatter(40)],
         decoration: InputDecoration(labelText: label),
         onSubmitted: (_) => _busy ? null : _submit(),
@@ -212,7 +220,8 @@ class _PinDialogState extends State<PinDialog> {
       _Mode.check => ('PIN daalein', 'Yeh kaam karne se pehle apna PIN daalein.', 'Aage badhein'),
       _Mode.create => (
           'Naya PIN banayein',
-          'Yeh PIN helper jodne aur phone hatane jaise kaamon ke liye poocha jayega.',
+          '4 ankon ka PIN chunein. Yeh helper jodne, phone hatane aur khata ki entry hatane '
+              'jaise kaamon ke liye poocha jayega.',
           'PIN banayein'
         ),
       _Mode.recover => (

@@ -62,6 +62,8 @@ class AuditAction:
     EXPENSE_CATEGORY_CREATED = "EXPENSE_CATEGORY_CREATED"
     EXPENSE_RECORDED = "EXPENSE_RECORDED"
     SHOP_PROFILE_UPDATED = "SHOP_PROFILE_UPDATED"
+    # F7.6: the owner took back a khata entry (one row per reversed entry).
+    ENTRY_REVERSED = "ENTRY_REVERSED"
 
 
 class Decision:

@@ -452,6 +452,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/v1/customers/{customer_id}/ledger"): OWNER,
     ("POST", "/v1/customers/{customer_id}/udhaar"): BOTH,
     ("POST", "/v1/customers/{customer_id}/payments"): BOTH,
+    # F7.6 (D-064): taking back khata entries -- owner, fresh PIN, device-signed.
+    ("POST", "/v1/customers/{customer_id}/reversals"): OWNER_PIN,
     ("POST", "/v1/sales"): BOTH,
     ("GET", "/v1/sales"): COUNTER,
     ("GET", "/v1/sales/{txn_id}"): COUNTER,
@@ -517,6 +519,8 @@ def test_every_owner_route_refuses_a_helper(client, shop, method, path):
         "/v1/expense-categories": {"name": "Chai"},
         "/v1/expenses": {**money, "category_id": str(uuid.uuid4())},
         "/v1/auth/pin/reset": {"recovery_code": "AAAAA-BBBBB-CCCCC-DDDDD", "new_pin": "2468"},
+        "/v1/customers/{customer_id}/reversals": _today(
+            txn_ids=[str(uuid.uuid4())], idempotency_key=str(uuid.uuid4())),
     }
     if method == "GET":
         r = client.get(concrete, headers=_auth(helper))

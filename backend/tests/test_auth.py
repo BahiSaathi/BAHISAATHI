@@ -908,11 +908,11 @@ class TestPin:
         _sign_in(settings, phone, der)
 
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
         with tenant_session(tenant_id) as db:
             assert (
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="2468"
                 )
                 is True
             )
@@ -921,25 +921,43 @@ class TestPin:
         # attempt-limit-and-lockout behaviour this unlocks.
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.verify_pin_for_user(
-                db, tenant_id=tenant_id, user_id=owner_id, pin="654321"
+                db, tenant_id=tenant_id, user_id=owner_id, pin="8642"
             )
         assert exc_info.value.code == ErrorCode.PIN_INVALID
 
     def test_pin_is_not_stored_in_plaintext(self, settings, make_shop):
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="135790")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="1357")
         with tenant_session(tenant_id) as db:
             stored = db.execute(text(f"SELECT pin_hash FROM {_q('app_user')}")).scalar_one()
-        assert "135790" not in stored
+        assert "1357" not in stored
         assert stored.startswith("$argon2")
 
-    @pytest.mark.parametrize("bad", ["12", "abcdef", "1234567890"])
+    # A new PIN is exactly 4 digits (owner decision, 18 Dec 2026, D-064).
+    @pytest.mark.parametrize("bad", ["12", "abcd", "abcdef", "12345", "123456", "1234567890"])
     def test_weak_or_malformed_pins_are_refused(self, settings, make_shop, bad: str):
         tenant_id, owner_id, _ = make_shop()
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin=bad)
         assert exc_info.value.code == ErrorCode.VALIDATION_FAILED
+
+    def test_a_longer_pin_set_before_the_4_digit_rule_still_works(
+        self, settings, make_shop, admin_session
+    ):
+        """Owners who chose a 6-digit PIN earlier are not locked out by the new rule."""
+        from bahisaathi.core.security import _ph
+
+        tenant_id, owner_id, _ = make_shop()
+        admin_session.execute(
+            text(f"UPDATE {_q('app_user')} SET pin_hash = :h WHERE id = :id"),
+            {"h": _ph.hash("135790"), "id": owner_id},
+        )
+        admin_session.commit()
+        with tenant_session(tenant_id) as db:
+            assert auth_service.verify_pin_for_user(
+                db, tenant_id=tenant_id, user_id=owner_id, pin="135790"
+            ) is True
 
 
 class TestPinLockout:
@@ -950,12 +968,12 @@ class TestPinLockout:
     ) -> None:
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
 
         for _ in range(settings.pin_max_attempts - 1):
             with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
                 )
             assert exc_info.value.code == ErrorCode.PIN_INVALID
 
@@ -969,19 +987,19 @@ class TestPinLockout:
         """
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
 
         for _ in range(settings.pin_max_attempts - 1):
             with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
                 )
             assert exc_info.value.code == ErrorCode.PIN_INVALID
 
         # The Nth wrong attempt is still reported as an ordinary wrong PIN ...
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.verify_pin_for_user(
-                db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
             )
         assert exc_info.value.code == ErrorCode.PIN_INVALID
 
@@ -989,7 +1007,7 @@ class TestPinLockout:
         # before the PIN is even compared, correct or not.
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.verify_pin_for_user(
-                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                db, tenant_id=tenant_id, user_id=owner_id, pin="2468"
             )
         assert exc_info.value.code == ErrorCode.PIN_LOCKED
         assert exc_info.value.details["retry_after_s"] > 0
@@ -1000,18 +1018,18 @@ class TestPinLockout:
     ) -> None:
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
 
         for _ in range(settings.pin_max_attempts):
             with pytest.raises(AppError), tenant_session(tenant_id) as db:
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
                 )
 
         # Confirm it is actually locked before moving the clock.
         with pytest.raises(AppError) as exc_info, tenant_session(tenant_id) as db:
             auth_service.verify_pin_for_user(
-                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                db, tenant_id=tenant_id, user_id=owner_id, pin="2468"
             )
         assert exc_info.value.code == ErrorCode.PIN_LOCKED
 
@@ -1028,7 +1046,7 @@ class TestPinLockout:
 
         with tenant_session(tenant_id) as db:
             ok = auth_service.verify_pin_for_user(
-                db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                db, tenant_id=tenant_id, user_id=owner_id, pin="2468"
             )
         assert ok is True
 
@@ -1051,18 +1069,18 @@ class TestPinLockout:
         """
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
 
         for _ in range(settings.pin_max_attempts - 1):
             with pytest.raises(AppError), tenant_session(tenant_id) as db:
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
                 )
 
         with tenant_session(tenant_id) as db:
             assert (
                 auth_service.verify_pin_for_user(
-                    db, tenant_id=tenant_id, user_id=owner_id, pin="123456"
+                    db, tenant_id=tenant_id, user_id=owner_id, pin="2468"
                 )
                 is True
             )
@@ -1087,7 +1105,7 @@ class TestPinLockout:
         """
         tenant_id, owner_id, _ = make_shop()
         with tenant_session(tenant_id) as db:
-            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="123456")
+            auth_service.set_pin(db, tenant_id=tenant_id, user_id=owner_id, pin="2468")
 
         results: dict[str, tuple] = {}
         barrier = threading.Barrier(2)
@@ -1097,7 +1115,7 @@ class TestPinLockout:
                 with tenant_session(tenant_id) as db:
                     barrier.wait(timeout=5)
                     auth_service.verify_pin_for_user(
-                        db, tenant_id=tenant_id, user_id=owner_id, pin="000000"
+                        db, tenant_id=tenant_id, user_id=owner_id, pin="0000"
                     )
                 results[name] = ("success",)
             except AppError as exc:

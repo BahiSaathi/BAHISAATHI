@@ -60,8 +60,12 @@ class _LoginScreenState extends State<LoginScreen> {
     String? problem;
     if (!RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(id)) {
       problem = 'Login ID: 3-32 akshar — a-z, 0-9, _ ya . (jaise ramesh_kirana)';
+    } else if (_demoSignUp && !RegExp(r'^\d{4}$').hasMatch(pin)) {
+      // A new PIN is exactly 4 digits (D-064).
+      problem = 'PIN 4 ankon ka rakhein';
     } else if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
-      problem = 'PIN 4 se 6 ankon ka rakhein';
+      // Signing in: a PIN chosen before the 4-digit rule may be up to 6 digits.
+      problem = 'PIN 4 se 6 ankon ka hota hai';
     } else if (_demoSignUp && (_shopName.text.trim().isEmpty || _ownerName.text.trim().isEmpty)) {
       problem = 'Dukaan ka naam aur apna naam bhariye';
     }
@@ -137,8 +141,8 @@ class _LoginScreenState extends State<LoginScreen> {
           controller: _pin,
           obscureText: true,
           keyboardType: TextInputType.number,
-          maxLength: 6,
-          decoration: const InputDecoration(labelText: 'PIN (4-6 ank)', counterText: ''),
+          maxLength: _demoSignUp ? 4 : 6,
+          decoration: InputDecoration(labelText: _demoSignUp ? 'PIN (4 ank)' : 'PIN', counterText: ''),
           onSubmitted: (_) => _submitDemo(),
         ),
         const SizedBox(height: BahiSpacing.md),

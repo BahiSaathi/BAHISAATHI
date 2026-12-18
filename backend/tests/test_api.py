@@ -307,7 +307,7 @@ class TestDeviceAssertionOnWrites:
         session, _ = _onboard(client, otp_sender, "9876611111", "Assert Kirana")
         response = client.post(
             "/v1/auth/pin/set",
-            json={"pin": "123456"},
+            json={"pin": "2468"},
             headers={"Authorization": f"Bearer {session['access_token']}"},
         )
         assert response.status_code == 401
@@ -315,7 +315,7 @@ class TestDeviceAssertionOnWrites:
 
     def test_pin_set_succeeds_with_a_valid_assertion(self, client, otp_sender):
         session, private = _onboard(client, otp_sender, "9876622222", "Assert OK Kirana")
-        body = json.dumps({"pin": "123456"}, separators=(",", ":")).encode()
+        body = json.dumps({"pin": "2468"}, separators=(",", ":")).encode()
         headers = {
             "Authorization": f"Bearer {session['access_token']}",
             "Content-Type": "application/json",
@@ -329,7 +329,7 @@ class TestDeviceAssertionOnWrites:
     def test_an_assertion_cannot_be_replayed(self, client, otp_sender):
         """The nonce is single-use, which closes what the clock window only narrows."""
         session, private = _onboard(client, otp_sender, "9876633333", "Replay Kirana")
-        body = json.dumps({"pin": "123456"}, separators=(",", ":")).encode()
+        body = json.dumps({"pin": "2468"}, separators=(",", ":")).encode()
         assertion = _assertion_headers(
             private, method="POST", path="/v1/auth/pin/set", body=body
         )
@@ -349,7 +349,7 @@ class TestDeviceAssertionOnWrites:
 class TestReauthWindow:
     def test_pin_verify_issues_a_token_with_a_fresh_stamp(self, client, otp_sender):
         session, private = _onboard(client, otp_sender, "9876644444", "Reauth Kirana")
-        body = json.dumps({"pin": "123456"}, separators=(",", ":")).encode()
+        body = json.dumps({"pin": "2468"}, separators=(",", ":")).encode()
         client.post(
             "/v1/auth/pin/set",
             content=body,
@@ -363,7 +363,7 @@ class TestReauthWindow:
         )
         response = client.post(
             "/v1/auth/pin/verify",
-            json={"pin": "123456"},
+            json={"pin": "2468"},
             headers={"Authorization": f"Bearer {session['access_token']}"},
         )
         assert response.status_code == 200, response.text
@@ -377,7 +377,7 @@ class TestReauthWindow:
         through (see `verify_pin_for_user` and `TestPinLockout` in test_auth.py).
         """
         session, private = _onboard(client, otp_sender, "9876655555", "Wrong PIN Kirana")
-        body = json.dumps({"pin": "123456"}, separators=(",", ":")).encode()
+        body = json.dumps({"pin": "2468"}, separators=(",", ":")).encode()
         client.post(
             "/v1/auth/pin/set",
             content=body,
@@ -391,7 +391,7 @@ class TestReauthWindow:
         )
         response = client.post(
             "/v1/auth/pin/verify",
-            json={"pin": "999999"},
+            json={"pin": "9999"},
             headers={"Authorization": f"Bearer {session['access_token']}"},
         )
         assert response.status_code == 400

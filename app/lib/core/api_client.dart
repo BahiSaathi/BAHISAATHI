@@ -249,11 +249,17 @@ class LedgerEntry {
     required this.note,
     required this.occurredAt,
     required this.recordedAt,
+    this.reversesTxnId,
+    this.reversedByTxnId,
+    this.reversedAt,
+    this.reversedByName,
+    this.reversalReason,
+    this.reversible = false,
   });
 
   final String txnId;
 
-  /// "SALE" | "PAYMENT_IN" | "OPENING".
+  /// "SALE" | "PAYMENT_IN" | "OPENING" | "REVERSAL".
   final String kind;
   final int amountPaise;
   final String? note;
@@ -265,6 +271,24 @@ class LedgerEntry {
   /// Server time, authoritative for ordering.
   final String recordedAt;
 
+  /// F7.6 (D-064). On a REVERSAL: the entry it takes back.
+  final String? reversesTxnId;
+
+  /// On an entry the owner took back: which reversal, when (server time), by
+  /// whom and why. Null while the entry stands.
+  final String? reversedByTxnId;
+  final String? reversedAt;
+  final String? reversedByName;
+  final String? reversalReason;
+
+  /// The server says the owner may still take this entry back: plain udhaar,
+  /// a payment received or an opening balance, not yet taken back.
+  final bool reversible;
+
+  /// Taken back, or the reversal itself: hidden unless the owner asks to see
+  /// them (the owner's choice, D-064).
+  bool get hiddenByDefault => reversedByTxnId != null || kind == 'REVERSAL';
+
   factory LedgerEntry.fromJson(Map<String, dynamic> json) => LedgerEntry(
     txnId: json['txn_id'] as String,
     kind: json['kind'] as String,
@@ -272,6 +296,26 @@ class LedgerEntry {
     note: json['note'] as String?,
     occurredAt: json['occurred_at'] as String,
     recordedAt: json['recorded_at'] as String,
+    reversesTxnId: json['reverses_txn_id'] as String?,
+    reversedByTxnId: json['reversed_by_txn_id'] as String?,
+    reversedAt: json['reversed_at'] as String?,
+    reversedByName: json['reversed_by_name'] as String?,
+    reversalReason: json['reversal_reason'] as String?,
+    reversible: json['reversible'] as bool? ?? false,
+  );
+}
+
+/// `POST /v1/customers/{id}/reversals`: how many entries were taken back and
+/// the customer's balance afterwards, straight from the server's ledger.
+class ReverseEntriesResult {
+  const ReverseEntriesResult({required this.count, required this.newBalancePaise});
+
+  final int count;
+  final int newBalancePaise;
+
+  factory ReverseEntriesResult.fromJson(Map<String, dynamic> json) => ReverseEntriesResult(
+    count: (json['reversals'] as List).length,
+    newBalancePaise: json['new_balance_paise'] as int,
   );
 }
 
@@ -1334,6 +1378,36 @@ class BahiApiClient {
       accessToken: accessToken,
     );
     return list.map(LedgerEntry.fromJson).toList();
+  }
+
+  /// `POST /v1/customers/{id}/reversals` — owner only, fresh PIN, device-signed
+  /// (F7.6, D-064). All or nothing. Same idempotency contract as
+  /// [recordUdhaar]: a retry of the same attempt (including the one after the
+  /// PIN check) sends the same key and the same frozen fields.
+  Future<ReverseEntriesResult> reverseEntries({
+    required String accessToken,
+    required String customerId,
+    required List<String> txnIds,
+    String? reason,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/customers/$customerId/reversals',
+      {
+        'txn_ids': txnIds,
+        'reason': reason,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return ReverseEntriesResult.fromJson(body);
   }
 
   /// `POST /v1/customers/{id}/udhaar`. `idempotencyKey` belongs to the

@@ -212,7 +212,18 @@ class Txn(Base):
         ),
         Index("ix_txn_tenant_business_date", "tenant_id", "business_date"),
         Index("ix_txn_tenant_recorded_at", "tenant_id", "recorded_at"),
-        Index("ix_txn_tenant_reverses", "tenant_id", "reverses_txn_id"),
+        # One reversal per entry (migration 0016), even under concurrent requests.
+        Index(
+            "uq_txn_reverses",
+            "tenant_id",
+            "reverses_txn_id",
+            unique=True,
+            postgresql_where=text("reverses_txn_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(kind = 'REVERSAL') = (reverses_txn_id IS NOT NULL)",
+            name="ck_txn_reversal_link",
+        ),
         {
             "comment": (
                 "Append-only. App role has SELECT, INSERT only. A correction is a "
@@ -234,9 +245,10 @@ class Txn(Base):
     # client) may have no device_id to attribute this to.
     actor_device_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     source: Mapped[str] = mapped_column(String(16), nullable=False)
-    # Unused in this slice -- nothing reverses anything yet -- but the column and its
-    # index exist so "is this live" is a NOT EXISTS lookup, never a denormalised
-    # pointer on an append-only table (decision D-035).
+    # Set on a REVERSAL only (F7.6, migration 0016): "is this entry live" is a NOT EXISTS
+    # lookup on this column, never a denormalised pointer on an append-only table
+    # (decision D-035). The database keeps it to one reversal per entry, owner-only, and
+    # an exact mirror of the original's lines.
     reverses_txn_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
     note: Mapped[str | None] = mapped_column(Text)
     content_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

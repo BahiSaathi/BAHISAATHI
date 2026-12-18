@@ -37,6 +37,8 @@ class ErrorCode:
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
     # Saved from details that someone else has since changed (F6 business details).
     STALE_VERSION = "STALE_VERSION"
+    # The entry was already taken back (F7.6): one reversal per entry.
+    ALREADY_REVERSED = "ALREADY_REVERSED"
     SMS_NOT_CONFIGURED = "SMS_NOT_CONFIGURED"
     # Voice V1 (D-057).
     VOICE_NOT_CONFIGURED = "VOICE_NOT_CONFIGURED"
@@ -116,6 +118,10 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "These details were changed from another phone. Check the latest and save again.",
         "यह जानकारी दूसरे फ़ोन से बदली गई है। नई जानकारी देखकर फिर से सेव करें।",
     ),
+    ErrorCode.ALREADY_REVERSED: (
+        "This entry has already been removed.",
+        "यह एंट्री पहले ही हटाई जा चुकी है।",
+    ),
     ErrorCode.SMS_NOT_CONFIGURED: (
         "SMS delivery is not configured on this server.",
         "इस सर्वर पर SMS भेजना सेट नहीं है।",
@@ -178,6 +184,7 @@ _STATUS: dict[str, int] = {
     ErrorCode.VALIDATION_FAILED: 422,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.STALE_VERSION: 409,
+    ErrorCode.ALREADY_REVERSED: 409,
     ErrorCode.SMS_NOT_CONFIGURED: 503,
     ErrorCode.VOICE_NOT_CONFIGURED: 503,
     ErrorCode.VOICE_TICKET_INVALID: 401,

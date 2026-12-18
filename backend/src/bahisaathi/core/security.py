@@ -63,9 +63,15 @@ class DeviceAssertionError(Exception):
 # ---------------------------------------------------------------- PIN
 
 
+# A new or changed PIN is exactly this long (owner decision, 18 Dec 2026, D-064). PINs
+# set earlier with 4-8 digits keep working: `verify_pin` checks whatever was stored.
+NEW_PIN_LENGTH: Final[int] = 4
+
+
 def hash_pin(pin: str) -> str:
-    if not pin.isdigit() or not 4 <= len(pin) <= 8:
-        raise ValueError("PIN must be 4-8 digits")
+    """Hash a NEW PIN. Only ever called when a PIN is set or replaced."""
+    if not pin.isdigit() or len(pin) != NEW_PIN_LENGTH:
+        raise ValueError(f"PIN must be exactly {NEW_PIN_LENGTH} digits")
     return _ph.hash(pin)
 
 

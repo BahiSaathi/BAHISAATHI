@@ -57,8 +57,10 @@ class _DemoDeviceIn(s.Strict):
     @field_validator("pin")
     @classmethod
     def _pin(cls, value: str) -> str:
+        # Signing in accepts 4-6 digits (PINs chosen earlier); a NEW PIN at sign-up is
+        # held to exactly 4 by set_pin -> security.hash_pin (D-064).
         if not value.isdigit():
-            raise ValueError("pin must be 4-6 digits")
+            raise ValueError("pin must be digits")
         return value
 
     @field_validator("device_public_key_b64")

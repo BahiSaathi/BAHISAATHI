@@ -28,6 +28,7 @@ from bahisaathi.api.deps import (
     current_caller,
     get_settings_dep,
     require_owner,
+    require_owner_reauth_signed,
     verify_request_assertion,
 )
 from bahisaathi.config import Settings
@@ -109,9 +110,46 @@ def get_customer_ledger(
             occurred_at=e["occurred_at"].isoformat(),
             recorded_at=e["recorded_at"].isoformat(),
             running_balance_paise=e["running_balance_paise"],
+            reverses_txn_id=e["reverses_txn_id"],
+            reversed_by_txn_id=e["reversed_by_txn_id"],
+            reversed_at=e["reversed_at"].isoformat() if e["reversed_at"] else None,
+            reversed_by_name=e["reversed_by_name"],
+            reversal_reason=e["reversal_reason"],
+            reversible=e["reversible"],
         )
         for e in entries
     ]
+
+
+@router.post(
+    "/customers/{customer_id}/reversals",
+    response_model=s.ReverseEntriesOut,
+    status_code=201,
+)
+def reverse_entries(
+    customer_id: uuid.UUID,
+    payload: s.ReverseEntriesIn,
+    caller: Caller = Depends(require_owner_reauth_signed),
+) -> s.ReverseEntriesOut:
+    """F7.6 (D-064): the owner takes back wrong khata entries -- owner only, the PIN
+    re-entered within the re-check window, and signed by this phone. Never by voice.
+    Each entry gets a linked reversing entry; nothing is edited or deleted (rule 3)."""
+    result = ledger_service.reverse_entries(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        customer_id=customer_id,
+        txn_ids=payload.txn_ids,
+        reason=payload.reason,
+        occurred_at=payload.occurred_at,
+        business_date=payload.business_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    return s.ReverseEntriesOut(
+        reversals=[s.ReversalOut(**r) for r in result["reversals"]],
+        new_balance_paise=result["new_balance_paise"],
+    )
 
 
 @router.post(

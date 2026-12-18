@@ -767,6 +767,33 @@ class LedgerRepository {
     );
   }
 
+  /// F7.6 (D-064): the owner takes back khata entries — device-signed, behind
+  /// the PIN re-check (wrap the call in `runWithPin`). Nothing is deleted: the
+  /// server adds a linked reversing entry for each. `idempotencyKey`,
+  /// `occurredAt` and `businessDate` are frozen by the caller for the whole
+  /// attempt, so the retry after the PIN check can never take back twice.
+  Future<ReverseEntriesResult> reverseEntries({
+    required String accessToken,
+    required String customerId,
+    required List<String> txnIds,
+    String? reason,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.reverseEntries(
+      accessToken: accessToken,
+      customerId: customerId,
+      txnIds: txnIds,
+      reason: reason,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
   // ------------------------------------------------------------ voice (V1, D-057)
 
   /// Voice V2: what the shopkeeper said, as a proposal to confirm. Nothing is written.

@@ -16,12 +16,13 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import uuid
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select, text, true
+from sqlalchemy import ColumnElement, Integer, and_, cast, exists, func, select, text, true
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction
@@ -54,7 +55,7 @@ from bahisaathi.ledger.models import (
 from bahisaathi.purchasing.models import Purchase, Supplier, SupplierPayment
 from bahisaathi.sync.models import EnvelopeResult, SyncEnvelope
 from bahisaathi.tenancy import profile as shop_profile
-from bahisaathi.tenancy.models import Device
+from bahisaathi.tenancy.models import AppUser, Device
 
 __all__ = [
     "create_customer",
@@ -69,6 +70,7 @@ __all__ = [
     "list_transactions",
     "record_payment",
     "record_udhaar",
+    "reverse_entries",
 ]
 
 
@@ -340,7 +342,13 @@ def get_customer(
 def customer_ledger(
     session: Session, *, tenant_id: uuid.UUID, customer_id: uuid.UUID
 ) -> list[dict[str, Any]]:
-    """Every txn touching this customer's AR line, oldest first, with a running total."""
+    """Every txn touching this customer's AR line, oldest first, with a running total.
+
+    Reversals (F7.6, D-064) are listed too, so the history stays complete: an entry that
+    was taken back carries who took it back, when and why, and its reversal names the
+    entry it reverses. `reversible` says whether the owner may still take an entry back.
+    The app hides both by default; the balance is the ledger's either way.
+    """
     _require_customer(session, tenant_id, customer_id)
 
     rows = session.execute(
@@ -350,6 +358,8 @@ def customer_ledger(
             Txn.note,
             Txn.occurred_at,
             Txn.recorded_at,
+            Txn.reverses_txn_id,
+            Txn.actor_user_id,
             LedgerLine.amount_paise,
         )
         .join(
@@ -364,19 +374,39 @@ def customer_ledger(
         .order_by(Txn.recorded_at)
     ).all()
 
+    facts = _reversal_facts(session, tenant_id, list({row.id for row in rows}))
+    reversal_of = {row.reverses_txn_id: row for row in rows if row.reverses_txn_id}
+    actor_ids = {row.actor_user_id for row in reversal_of.values()}
+    names: dict[uuid.UUID, str] = dict(
+        session.execute(
+            select(AppUser.id, AppUser.display_name).where(
+                AppUser.tenant_id == tenant_id, AppUser.id.in_(actor_ids)
+            )
+        ).all()
+    ) if actor_ids else {}
+
     running = 0
     entries: list[dict[str, Any]] = []
-    for txn_id, kind, note, occurred_at, recorded_at, amount_paise in rows:
-        running += amount_paise
+    for row in rows:
+        running += row.amount_paise
+        reversal = reversal_of.get(row.id)
         entries.append(
             {
-                "txn_id": txn_id,
-                "kind": kind,
-                "amount_paise": amount_paise,
-                "note": note,
-                "occurred_at": occurred_at,
-                "recorded_at": recorded_at,
+                "txn_id": row.id,
+                "kind": row.kind,
+                "amount_paise": row.amount_paise,
+                "note": row.note,
+                "occurred_at": row.occurred_at,
+                "recorded_at": row.recorded_at,
                 "running_balance_paise": running,
+                "reverses_txn_id": row.reverses_txn_id,
+                "reversed_by_txn_id": reversal.id if reversal else None,
+                "reversed_at": reversal.recorded_at if reversal else None,
+                "reversed_by_name": names.get(reversal.actor_user_id) if reversal else None,
+                "reversal_reason": reversal.note if reversal else None,
+                "reversible": reversal is None
+                and row.id not in facts.reversed_by
+                and _why_not_reversible(row.id, row.kind, customer_id, facts) is None,
             }
         )
     return entries
@@ -786,6 +816,322 @@ def record_payment(
         "txn_id": txn_id,
         "new_balance_paise": _customer_balance(session, tenant_id, customer_id),
     }
+
+
+# --------------------------------------------------------------- reversals (F7.6)
+
+MAX_REVERSALS = 50
+MAX_REVERSAL_REASON = 200
+
+# Separate from the idempotency, bill and audit namespaces. Lock order on this path is
+# idempotency -> each entry (sorted) -> audit, and nothing takes them in another order.
+_REVERSAL_LOCK_NAMESPACE = 0x5245_5653  # "REVS"
+
+# The khata entries the owner may take back (D-064), by the accounts their lines may
+# touch: plain udhaar, a payment received, a customer's opening balance. An itemised bill
+# moves stock and is undone by a return (F8), never here.
+_REVERSIBLE_ACCOUNTS: dict[str, frozenset[str]] = {
+    TxnKind.SALE: frozenset({AccountKind.AR, AccountKind.SALES}),
+    TxnKind.PAYMENT_IN: frozenset({AccountKind.AR, AccountKind.CASH, AccountKind.DIGITAL}),
+    TxnKind.OPENING: frozenset({AccountKind.AR, AccountKind.OWNER_EQUITY}),
+}
+
+
+@dataclass
+class _ReversalFacts:
+    lines: dict[uuid.UUID, list[LedgerLine]] = field(default_factory=dict)
+    sales: dict[uuid.UUID, Sale] = field(default_factory=dict)
+    payments: dict[uuid.UUID, Payment] = field(default_factory=dict)
+    itemised: set[uuid.UUID] = field(default_factory=set)
+    moved_stock: set[uuid.UUID] = field(default_factory=set)
+    # original txn id -> the id of the REVERSAL that takes it back
+    reversed_by: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+
+
+def _reversal_facts(
+    session: Session, tenant_id: uuid.UUID, txn_ids: list[uuid.UUID]
+) -> _ReversalFacts:
+    """Everything needed to judge whether these entries can be taken back, in a fixed
+    handful of queries however many entries there are."""
+    facts = _ReversalFacts(lines={i: [] for i in txn_ids})
+    if not txn_ids:
+        return facts
+    for line in session.execute(
+        select(LedgerLine)
+        .where(LedgerLine.tenant_id == tenant_id, LedgerLine.txn_id.in_(txn_ids))
+        .order_by(LedgerLine.txn_id, LedgerLine.seq)
+    ).scalars():
+        facts.lines[line.txn_id].append(line)
+    facts.sales = {
+        s.txn_id: s
+        for s in session.execute(
+            select(Sale).where(Sale.tenant_id == tenant_id, Sale.txn_id.in_(txn_ids))
+        ).scalars()
+    }
+    facts.payments = {
+        p.txn_id: p
+        for p in session.execute(
+            select(Payment).where(Payment.tenant_id == tenant_id, Payment.txn_id.in_(txn_ids))
+        ).scalars()
+    }
+    facts.itemised = set(
+        session.execute(
+            select(SaleLine.txn_id).where(
+                SaleLine.tenant_id == tenant_id, SaleLine.txn_id.in_(txn_ids)
+            )
+        ).scalars()
+    )
+    facts.moved_stock = set(
+        session.execute(
+            select(StockMovement.txn_id).where(
+                StockMovement.tenant_id == tenant_id, StockMovement.txn_id.in_(txn_ids)
+            )
+        ).scalars()
+    )
+    facts.reversed_by = {
+        original: reversal
+        for reversal, original in session.execute(
+            select(Txn.id, Txn.reverses_txn_id).where(
+                Txn.tenant_id == tenant_id, Txn.reverses_txn_id.in_(txn_ids)
+            )
+        ).all()
+    }
+    return facts
+
+
+def _why_not_reversible(
+    txn_id: uuid.UUID, kind: str, customer_id: uuid.UUID, facts: _ReversalFacts
+) -> str | None:
+    """None when the owner may take this entry back from this customer's khata; else a
+    short reason code. "Already taken back" is checked separately (ALREADY_REVERSED)."""
+    allowed = _REVERSIBLE_ACCOUNTS.get(kind)
+    if allowed is None:
+        return "kind"
+    lines = facts.lines.get(txn_id, [])
+    ar = [ln for ln in lines if ln.account_kind == AccountKind.AR]
+    if not ar or any(ln.party_id != customer_id for ln in ar):
+        return "other_customer"
+    if any(ln.account_kind not in allowed for ln in lines):
+        return "accounts"
+    if kind == TxnKind.SALE:
+        sale = facts.sales.get(txn_id)
+        if sale is None or sale.customer_id != customer_id:
+            return "other_customer"
+        if (
+            sale.has_lines
+            or sale.bill_number is not None
+            or txn_id in facts.itemised
+            or txn_id in facts.moved_stock
+            or sale.cash_paise
+            or sale.digital_paise
+            or sale.discount_paise
+        ):
+            return "itemised_bill"
+    if kind == TxnKind.PAYMENT_IN:
+        payment = facts.payments.get(txn_id)
+        if payment is None or payment.party_id != customer_id:
+            return "other_customer"
+    return None
+
+
+def _lock_entry(session: Session, *, tenant_id: uuid.UUID, txn_id: uuid.UUID) -> None:
+    """Serialise everything that would take back this one entry.
+
+    The app role cannot `SELECT ... FOR UPDATE` an append-only `txn` row (that needs the
+    UPDATE grant it deliberately lacks, F7.1), so the lock is on the entry's id, as for
+    idempotency keys. The second of two concurrent requests waits here, then reads the
+    first one's committed reversal and gets ALREADY_REVERSED; `uq_txn_reverses` is the
+    last line of defence behind this.
+    """
+    folded = hashlib.sha256(tenant_id.bytes + txn_id.bytes).digest()
+    key = int.from_bytes(folded[:4], "big") & 0x7FFF_FFFF
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:ns, :key)"),
+        {"ns": _REVERSAL_LOCK_NAMESPACE, "key": key},
+    )
+
+
+def _reversal_result(
+    session: Session, *, tenant_id: uuid.UUID, customer_id: uuid.UUID, txn_ids: list[uuid.UUID]
+) -> dict[str, Any]:
+    reversed_by = _reversal_facts(session, tenant_id, txn_ids).reversed_by
+    return {
+        "reversals": [
+            {"txn_id": i, "reversal_txn_id": reversed_by[i]}
+            for i in txn_ids
+            if i in reversed_by
+        ],
+        "new_balance_paise": _customer_balance(session, tenant_id, customer_id),
+    }
+
+
+def reverse_entries(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+    customer_id: uuid.UUID,
+    txn_ids: list[uuid.UUID],
+    reason: str | None,
+    occurred_at: dt.datetime,
+    business_date: dt.date,
+    idempotency_key: uuid.UUID,
+) -> dict[str, Any]:
+    """Take back one or more of a customer's khata entries (F7.6, owner, D-064).
+
+    Nothing is edited or deleted (rule 3). Each entry gets a new `REVERSAL` txn linked by
+    `reverses_txn_id` whose lines are its lines with the sign flipped, so every balance
+    -- the customer's khata, cash, sales -- returns exactly to what it was without it.
+    The database checks that mirror, one reversal per entry, and the owner role
+    (migration 0016); this function checks which entries may be taken back at all.
+
+    All or nothing: one entry that is missing, already taken back, someone else's or not
+    a plain khata entry refuses the whole request and nothing is written.
+    """
+    if not 1 <= len(txn_ids) <= MAX_REVERSALS or len(set(txn_ids)) != len(txn_ids):
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "txn_ids"})
+    reason = (reason or "").strip() or None
+    if reason is not None and len(reason) > MAX_REVERSAL_REASON:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "reason"})
+
+    _require_customer(session, tenant_id, customer_id)
+
+    digest = security.content_hash(
+        {
+            "op": "REVERSE_ENTRIES",
+            "customer_id": str(customer_id),
+            "txn_ids": sorted(str(i) for i in txn_ids),
+            "reason": reason,
+            "occurred_at": occurred_at.isoformat(),
+            "business_date": business_date.isoformat(),
+        }
+    )
+    existing = _check_idempotency(
+        session, tenant_id=tenant_id, idempotency_key=idempotency_key, digest=digest
+    )
+    if existing is not None:
+        return _reversal_result(
+            session, tenant_id=tenant_id, customer_id=customer_id, txn_ids=txn_ids
+        )
+
+    # Sorted, so two overlapping requests take their locks in the same order.
+    for txn_id in sorted(txn_ids):
+        _lock_entry(session, tenant_id=tenant_id, txn_id=txn_id)
+
+    txns = {
+        t.id: t
+        for t in session.execute(
+            select(Txn).where(Txn.tenant_id == tenant_id, Txn.id.in_(txn_ids))
+        ).scalars()
+    }
+    missing = [str(i) for i in txn_ids if i not in txns]
+    if missing:
+        raise AppError(ErrorCode.NOT_FOUND, details={"field": "txn_ids", "txn_ids": missing})
+    facts = _reversal_facts(session, tenant_id, txn_ids)
+    already = [str(i) for i in txn_ids if i in facts.reversed_by]
+    if already:
+        raise AppError(ErrorCode.ALREADY_REVERSED, details={"txn_ids": already})
+    for txn_id in txn_ids:
+        why = _why_not_reversible(txn_id, txns[txn_id].kind, customer_id, facts)
+        if why is not None:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                details={"reason": "not_reversible", "txn_id": str(txn_id), "why": why},
+            )
+
+    results: list[dict[str, uuid.UUID]] = []
+    for txn_id in txn_ids:
+        original = txns[txn_id]
+        reversal_id = uuid7()
+        try:
+            _add_txn(
+                session,
+                Txn(
+                    tenant_id=tenant_id,
+                    id=reversal_id,
+                    kind=TxnKind.REVERSAL,
+                    occurred_at=occurred_at,
+                    business_date=business_date,
+                    actor_user_id=actor_user_id,
+                    actor_device_id=actor_device_id,
+                    source=TxnSource.MANUAL,
+                    reverses_txn_id=txn_id,
+                    note=reason,
+                    content_hash=security.content_hash(
+                        {"op": "REVERSAL", "of": str(txn_id), "request": digest.hex()}
+                    ),
+                ),
+            )
+        except IntegrityError as exc:  # uq_txn_reverses: taken back meanwhile
+            raise AppError(
+                ErrorCode.ALREADY_REVERSED, details={"txn_ids": [str(txn_id)]}
+            ) from exc
+        for seq, line in enumerate(facts.lines[txn_id], start=1):
+            session.add(
+                LedgerLine(
+                    tenant_id=tenant_id,
+                    txn_id=reversal_id,
+                    seq=seq,
+                    account_kind=line.account_kind,
+                    party_id=line.party_id,
+                    supplier_id=line.supplier_id,
+                    amount_paise=-line.amount_paise,
+                )
+            )
+        session.flush()
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            action=AuditAction.ENTRY_REVERSED,
+            actor_user_id=actor_user_id,
+            actor_device_id=actor_device_id,
+            target_type="txn",
+            target_id=str(txn_id),
+            detail={
+                "reversal_txn_id": str(reversal_id),
+                "customer_id": str(customer_id),
+                "kind": original.kind,
+                "amount_paise": sum(
+                    ln.amount_paise
+                    for ln in facts.lines[txn_id]
+                    if ln.account_kind == AccountKind.AR
+                ),
+                "reason": reason,
+            },
+        )
+        results.append({"txn_id": txn_id, "reversal_txn_id": reversal_id})
+
+    if actor_device_id is not None:
+        _record_envelope(
+            session,
+            tenant_id=tenant_id,
+            idempotency_key=idempotency_key,
+            device_id=actor_device_id,
+            envelope_type="REVERSAL",
+            digest=digest,
+            txn_id=results[0]["reversal_txn_id"],
+            customer_id=customer_id,
+        )
+
+    return {
+        "reversals": results,
+        "new_balance_paise": _customer_balance(session, tenant_id, customer_id),
+    }
+
+
+def _counts_in_day_views() -> ColumnElement[bool]:
+    """A `txn` that day views (Daybook, sales list, dashboard) show: not a reversal, and
+    not taken back (D-064). The owner chose that a taken-back entry disappears as if it
+    had never been written; the pair stays in the ledger, in the customer's khata (behind
+    "Hatayi gayi entries dikhayein") and in the audit log."""
+    reversal = aliased(Txn)
+    return and_(
+        Txn.kind != TxnKind.REVERSAL,
+        ~exists().where(
+            reversal.tenant_id == Txn.tenant_id, reversal.reverses_txn_id == Txn.id
+        ),
+    )
 
 
 # ------------------------------------------------------------------------- sales
@@ -1312,6 +1658,7 @@ def list_sales(
 
     Includes plain udhaar entries recorded before itemised bills (no lines, no bill
     number) -- they are sales too, and leaving them out would understate the report.
+    An udhaar the owner took back is left out (D-064).
     """
     query = (
         select(Sale, Txn, Customer)
@@ -1320,7 +1667,7 @@ def list_sales(
             Customer,
             (Customer.tenant_id == Sale.tenant_id) & (Customer.id == Sale.customer_id),
         )
-        .where(Sale.tenant_id == tenant_id)
+        .where(Sale.tenant_id == tenant_id, _counts_in_day_views())
     )
     if date_from is not None:
         query = query.where(Txn.business_date >= date_from)
@@ -1367,9 +1714,14 @@ def list_transactions(
     Expenses are owner-only (D-051), so they are left out unless the caller passes
     `include_expenses=True` -- deny by default -- and left out in the query itself, so they
     never use up the `limit`.
+
+    An entry the owner took back, and its reversal, are left out (D-064): the day reads
+    as if the entry had never been written.
     """
     # STOCK txns move no money; an item's stock history is its own list (F3, D-049).
-    query = select(Txn).where(Txn.tenant_id == tenant_id, Txn.kind != TxnKind.STOCK)
+    query = select(Txn).where(
+        Txn.tenant_id == tenant_id, Txn.kind != TxnKind.STOCK, _counts_in_day_views()
+    )
     if actor_user_id is not None:  # counter view: one person's own entries (F7.4)
         query = query.where(Txn.actor_user_id == actor_user_id)
     if not include_expenses:
@@ -1547,6 +1899,9 @@ def dashboard_summary(
 
     `money_in_paise` / `money_out_paise`: the positive / negative CASH and DIGITAL lines
     of every transaction that day -- money that actually changed hands.
+
+    An entry the owner took back and its reversal both drop out (D-064), so the totals
+    are those of the Daybook rows shown for the same day.
     """
     sales_lines = session.execute(
         select(func.coalesce(func.sum(LedgerLine.amount_paise), 0))
@@ -1556,6 +1911,7 @@ def dashboard_summary(
             Txn.business_date == business_date,
             Txn.kind == TxnKind.SALE,
             LedgerLine.account_kind.in_((AccountKind.SALES, AccountKind.DISCOUNT)),
+            _counts_in_day_views(),
         )
     ).scalar_one()
 
@@ -1566,6 +1922,7 @@ def dashboard_summary(
             LedgerLine.tenant_id == tenant_id,
             Txn.business_date == business_date,
             LedgerLine.account_kind.in_((AccountKind.CASH, AccountKind.DIGITAL)),
+            _counts_in_day_views(),
         )
     ).scalars().all()
 
