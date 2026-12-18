@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, Integer, and_, cast, exists, func, select, text, true
 from sqlalchemy.exc import IntegrityError
@@ -74,7 +75,17 @@ __all__ = [
     "record_udhaar",
     "reminder_text",
     "reverse_entries",
+    "shop_date",
 ]
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def shop_date(when: dt.datetime) -> dt.date:
+    """The shop's calendar date for a server timestamp (docs/DATA_MODEL.md: business_date
+    is always Asia/Kolkata). `when.date()` on a UTC time is the previous day between
+    00:00 and 05:30 IST -- an opening balance once landed on yesterday's Daybook."""
+    return when.astimezone(_IST).date()
 
 
 # ------------------------------------------------------------------ transactions
@@ -253,7 +264,7 @@ def create_customer(
                 id=txn_id,
                 kind=TxnKind.OPENING,
                 occurred_at=when,
-                business_date=when.date(),
+                business_date=shop_date(when),
                 actor_user_id=actor_user_id,
                 actor_device_id=actor_device_id,
                 source=TxnSource.MANUAL,
@@ -1950,9 +1961,7 @@ def briefing_day(day: str, *, now: dt.datetime | None = None) -> tuple[dt.date, 
     The shop's day in Asia/Kolkata on the server's clock, as the dashboard route takes
     it (owner decision for C1): a phone with a wrong clock still hears the right day.
     """
-    from zoneinfo import ZoneInfo
-
-    today = (now or dt.datetime.now(dt.UTC)).astimezone(ZoneInfo("Asia/Kolkata")).date()
+    today = shop_date(now or dt.datetime.now(dt.UTC))
     if day == "YESTERDAY":
         return today - dt.timedelta(days=1), "Kal"
     if day == "TODAY":

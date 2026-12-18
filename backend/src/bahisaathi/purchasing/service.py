@@ -39,6 +39,7 @@ from bahisaathi.ledger.service import (
     _check_idempotency,
     _record_envelope,
     line_total_paise,
+    shop_date,
 )
 from bahisaathi.purchasing.models import Purchase, PurchaseLine, Supplier, SupplierPayment
 
@@ -218,7 +219,7 @@ def create_supplier(
                 id=txn_id,
                 kind=TxnKind.OPENING,
                 occurred_at=when,
-                business_date=when.date(),
+                business_date=shop_date(when),
                 actor_user_id=actor_user_id,
                 actor_device_id=actor_device_id,
                 source=TxnSource.MANUAL,

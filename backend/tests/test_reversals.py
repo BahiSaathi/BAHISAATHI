@@ -170,6 +170,28 @@ def test_opening_balance_can_be_taken_back(client, otp_sender):
     assert r.json()["new_balance_paise"] == 0
 
 
+def test_an_opening_balance_is_on_the_shops_day_in_india(
+    client, otp_sender, admin_session, monkeypatch
+):
+    """An opening balance is dated by the server. It once took the UTC date, so one
+    written between 00:00 and 05:30 IST sat on yesterday's Daybook (19 Dec 2026)."""
+    import bahisaathi.purchasing.service as purchasing_service
+
+    late = dt.datetime(2026, 12, 18, 19, 0, tzinfo=dt.UTC)  # 00:30 on the 19th in IST
+    for module in (ledger_service, purchasing_service):
+        monkeypatch.setattr(module, "utcnow", lambda: late)
+    owner, okey, _ = _fresh_owner(client, otp_sender)
+    _customer(client, owner, okey, opening=400_00)
+    sup = _signed_post(client, owner, okey, "/v1/suppliers", {
+        "name": "Gupta Traders", "opening_balance_paise": 300_00, "idempotency_key": _key()})
+    assert sup.status_code == 201, sup.text
+
+    dates = admin_session.execute(text(
+        f"SELECT business_date FROM {_q('txn')} WHERE tenant_id = :t AND kind = 'OPENING'"),
+        {"t": owner["tenant_id"]}).scalars().all()
+    assert dates == [dt.date(2026, 12, 19)] * 2
+
+
 # ------------------------------------------------------------- who may do it
 
 
