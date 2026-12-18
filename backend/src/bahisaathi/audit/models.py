@@ -64,6 +64,11 @@ class AuditAction:
     SHOP_PROFILE_UPDATED = "SHOP_PROFILE_UPDATED"
     # F7.6: the owner took back a khata entry (one row per reversed entry).
     ENTRY_REVERSED = "ENTRY_REVERSED"
+    # D-065: fingerprint in place of the PIN check, on a person's own phone.
+    BIOMETRIC_ENROLLED = "BIOMETRIC_ENROLLED"
+    BIOMETRIC_DISABLED = "BIOMETRIC_DISABLED"
+    BIOMETRIC_VERIFIED = "BIOMETRIC_VERIFIED"
+    BIOMETRIC_FAILED = "BIOMETRIC_FAILED"
 
 
 class Decision:

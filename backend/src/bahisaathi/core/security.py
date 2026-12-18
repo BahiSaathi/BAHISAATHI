@@ -278,6 +278,78 @@ def verify_device_assertion(
         raise DeviceAssertionError("device assertion signature invalid") from exc
 
 
+# ------------------------------------------- fingerprint challenges (D-065)
+
+BIOMETRIC_CHALLENGE_TTL_S: Final[int] = 60
+# A distinct audience: `decode_access_token` passes no audience, so PyJWT refuses any
+# token that carries one -- a challenge can never be used as an access token.
+_BIOMETRIC_AUD: Final[str] = "bahisaathi-biometric-challenge"
+
+
+class BiometricError(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class BiometricChallenge:
+    tenant_id: uuid.UUID
+    user_id: uuid.UUID
+    device_id: uuid.UUID
+    key_id: uuid.UUID
+    nonce: str
+
+
+def issue_biometric_challenge(
+    *, tenant_id: uuid.UUID, user_id: uuid.UUID, device_id: uuid.UUID, key_id: uuid.UUID,
+    secret: str, ttl_s: int = BIOMETRIC_CHALLENGE_TTL_S,
+) -> str:
+    """The text the phone signs after a fingerprint: bound to this shop, person, phone
+    and key, valid for a minute, and single-use (the caller records `nonce`)."""
+    now = int(time.time())
+    payload = {
+        "aud": _BIOMETRIC_AUD,
+        "bt": str(tenant_id),
+        "bu": str(user_id),
+        "bd": str(device_id),
+        "bk": str(key_id),
+        "bn": secrets.token_hex(16),
+        "iat": now,
+        "exp": now + ttl_s,
+    }
+    return jwt.encode(payload, secret, algorithm=_ALGORITHM)
+
+
+def decode_biometric_challenge(token: str, secret: str) -> BiometricChallenge:
+    try:
+        payload = jwt.decode(
+            token, secret, algorithms=[_ALGORITHM], audience=_BIOMETRIC_AUD,
+            options={"require": ["exp", "iat", "aud", "bt", "bu", "bd", "bk", "bn"]},
+        )
+        return BiometricChallenge(
+            tenant_id=uuid.UUID(payload["bt"]),
+            user_id=uuid.UUID(payload["bu"]),
+            device_id=uuid.UUID(payload["bd"]),
+            key_id=uuid.UUID(payload["bk"]),
+            nonce=str(payload["bn"]),
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise BiometricError("expired") from exc
+    except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
+        raise BiometricError("invalid") from exc
+
+
+def verify_biometric_signature(
+    public_key_der: bytes, message: bytes, signature: bytes
+) -> None:
+    """ECDSA P-256 / SHA-256 over `message`, as Android's `SHA256withECDSA` produces
+    (DER-encoded signature). Raises BiometricError."""
+    try:
+        key = load_device_public_key(public_key_der)
+        key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+    except (DeviceAssertionError, InvalidSignature, ValueError) as exc:
+        raise BiometricError("signature") from exc
+
+
 def content_hash(payload: object) -> bytes:
     """Stable hash of a sync envelope payload.
 

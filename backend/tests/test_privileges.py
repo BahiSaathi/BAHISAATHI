@@ -27,6 +27,8 @@ EXPECTED = {
     "expense": RO, "shop_profile": RO, "audit_log": RO, "change_log": RO,
     # Voice usage (0013): START and SETTLE rows, appended, never rewritten.
     "voice_usage": RO,
+    # Fingerprint public keys (0017, D-065): turning off is a new row, never an edit.
+    "biometric_key": RO,
     # Never updated by any code since 0011.
     "customer": RO, "supplier": RO, "expense_category": RO, "phone_directory": RO,
     "assertion_nonce": RO,
@@ -40,9 +42,10 @@ EXPECTED = {
 }
 
 NO_DELETE = ("app_user", "assertion_nonce", "customer", "device", "otp_request",
-             "google_identity", "phone_directory", "refresh_token", "shop", "sync_envelope")
+             "google_identity", "phone_directory", "refresh_token", "shop", "sync_envelope",
+             "biometric_key")
 NO_UPDATE = ("customer", "supplier", "expense_category", "phone_directory", "assertion_nonce",
-             "sync_envelope")
+             "sync_envelope", "biometric_key")
 
 
 def _refused(tenant_id, statement):

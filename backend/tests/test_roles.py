@@ -440,6 +440,12 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/v1/auth/pin/reset-cancel"): OWNER,
     ("POST", "/v1/auth/recovery-code"): OWNER_PIN,
     ("POST", "/v1/auth/profile/switch"): BOTH,
+    # D-065: fingerprint for one's own PIN checks, on one's own (PERSONAL) phone.
+    ("GET", "/v1/auth/biometric"): BOTH,
+    ("POST", "/v1/auth/biometric/enroll"): BOTH,
+    ("POST", "/v1/auth/biometric/disable"): BOTH,
+    ("POST", "/v1/auth/biometric/challenge"): BOTH,
+    ("POST", "/v1/auth/biometric/verify"): BOTH,
     ("GET", "/v1/auth/devices"): OWNER,
     ("POST", "/v1/auth/devices/{device_id}/revoke"): OWNER_PIN,
     ("POST", "/v1/users"): OWNER_PIN,

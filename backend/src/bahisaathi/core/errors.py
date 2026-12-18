@@ -39,6 +39,8 @@ class ErrorCode:
     STALE_VERSION = "STALE_VERSION"
     # The entry was already taken back (F7.6): one reversal per entry.
     ALREADY_REVERSED = "ALREADY_REVERSED"
+    # A fingerprint check the server could not accept (D-065): use the PIN instead.
+    BIOMETRIC_INVALID = "BIOMETRIC_INVALID"
     SMS_NOT_CONFIGURED = "SMS_NOT_CONFIGURED"
     # Voice V1 (D-057).
     VOICE_NOT_CONFIGURED = "VOICE_NOT_CONFIGURED"
@@ -122,6 +124,10 @@ _MESSAGES: dict[str, tuple[str, str]] = {
         "This entry has already been removed.",
         "यह एंट्री पहले ही हटाई जा चुकी है।",
     ),
+    ErrorCode.BIOMETRIC_INVALID: (
+        "The fingerprint check could not be accepted. Please use your PIN.",
+        "फिंगरप्रिंट की जाँच नहीं हो सकी। कृपया PIN डालें।",
+    ),
     ErrorCode.SMS_NOT_CONFIGURED: (
         "SMS delivery is not configured on this server.",
         "इस सर्वर पर SMS भेजना सेट नहीं है।",
@@ -185,6 +191,8 @@ _STATUS: dict[str, int] = {
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.STALE_VERSION: 409,
     ErrorCode.ALREADY_REVERSED: 409,
+    # 400 like PIN_INVALID: a 401 would send the app into a session renewal.
+    ErrorCode.BIOMETRIC_INVALID: 400,
     ErrorCode.SMS_NOT_CONFIGURED: 503,
     ErrorCode.VOICE_NOT_CONFIGURED: 503,
     ErrorCode.VOICE_TICKET_INVALID: 401,

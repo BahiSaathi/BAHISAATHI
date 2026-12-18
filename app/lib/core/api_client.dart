@@ -1827,6 +1827,63 @@ class BahiApiClient {
     tokenSource?.useReauthenticated(token);
   }
 
+  // ------------------------------------------------ fingerprint (D-065)
+
+  /// `GET /v1/auth/biometric`: may this phone use fingerprint for this person
+  /// (only their own PERSONAL phone), and is it on.
+  Future<({bool allowed, bool enabled})> biometricStatus(String accessToken) async {
+    final body = await _getJson('/v1/auth/biometric', accessToken: accessToken);
+    return (allowed: body['allowed'] == true, enabled: body['enabled'] == true);
+  }
+
+  /// `POST /v1/auth/biometric/enroll` — device-signed, after a fresh PIN check.
+  Future<void> biometricEnroll({
+    required String accessToken,
+    required String publicKeyB64,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson('/v1/auth/biometric/enroll', {'public_key_b64': publicKeyB64},
+        accessToken: accessToken, expectedStatus: 201, deviceKeyPair: deviceKeyPair);
+  }
+
+  /// `POST /v1/auth/biometric/disable` — device-signed.
+  Future<void> biometricDisable({
+    required String accessToken,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson('/v1/auth/biometric/disable', const {},
+        accessToken: accessToken, expectedStatus: 204, deviceKeyPair: deviceKeyPair);
+  }
+
+  /// `POST /v1/auth/biometric/challenge`: the one-minute text to sign.
+  Future<String> biometricChallenge(String accessToken) async {
+    final body = await _postJson('/v1/auth/biometric/challenge', const {},
+        accessToken: accessToken);
+    final challenge = body['challenge'];
+    if (challenge is! String) {
+      throw const ApiProtocolException('biometric challenge missing');
+    }
+    return challenge;
+  }
+
+  /// `POST /v1/auth/biometric/verify`: like [verifyPin], a token carrying a
+  /// fresh re-auth stamp becomes the session's token at once. Throws
+  /// [ApiException] `BIOMETRIC_INVALID` (then the PIN is asked for).
+  Future<void> biometricVerify({
+    required String accessToken,
+    required String challenge,
+    required String signatureB64,
+  }) async {
+    final body = await _postJson('/v1/auth/biometric/verify',
+        {'challenge': challenge, 'signature_b64': signatureB64},
+        accessToken: accessToken);
+    final token = body['access_token'];
+    if (body['ok'] != true || token is! String) {
+      throw const ApiProtocolException('biometric verify returned no token');
+    }
+    tokenSource?.useReauthenticated(token);
+  }
+
   /// `POST /v1/auth/pin/reset` — device-signed, owner only: a forgotten PIN is
   /// replaced using the shop's recovery code. Wrong codes count towards the
   /// same lockout as wrong PINs (`PIN_INVALID` / `PIN_LOCKED`).

@@ -120,6 +120,35 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Fingerprint in place of the PIN check (D-065): see FingerprintKey.
+        val fingerprint = FingerprintKey(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bahisaathi/fingerprint")
+            .setMethodCallHandler { call, result ->
+                val alias = call.argument<String>("alias") ?: ""
+                try {
+                    when (call.method) {
+                        "available" -> result.success(fingerprint.available())
+                        "hasKey" -> result.success(alias.isNotEmpty() && fingerprint.hasKey(alias))
+                        "createKey" -> result.success(
+                            Base64.encodeToString(fingerprint.createKey(alias), Base64.NO_WRAP))
+                        "deleteKey" -> {
+                            fingerprint.deleteKey(alias)
+                            result.success(true)
+                        }
+                        "sign" -> fingerprint.sign(
+                            alias,
+                            (call.argument<String>("message") ?: "").toByteArray(Charsets.UTF_8),
+                            call.argument<String>("title") ?: "Fingerprint",
+                            call.argument<String>("subtitle") ?: "",
+                            call.argument<String>("cancel") ?: "PIN",
+                            result,
+                        )
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("FAILED", e.javaClass.simpleName, null)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bahisaathi/mic_permission")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -33,6 +33,7 @@ import '../screens/voice_bill_intro_screen.dart';
 import '../screens/voice_chat_screen.dart';
 import '../screens/voice_recording_screen.dart';
 import 'create_bill_sheet.dart';
+import 'fingerprint_setting.dart';
 import 'pin_check.dart';
 import 'voice_command_panel.dart';
 import 'ui_kit.dart';
@@ -542,6 +543,10 @@ class _AppShellState extends State<AppShell> {
           onTeam: isOwner ? _openTeam : null,
           onHelp: _showTutorial,
           onSignOut: _signOut,
+          fingerprintSetting: FingerprintSettingTile(
+            ledgerRepository: widget.ledgerRepository,
+            accessToken: widget.accessToken,
+          ),
         ),
       ),
     ];

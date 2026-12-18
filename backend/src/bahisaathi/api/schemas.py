@@ -234,6 +234,33 @@ class PinVerifyOut(Strict):
     expires_in_s: int | None = None
 
 
+class BiometricStatusOut(Strict):
+    """D-065: may this phone use fingerprint for this person, and is it on."""
+
+    allowed: bool
+    enabled: bool
+    key_id: uuid.UUID | None = None
+
+
+class BiometricEnrollIn(Strict):
+    # SubjectPublicKeyInfo DER, base64, of the phone's fingerprint-bound P-256 key.
+    public_key_b64: str = Field(min_length=40, max_length=400)
+
+
+class BiometricEnrollOut(Strict):
+    key_id: uuid.UUID
+
+
+class BiometricChallengeOut(Strict):
+    challenge: str
+    expires_in_s: int
+
+
+class BiometricVerifyIn(Strict):
+    challenge: str = Field(min_length=20, max_length=2000)
+    signature_b64: str = Field(min_length=20, max_length=400)
+
+
 class CreateShopIn(Strict):
     # 120: the longest business name a profile (and an invoice) holds (F6, D-052).
     shop_name: str = Field(min_length=1, max_length=120)

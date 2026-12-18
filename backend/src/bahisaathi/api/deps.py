@@ -40,6 +40,7 @@ __all__ = [
     "require_owner_reauth",
     "require_owner_reauth_signed",
     "require_reauth",
+    "require_reauth_signed",
     "system_db",
     "verify_request_assertion",
 ]
@@ -301,4 +302,14 @@ def require_owner_reauth_signed(
     token, even one with a fresh PIN stamp, cannot do these without the phone's key."""
     if not caller.is_owner:
         raise AppError(ErrorCode.FORBIDDEN, details={"required_role": Role.OWNER})
+    return require_reauth(caller, settings)
+
+
+def require_reauth_signed(
+    caller: Caller = Depends(verify_request_assertion),
+    settings: Settings = Depends(get_settings_dep),
+) -> Caller:
+    """Anyone, for their own account: a fresh PIN check AND a hardware-signed request.
+    Turning fingerprint on (D-065) -- the fingerprint must never be set up with a token
+    alone, or without the PIN it stands in for."""
     return require_reauth(caller, settings)

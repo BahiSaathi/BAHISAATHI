@@ -767,6 +767,34 @@ class LedgerRepository {
     );
   }
 
+  // ------------------------------------------------ fingerprint (D-065)
+
+  Future<({bool allowed, bool enabled})> biometricStatus(String accessToken) =>
+      _api.biometricStatus(accessToken);
+
+  /// Device-signed; the server also wants a fresh PIN check (wrap in
+  /// `runWithPin(..., allowFingerprint: false)`).
+  Future<void> biometricEnroll({required String accessToken, required String publicKeyB64}) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.biometricEnroll(
+        accessToken: accessToken, publicKeyB64: publicKeyB64, deviceKeyPair: keyPair);
+  }
+
+  Future<void> biometricDisable(String accessToken) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.biometricDisable(accessToken: accessToken, deviceKeyPair: keyPair);
+  }
+
+  Future<String> biometricChallenge(String accessToken) => _api.biometricChallenge(accessToken);
+
+  Future<void> biometricVerify({
+    required String accessToken,
+    required String challenge,
+    required String signatureB64,
+  }) =>
+      _api.biometricVerify(
+          accessToken: accessToken, challenge: challenge, signatureB64: signatureB64);
+
   /// F7.6 (D-064): the owner takes back khata entries — device-signed, behind
   /// the PIN re-check (wrap the call in `runWithPin`). Nothing is deleted: the
   /// server adds a linked reversing entry for each. `idempotencyKey`,

@@ -18,7 +18,11 @@ class MoreTab extends StatefulWidget {
     this.onTeam,
     required this.onHelp,
     required this.onSignOut,
+    this.fingerprintSetting,
   });
+
+  /// "Fingerprint se PIN" (D-065); it hides itself where it cannot be used.
+  final Widget? fingerprintSetting;
 
   final BusinessProfileStore profile;
   final VoidCallback onBusinessDetails;
@@ -162,6 +166,7 @@ class _MoreTabState extends State<MoreTab> {
               ),
             ),
             const SizedBox(height: BahiSpacing.md),
+            if (widget.fingerprintSetting != null) widget.fingerprintSetting!,
             Card(
               child: tile(Icons.logout_rounded, 'Sign Out', _confirmSignOut, tint: BahiColors.moneyOut),
             ),

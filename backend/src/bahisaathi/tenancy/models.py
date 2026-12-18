@@ -262,6 +262,54 @@ class AssertionNonce(Base):
     )
 
 
+class BiometricKeyState:
+    ENROLLED = "ENROLLED"
+    DISABLED = "DISABLED"
+    ALL = (ENROLLED, DISABLED)
+
+
+class BiometricKey(Base):
+    """Fingerprint in place of the PIN check (D-065), on a person's own phone.
+
+    The phone keeps a hardware Keystore key that signs only after a fingerprint; this
+    table holds its public half, never anything about the finger. Append-only (SELECT,
+    INSERT): turning fingerprint off is a DISABLED row, and the newest row for a
+    (device, user) decides. Migration 0017.
+    """
+
+    __tablename__ = "biometric_key"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id"], ["shop.id"], name="fk_biometric_key_shop"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["app_user.tenant_id", "app_user.id"],
+            name="fk_biometric_key_user",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "device_id"],
+            ["device.tenant_id", "device.id"],
+            name="fk_biometric_key_device",
+        ),
+        CheckConstraint("state IN ('ENROLLED','DISABLED')", name="ck_biometric_key_state"),
+        CheckConstraint(
+            "(state = 'ENROLLED') = (public_key_der IS NOT NULL)",
+            name="ck_biometric_key_shape",
+        ),
+        Index("ix_biometric_key_device_user", "tenant_id", "device_id", "user_id"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
+    device_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    # SubjectPublicKeyInfo DER, NIST P-256 (as for the device key). NULL when DISABLED.
+    public_key_der: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        TZDateTime, nullable=False, server_default=text("now()")
+    )
+
+
 class RefreshToken(Base):
     """Refresh tokens, stored hashed and bound to a device.
 

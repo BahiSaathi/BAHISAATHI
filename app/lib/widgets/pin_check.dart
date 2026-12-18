@@ -2,18 +2,23 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
+import '../core/fingerprint.dart';
 import '../core/ledger_repository.dart';
 import '../theme/app_theme.dart';
 
 /// Runs [action]. If the server answers that it needs a fresh PIN
 /// (`REAUTH_REQUIRED`, F7.4: adding a helper, removing a phone), asks for the
-/// PIN, checks it with the server, and runs [action] exactly once more.
+/// fingerprint when it is on for this phone (D-065), else — or if that does
+/// not work out — the PIN; then runs [action] exactly once more.
 /// Returns null when the person cancels. Every other error is rethrown.
+///
+/// [allowFingerprint] false: the PIN only (turning fingerprint on).
 Future<T?> runWithPin<T>(
   BuildContext context, {
   required LedgerRepository ledgerRepository,
   required String accessToken,
   required Future<T> Function() action,
+  bool allowFingerprint = true,
 }) async {
   try {
     return await action();
@@ -21,9 +26,42 @@ Future<T?> runWithPin<T>(
     if (e.code != 'REAUTH_REQUIRED') rethrow;
   }
   if (!context.mounted) return null;
+  if (allowFingerprint && await checkWithFingerprint(ledgerRepository, accessToken)) {
+    return action();
+  }
+  if (!context.mounted) return null;
   final ok = await showPinCheck(context, ledgerRepository: ledgerRepository, accessToken: accessToken);
   if (ok != true) return null;
   return action();
+}
+
+/// The fingerprint in place of the PIN (D-065): the server's challenge, signed
+/// by the phone's fingerprint-bound key, checked by the server — which then
+/// opens the same window a PIN opens. False whenever it does not work out
+/// (off, cancelled, fingers changed, refused, offline): the caller asks for the
+/// PIN instead. Never throws.
+Future<bool> checkWithFingerprint(LedgerRepository repo, String accessToken) async {
+  final fp = fingerprintPort;
+  try {
+    if (!await fp.available() || !await fp.hasKey(kFingerprintAlias)) return false;
+    final challenge = await repo.biometricChallenge(accessToken);
+    final signature = await fp.sign(kFingerprintAlias, challenge,
+        title: 'Fingerprint lagaiye', subtitle: 'PIN ki jagah', cancel: 'PIN daalein');
+    await repo.biometricVerify(
+        accessToken: accessToken, challenge: challenge, signatureB64: signature);
+    return true;
+  } on FingerprintException {
+    // KEY_INVALIDATED: the phone already threw the key away; the server's copy
+    // can never verify again. Either way: the PIN.
+    return false;
+  } on ApiException catch (e) {
+    if (e.code == 'BIOMETRIC_INVALID' && e.details['reason'] == 'not_enabled') {
+      await fp.deleteKey(kFingerprintAlias); // turned off elsewhere: tidy this phone
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
 }
 
 /// The PIN dialog. Verifies with the server; if this person has no PIN yet,

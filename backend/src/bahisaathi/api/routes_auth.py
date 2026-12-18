@@ -17,11 +17,13 @@ from bahisaathi.api.deps import (
     get_settings_dep,
     require_owner,
     require_owner_reauth_signed,
+    require_reauth_signed,
     system_db,
     verify_request_assertion,
 )
 from bahisaathi.audit import service as audit
 from bahisaathi.audit.models import AuditAction
+from bahisaathi.auth import biometric
 from bahisaathi.auth import google as google_auth
 from bahisaathi.auth import service as auth_service
 from bahisaathi.auth.otp import OtpSenderPort
@@ -354,6 +356,98 @@ def verify_pin(
     )
     return s.PinVerifyOut(
         ok=True, access_token=token, expires_in_s=ACCESS_TOKEN_TTL_S
+    )
+
+
+# ------------------------------------------------- fingerprint for the PIN (D-065)
+
+
+def _reauthenticated(caller: Caller, settings: Settings) -> str:
+    """A token like this one, stamped with a fresh re-auth -- what a PIN check mints."""
+    return security.issue_access_token(
+        security.AccessClaims(
+            tenant_id=caller.tenant_id,
+            user_id=caller.user_id,
+            device_id=caller.device_id,
+            role=caller.role,
+            reauth_at=int(utcnow().timestamp()),
+        ),
+        settings.jwt_secret,
+    )
+
+
+@router.get("/biometric", response_model=s.BiometricStatusOut)
+def biometric_status(caller: Caller = Depends(current_caller)) -> s.BiometricStatusOut:
+    """May this phone use fingerprint for this person (only their own PERSONAL phone),
+    and is it on. Read-only."""
+    return s.BiometricStatusOut(**biometric.status(
+        caller.session, tenant_id=caller.tenant_id, device_id=caller.device_id,
+        user_id=caller.user_id,
+    ))
+
+
+@router.post("/biometric/enroll", response_model=s.BiometricEnrollOut, status_code=201)
+def biometric_enroll(
+    payload: s.BiometricEnrollIn,
+    caller: Caller = Depends(require_reauth_signed),
+) -> s.BiometricEnrollOut:
+    """Turn fingerprint on: the PIN re-entered within the window, device-signed, and only
+    on a PERSONAL phone. The key's public half only -- nothing about the finger."""
+    try:
+        der = security.b64d(payload.public_key_b64)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "public_key"}) from exc
+    key_id = biometric.enroll(
+        caller.session, tenant_id=caller.tenant_id, device_id=caller.device_id,
+        user_id=caller.user_id, public_key_der=der,
+    )
+    return s.BiometricEnrollOut(key_id=key_id)
+
+
+@router.post("/biometric/disable", status_code=204, response_model=None)
+def biometric_disable(caller: Caller = Depends(verify_request_assertion)) -> None:
+    """Turn fingerprint off on this phone. Device-signed; no PIN needed to switch off."""
+    biometric.disable(
+        caller.session, tenant_id=caller.tenant_id, device_id=caller.device_id,
+        user_id=caller.user_id,
+    )
+
+
+@router.post("/biometric/challenge", response_model=s.BiometricChallengeOut)
+def biometric_challenge(
+    caller: Caller = Depends(current_caller),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.BiometricChallengeOut:
+    challenge = biometric.issue_challenge(
+        caller.session, tenant_id=caller.tenant_id, device_id=caller.device_id,
+        user_id=caller.user_id, secret=settings.jwt_secret,
+    )
+    return s.BiometricChallengeOut(
+        challenge=challenge, expires_in_s=security.BIOMETRIC_CHALLENGE_TTL_S
+    )
+
+
+@router.post("/biometric/verify", response_model=s.PinVerifyOut)
+def biometric_verify(
+    payload: s.BiometricVerifyIn,
+    caller: Caller = Depends(current_caller),
+    settings: Settings = Depends(get_settings_dep),
+) -> s.PinVerifyOut:
+    """A fingerprint-signed challenge in place of the PIN: on success, the same token
+    with a fresh re-auth stamp that `/pin/verify` mints. The signature by the phone's
+    fingerprint-bound key is the proof; it works once."""
+    try:
+        signature = security.b64d(payload.signature_b64)
+    except ValueError as exc:
+        raise AppError(ErrorCode.BIOMETRIC_INVALID, details={"reason": "signature"}) from exc
+    biometric.verify(
+        caller.session, tenant_id=caller.tenant_id, device_id=caller.device_id,
+        user_id=caller.user_id, challenge=payload.challenge, signature=signature,
+        secret=settings.jwt_secret,
+    )
+    return s.PinVerifyOut(
+        ok=True, access_token=_reauthenticated(caller, settings),
+        expires_in_s=ACCESS_TOKEN_TTL_S,
     )
 
 
