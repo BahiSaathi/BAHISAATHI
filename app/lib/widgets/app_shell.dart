@@ -207,6 +207,7 @@ class _AppShellState extends State<AppShell> {
       customerName: customer.name,
       isOwner: _isOwner.value,
       onBack: _pop,
+      onChanged: _changed,
       // Saving returns to a freshly rebuilt ledger rather than the stale one
       // underneath it: replace the ledger route with a new one.
       onRecordUdhaar: (balance) => _push(_udhaarScreen(customer, balance, onSaved: () {

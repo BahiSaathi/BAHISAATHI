@@ -257,7 +257,9 @@ void main() {
     var calls = 0;
     final client = MockClient((request) async {
       calls++;
-      if (calls == 1) throw http.ClientException('offline');
+      // Offline: the request and the one automatic resend of a dropped GET
+      // (stale-connection fix, 19 Dec 2026) both fail; the tap then succeeds.
+      if (calls <= 2) throw http.ClientException('offline');
       return _json(_profile(), 200);
     });
     await _pumpForm(tester, client, isOwner: true);
@@ -266,6 +268,7 @@ void main() {
     await tester.tap(find.text('Dobara koshish karein'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Gupta Kirana Store'), findsOneWidget);
+    expect(calls, 3, reason: 'two failed attempts, then the tapped retry');
   });
 
   testWidgets("an invoice prints the details its bill was issued with, not today's", (tester) async {

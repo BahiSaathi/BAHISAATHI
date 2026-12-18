@@ -2260,14 +2260,23 @@ class BahiApiClient {
     String path, {
     String? accessToken,
   }) async {
-    final response = await _authed(
-      accessToken,
-      (token) => _client.get(
-        _uri(path),
-        headers: {if (token != null) 'Authorization': 'Bearer $token'},
-      ),
-    );
+    final response = await _authed(accessToken, (token) => _get(path, token));
     return _decodeOrThrow(response);
+  }
+
+  /// A GET, sent once more if the connection dropped before any response came
+  /// back (`ClientException`). That is how an idle pooled connection fails when
+  /// the server has already closed it (uvicorn keeps one for 5 s) -- Home once
+  /// opened on "Connection closed before full header was received" this way.
+  /// Only GETs are resent: they change nothing. Writes keep their own
+  /// idempotent retry (F7.5).
+  Future<http.Response> _get(String path, String? token) async {
+    final headers = {if (token != null) 'Authorization': 'Bearer $token'};
+    try {
+      return await _client.get(_uri(path), headers: headers);
+    } on http.ClientException {
+      return _client.get(_uri(path), headers: headers);
+    }
   }
 
   /// `deviceKeyPair`, when given, signs exactly the bytes sent below — not a
@@ -2314,13 +2323,7 @@ class BahiApiClient {
     String path, {
     String? accessToken,
   }) async {
-    final response = await _authed(
-      accessToken,
-      (token) => _client.get(
-        _uri(path),
-        headers: {if (token != null) 'Authorization': 'Bearer $token'},
-      ),
-    );
+    final response = await _authed(accessToken, (token) => _get(path, token));
     final decoded = _decodeBodyOrThrow(response);
     if (decoded is! List) {
       throw ApiProtocolException('expected a JSON array, got: $decoded');

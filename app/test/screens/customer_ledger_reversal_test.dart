@@ -120,7 +120,7 @@ class _Shop {
       )..tokenSource = tokens;
 }
 
-Future<void> _open(WidgetTester tester, _Shop shop, {bool isOwner = true}) async {
+Future<void> _open(WidgetTester tester, _Shop shop, {bool isOwner = true, VoidCallback? onChanged}) async {
   tester.view.physicalSize = const Size(800, 1800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -135,6 +135,7 @@ Future<void> _open(WidgetTester tester, _Shop shop, {bool isOwner = true}) async
       onBack: () {},
       onRecordUdhaar: (_) {},
       onRecordPayment: (_) {},
+      onChanged: onChanged,
     ),
   ));
   await tester.pumpAndSettle();
@@ -147,7 +148,8 @@ void main() {
   testWidgets('owner: tick two entries, read-back, PIN, one retry with the same key; then hidden',
       (tester) async {
     final shop = _Shop();
-    await _open(tester, shop);
+    var changed = 0;
+    await _open(tester, shop, onChanged: () => changed++);
 
     await tester.tap(find.text('Chunein'));
     await tester.pumpAndSettle();
@@ -191,6 +193,8 @@ void main() {
     expect(second['occurred_at'], first['occurred_at']);
     expect(second['business_date'], first['business_date']);
     expect(find.textContaining('2 entries hata di gayi. Baaki ₹1100.00'), findsOneWidget);
+    // Home, Bills and the lists are told, once (they kept old totals before).
+    expect(changed, 1);
 
     // Reloaded: the taken-back pair is hidden until the owner asks to see it.
     expect(shop.ledgerReads, 2);
@@ -204,9 +208,21 @@ void main() {
     expect(find.text('Hatane ki entry'), findsNWidgets(2));
   });
 
-  testWidgets('"Nahi" on the read-back sends nothing', (tester) async {
+  testWidgets('each entry shows the shop date and time (IST), never the raw timestamp', (tester) async {
+    // Found on the emulator, 19 Dec 2026: a form entry read
+    // "2026-12-18T22:33:54.646448+00:00" -- UTC, and the wrong day in India.
     final shop = _Shop();
     await _open(tester, shop);
+    // occurred_at 2026-12-18T10:00:00+05:30 is 18/12 10:00 at the shop.
+    expect(find.text('18/12 10:00'), findsNWidgets(4), reason: 'all four entries');
+    expect(find.textContaining('2026-12-18T'), findsNothing);
+    expect(find.text('chawal udhaar'), findsOneWidget, reason: 'the note keeps its own line');
+  });
+
+  testWidgets('"Nahi" on the read-back sends nothing', (tester) async {
+    final shop = _Shop();
+    var changed = 0;
+    await _open(tester, shop, onChanged: () => changed++);
     await tester.tap(find.text('Chunein'));
     await tester.pumpAndSettle();
     await tester.tap(_checkboxIn('chawal udhaar'));
@@ -217,6 +233,7 @@ void main() {
     await tester.tap(find.text('Nahi'));
     await tester.pumpAndSettle();
     expect(shop.reversalBodies, isEmpty);
+    expect(changed, 0, reason: 'nothing changed, nothing to refresh');
   });
 
   testWidgets('a cancelled PIN takes nothing back and is not retried', (tester) async {

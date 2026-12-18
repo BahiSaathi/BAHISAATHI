@@ -220,11 +220,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
               return const Center(child: CircularProgressIndicator());
             }
             if (snapshot.hasError) {
+              // Plain words and a way out -- never the raw exception text.
               return Padding(
                 padding: const EdgeInsets.all(BahiSpacing.lg),
-                child: Text(
-                  'Shop ki jaankari nahi mil payi.\n${snapshot.error}',
-                  style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Shop ki jaankari nahi mil payi. Internet dekh kar dobara koshish karein.',
+                      style: TextStyle(color: BahiColors.moneyOut, fontSize: 16),
+                    ),
+                    const SizedBox(height: BahiSpacing.md),
+                    OutlinedButton(
+                      // A block body: an arrow would hand setState the Future.
+                      onPressed: () => setState(() {
+                        _bootstrap = _loadBootstrap();
+                      }),
+                      child: const Text('Dobara koshish karein'),
+                    ),
+                  ],
                 ),
               );
             }

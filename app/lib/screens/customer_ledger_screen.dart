@@ -33,7 +33,12 @@ class CustomerLedgerScreen extends StatefulWidget {
     required this.onRecordUdhaar,
     required this.onRecordPayment,
     this.isOwner = true,
+    this.onChanged,
   });
+
+  /// Entries were taken back here: Home, Bills and the lists refresh their
+  /// figures. Without it they kept the old totals until a pull (19 Dec 2026).
+  final VoidCallback? onChanged;
 
   /// A helper sees this customer's balance, not their history (counter view,
   /// D-058): the history is not even requested, and nothing can be taken back.
@@ -180,6 +185,7 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
       _say('${result.count == 1 ? '1 entry' : '${result.count} entries'} hata di gayi. '
           '${_balanceWords(result.newBalancePaise)}');
       _reload();
+      widget.onChanged?.call();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -189,7 +195,10 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
         ('FORBIDDEN', _) => 'Entries sirf dukaan ke maalik hata sakte hain.',
         _ => 'Entries nahi hati: ${e.messageHi}',
       });
-      if (e.code == 'ALREADY_REVERSED') _reload();
+      if (e.code == 'ALREADY_REVERSED') {
+        _reload();
+        widget.onChanged?.call(); // taken back elsewhere: the totals moved too
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -391,7 +400,8 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
     final choosable = _selecting && entry.reversible;
     final ticked = _selected.contains(entry.txnId);
 
-    final String subtitle;
+    String subtitle;
+    String? shownAt;
     if (taken) {
       final who = entry.reversedByName ?? 'Maalik';
       final when = entry.reversedAt == null ? '' : ', ${formatResetTime(entry.reversedAt!)}';
@@ -400,7 +410,10 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
     } else if (isReversal) {
       subtitle = 'Galat entry hatane ke liye ulti entry';
     } else {
-      subtitle = (entry.note != null && entry.note!.isNotEmpty) ? entry.note! : entry.occurredAt;
+      // The note, and under it the shop's date and time (IST) -- never the raw
+      // UTC timestamp, which read "2026-12-18T22:33:54…" for an entry made on the 19th.
+      subtitle = (entry.note ?? '').trim();
+      shownAt = formatResetTime(entry.occurredAt);
     }
 
     return Card(
@@ -416,7 +429,15 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
           taken ? '${_kindLabel(entry.kind)} (hatayi gayi)' : _kindLabel(entry.kind),
           style: TextStyle(color: faded ? BahiColors.muted : null),
         ),
-        subtitle: Text(subtitle),
+        subtitle: shownAt == null
+            ? Text(subtitle)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (subtitle.isNotEmpty) Text(subtitle),
+                  Text(shownAt, style: const TextStyle(fontSize: 13, color: BahiColors.muted)),
+                ],
+              ),
         trailing: Text(
           '${entryPositive ? '+' : '-'}₹${formatPaiseAsRupees(entry.amountPaise.abs())}',
           style: TextStyle(
