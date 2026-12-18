@@ -1,0 +1,8 @@
+# Charan B, B1 measurement gate (laptop only; nothing here ships in the app).
+# Owner approved onnxruntime + numpy + soundfile for this harness on 19 Dec 2026.
+onnxruntime==1.20.1
+numpy==2.1.3
+soundfile==0.12.1
+pytest==8.3.4
+# Owner chose to try sherpa-onnx's open-vocabulary keyword spotter (19 Dec 2026).
+sherpa-onnx==2.0.3

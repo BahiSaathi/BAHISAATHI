@@ -32,6 +32,9 @@ app/ios/Pods/
 *.apk
 *.aab
 
+# Charan B gate: downloaded models (pinned by hash in fetch_models.py)
+tools/voice_gate/models/
+
 # Local data
 pgdata/
 *.sqlite
