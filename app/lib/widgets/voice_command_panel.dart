@@ -328,6 +328,16 @@ class _VoiceCommandPanelState extends State<VoiceCommandPanel> {
   }
 }
 
+/// Writes that move money or stock (owner decision, D-062).
+const kTapConfirmIntents = {'SALE', 'UDHAAR', 'PAYMENT', 'CLEAR_KHATA', 'ADD_STOCK', 'SET_PRICE'};
+
+/// Whether a spoken "haan" may not save this proposal, so a tap is needed. In
+/// hands-free listening anyone near the counter could be heard saying "haan";
+/// until voices are calibrated (Phase B), money and stock need a tap there.
+/// Push-to-talk and typing are deliberate and keep the spoken "haan".
+bool requiresTapConfirm(String intent, {required bool handsFree}) =>
+    handsFree && kTapConfirmIntents.contains(intent);
+
 /// Saves one confirmed voice proposal through the usual signed, validated calls and
 /// returns what to tell the shopkeeper. [key] (and [customerKey] for a new customer
 /// added with it) are frozen per proposal, so a retry can never save twice.

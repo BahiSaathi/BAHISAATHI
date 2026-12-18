@@ -9,7 +9,7 @@ import '../core/voice/voice_controller.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../core/voice/voice_io.dart'
-    show browserListenStart, browserListenStop, playAudioB64, stopAudio;
+    show browserListenStart, browserListenStop, playAudioB64, stopAudio, waitUntilSilent;
 import '../theme/app_theme.dart';
 import '../widgets/voice_command_panel.dart';
 
@@ -33,8 +33,37 @@ class ChatMessage {
   bool? ok;
 }
 
+final _modeWord = RegExp(r'baa?t\s*(chee?t|chit)|hands?\s*free|बात\s*(चीत|चित)');
+final _onWord = RegExp(r'\b(on|chalu|chaalu|shuru|start|chalao|kholo)\b|ऑन|ओन|चालू|शुरू|स्टार्ट|चलाओ|खोलो');
+final _offWord = RegExp(r'\b(off|band|bandh|bnd|stop|roko|hatao)\b|बंद|बन्द|ऑफ|स्टॉप|रोको|हटाओ');
+final _bareStop = RegExp(
+    r'^(band|bandh|bnd|stop|bas|बंद|बन्द|स्टॉप|बस)'
+    r'( (karo|kar do|kardo|krdo|kr do|kar dijiye|karein|करो|कर दो|करदो|कर दीजिए|करें))?$'
+    r'|^(ruk jao|रुक जाओ)$');
+
+/// A spoken or typed "Baat-cheet mode on karo" (true) / "... band karo" (false);
+/// null for anything else, which goes to the server as usual. While the mode is
+/// on, a bare "band karo" / "bas" / "stop" also turns it off. Roman and Devanagari,
+/// since the recogniser writes Hindi in either.
+bool? handsFreeCommand(String text, {required bool handsFreeOn}) {
+  final t = text.toLowerCase().replaceAll(RegExp(r'[।.,!?"\x27\-]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (t.isEmpty) return null;
+  if (_modeWord.hasMatch(t)) {
+    if (_offWord.hasMatch(t)) return false;
+    if (_onWord.hasMatch(t)) return true;
+    return null;
+  }
+  if (handsFreeOn && _bareStop.hasMatch(t)) return false;
+  return null;
+}
+
 /// Voice V2: a two-way conversation with BahiSaathi, like a chat — every message
 /// stays on screen; replies are also spoken. The mic is push-to-talk; typing works too.
+///
+/// "Baat-cheet mode" (hands-free, D-062): after each reply has finished playing,
+/// the mic opens by itself for 8 seconds; speaking is enough, and silence sends.
+/// Nobody speaks → it goes to sleep until the mic is pressed. A spoken "haan"
+/// heard this way cannot save money or stock (a tap is needed, owner decision).
 ///
 /// The server only proposes (rule 1). Every write is read back (shown and spoken) and is
 /// saved only on the shopkeeper's "haan" — spoken or tapped (rule 5).
@@ -80,11 +109,117 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
   bool _webListening = false;
   String _webPartial = '';
 
+  /// Baat-cheet mode is on (hands-free follow-up listening after each reply).
+  bool _handsFree = false;
+
+  /// The last follow-up window passed in silence; the mic waits for a press.
+  bool _asleep = false;
+
+  /// The current web listening was opened automatically (not by a tap).
+  bool _webAuto = false;
+  Timer? _webWindow;
+
+  /// Only the latest reply may open the mic after it has been spoken.
+  int _sayGen = 0;
+
+  /// Follow-up windows in a row that heard noise but no words.
+  int _emptyTurns = 0;
+
+  /// The mic button is held down (phone push-to-talk).
+  bool _pressing = false;
+
+  static const _window = Duration(seconds: 8);
+
+  late final AppLifecycleListener _lifecycle = AppLifecycleListener(
+    onHide: () => _setHandsFree(false),
+    onPause: () => _setHandsFree(false),
+  );
+
+  /// [announce]: say so when it is turned off (a tap or a spoken "band karo"),
+  /// but not when the app is merely leaving the screen.
+  void _setHandsFree(bool on, {bool announce = false}) {
+    if (!mounted || _handsFree == on) return;
+    setState(() {
+      _handsFree = on;
+      _asleep = false;
+      _emptyTurns = 0;
+    });
+    if (on) {
+      _bot('Baat-cheet mode chalu. Har jawab ke baad main khud sununga — bas boliye. '
+          'Paise ya stock ka kaam save karne ke liye screen par "Haan" dabaiye. '
+          'Band karna ho to boliye "band karo".');
+    } else {
+      _stopAutoListening();
+      if (announce) _bot('Baat-cheet mode band. Ab bolne ke liye mic dabaiye.', listenAfter: false);
+    }
+  }
+
+  /// "Baat-cheet mode on karo" / "band karo", heard or typed: switched here on the
+  /// phone. It is an app setting, not a shop action, so it never goes to the server.
+  void _voiceToggle(bool on) {
+    if (on == _handsFree) {
+      _bot(on ? 'Baat-cheet mode pehle se chalu hai — boliye.' : 'Baat-cheet mode pehle se band hai.',
+          listenAfter: on);
+      return;
+    }
+    _setHandsFree(on, announce: true);
+  }
+
+  void _stopAutoListening() {
+    _webWindow?.cancel();
+    if (_webAuto && _webListening) browserListenStop();
+    if (_voice.phase == VoicePhase.armed) _voice.cancel();
+  }
+
+  /// After a reply has been spoken: listen for the next sentence, hands-free.
+  Future<void> _listenAgain() async {
+    if (!mounted || !_handsFree || _thinking) return;
+    setState(() => _asleep = false);
+    if (kIsWeb) {
+      if (_webListening) return;
+      _webAuto = true;
+      setState(() {
+        _webListening = true;
+        _webPartial = '';
+      });
+      // The browser waits for speech on its own; give up after the window.
+      _webWindow?.cancel();
+      _webWindow = Timer(_window, () {
+        if (_webListening && _webPartial.isEmpty) browserListenStop();
+      });
+      browserListenStart(_language, onPartial: (p) {
+        if (mounted) setState(() => _webPartial = p);
+      }, onDone: (text, error) {
+        _webWindow?.cancel();
+        if (!mounted) return;
+        setState(() {
+          _webListening = false;
+          _webPartial = '';
+          _webAuto = false;
+        });
+        if (text.isNotEmpty && error == null) {
+          _send(text, handsFree: true);
+        } else {
+          setState(() => _asleep = true);
+        }
+      });
+      return;
+    }
+    if (_voice.busy) return;
+    await _voice.listenHandsFree(languageCode: _language, window: _window);
+  }
+
   /// Phone: press and hold. Browser: tap to start, it stops by itself when the
   /// speaker pauses (or tap again to stop now).
-  void _micDown() {
+  Future<void> _micDown() async {
     stopAudio(); // the shopkeeper talks over the reply
+    _sayGen++; // a reply still on its way must not open the mic afterwards
+    if (mounted && _asleep) setState(() => _asleep = false);
     if (kIsWeb) {
+      if (_webAuto && _webListening) {
+        browserListenStop(); // hands-free already listening: this tap sends now
+        return;
+      }
       if (_webListening) {
         browserListenStop();
         return;
@@ -114,17 +249,25 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       );
       return;
     }
-    if (!_thinking) _voice.press(languageCode: _language);
+    if (_thinking) return;
+    _pressing = true;
+    // A press while hands-free is armed takes over as an ordinary press.
+    if (_voice.phase == VoicePhase.armed) await _voice.cancel();
+    if (!_pressing) return; // let go while the armed mic was being turned off
+    await _voice.press(languageCode: _language);
   }
 
   void _micUp() {
-    if (!kIsWeb) _voice.release();
+    if (kIsWeb || !_pressing) return;
+    _pressing = false;
+    _voice.release();
   }
 
   @override
   void initState() {
     super.initState();
     _voice.addListener(_onVoice);
+    _lifecycle; // created now, so leaving the app turns Baat-cheet mode off
     if (_messages.isEmpty) {
       _messages.add(ChatMessage.bot(
         'Namaste! Main BahiSaathi hun. Boliye kya karna hai — jaise "Ramesh ka 2 kilo '
@@ -136,6 +279,8 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _webWindow?.cancel();
     _voice.removeListener(_onVoice);
     _voice.dispose();
     _scroll.dispose();
@@ -150,10 +295,24 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       final heard = _voice.transcript.trim();
       if (heard.isNotEmpty && !_thinking) {
         _handled = true;
-        _send(heard);
+        _emptyTurns = 0;
+        _send(heard, handsFree: _voice.handsFree);
         return;
       }
+      // Noise opened the stream but no words came: listen once more, then sleep
+      // (a noisy shop must not keep a paid stream opening forever).
+      if (heard.isEmpty && _voice.handsFree && _handsFree) {
+        _handled = true;
+        if (++_emptyTurns < 2) {
+          _listenAgain();
+        } else {
+          _emptyTurns = 0;
+          _asleep = true;
+        }
+      }
     }
+    if (_voice.phase == VoicePhase.idle && _voice.armedTimedOut && _handsFree) _asleep = true;
+    if (_voice.phase == VoicePhase.error && _voice.handsFree && _handsFree) _asleep = true;
     setState(() {});
     _toBottom();
   }
@@ -168,19 +327,26 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
   }
 
   /// Speak a reply: Sarvam's natural voice through the backend; Android's own voice if
-  /// that is unavailable. Never blocks the chat.
-  Future<void> _say(String text) async {
+  /// that is unavailable. Never blocks the chat. In Baat-cheet mode the mic opens
+  /// once the latest reply has finished playing — never while it is still talking.
+  Future<void> _say(String text, {bool listenAfter = true}) async {
     if (text.trim().isEmpty) return;
+    final gen = ++_sayGen;
+    var played = false;
     try {
       final audio = await widget.ledgerRepository.speakAudio(widget.accessToken, text, language: _language);
-      if (await playAudioB64(audio)) return;
+      played = gen == _sayGen && await playAudioB64(audio);
     } catch (_) {}
-    widget.onSpeak?.call(text);
+    if (gen != _sayGen) return; // a newer reply (or a mic press) took over
+    if (!played) widget.onSpeak?.call(text);
+    await Future<void>.delayed(const Duration(milliseconds: 300)); // playback starts
+    await waitUntilSilent();
+    if (listenAfter && gen == _sayGen && mounted) await _listenAgain();
   }
 
-  void _bot(String text, {Map<String, dynamic>? proposal, bool speak = true}) {
+  void _bot(String text, {Map<String, dynamic>? proposal, bool speak = true, bool listenAfter = true}) {
     setState(() => _messages.add(ChatMessage.bot(text, proposal: proposal)));
-    if (speak) _say(text);
+    if (speak) _say(text, listenAfter: listenAfter);
     _toBottom();
   }
 
@@ -191,8 +357,15 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
     }
   }
 
-  Future<void> _send(String text) async {
+  Future<void> _send(String text, {bool handsFree = false}) async {
     final conv = widget.conversation;
+    final toggle = handsFreeCommand(text, handsFreeOn: _handsFree);
+    if (toggle != null) {
+      setState(() => _messages.add(ChatMessage.user(text)));
+      _voiceToggle(toggle);
+      _toBottom();
+      return;
+    }
     setState(() {
       _closeOpen();
       _messages.add(ChatMessage.user(text));
@@ -213,6 +386,14 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       setState(() => _thinking = false);
       final kind = p['kind'] as String? ?? 'answer';
       if (kind == 'execute') {
+        final intent = p['intent'] as String? ?? '';
+        if (requiresTapConfirm(intent, handsFree: handsFree)) {
+          // Heard hands-free: anyone at the counter could have said "haan". The
+          // read-back stays, with its buttons; saving needs a tap (D-062).
+          _bot('Paise ya stock ka kaam hai — save karne ke liye neeche "Haan, save karein" dabaiye.',
+              proposal: {...p, 'kind': 'confirm'}, listenAfter: false);
+          return;
+        }
         await _execute(p);
         return;
       }
@@ -289,7 +470,9 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final listening = _voice.phase == VoicePhase.listening || _webListening;
+    final listening = _voice.phase == VoicePhase.listening ||
+        _voice.phase == VoicePhase.armed ||
+        _webListening;
     final busyMic = _voice.phase == VoicePhase.requestingTicket ||
         _voice.phase == VoicePhase.requestingPermission ||
         _voice.phase == VoicePhase.finishing;
@@ -307,6 +490,13 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
           Text('BahiSaathi'),
         ]),
         actions: [
+          IconButton(
+            tooltip: _handsFree ? 'Baat-cheet mode band karein' : 'Baat-cheet mode (bina dabaye bolein)',
+            isSelected: _handsFree,
+            onPressed: () => _setHandsFree(!_handsFree, announce: true),
+            icon: const Icon(Icons.hearing_disabled_rounded),
+            selectedIcon: const Icon(Icons.hearing_rounded, color: BahiColors.brand),
+          ),
           PopupMenuButton<String>(
             tooltip: 'Bhasha',
             initialValue: _language,
@@ -379,17 +569,25 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
         ],
         if (open && kind == 'confirm') ...[
           const SizedBox(height: 10),
+          // Expanded: the app theme gives buttons an infinite minimum width
+          // (Size.fromHeight), which a bare Row cannot lay out.
           Row(children: [
-            FilledButton(
-              onPressed: () {
-                setState(() => m.answered = true);
-                widget.conversation.add('user', 'haan');
-                _execute(p!);
-              },
-              child: const Text('Haan, save karein'),
+            Expanded(
+              flex: 3,
+              child: FilledButton(
+                onPressed: () {
+                  setState(() => m.answered = true);
+                  widget.conversation.add('user', 'haan');
+                  _execute(p!);
+                },
+                child: const Text('Haan, save karein'),
+              ),
             ),
             const SizedBox(width: 8),
-            OutlinedButton(onPressed: () => _send('nahi'), child: const Text('Nahi')),
+            Expanded(
+              flex: 2,
+              child: OutlinedButton(onPressed: () => _send('nahi'), child: const Text('Nahi')),
+            ),
           ]),
         ],
         if (open && kind == 'ask') ...[
@@ -403,6 +601,16 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
     );
   }
 
+  String _status({required bool listening}) {
+    final auto = _webAuto || _voice.handsFree;
+    if (_voice.phase == VoicePhase.armed || (_webAuto && _webListening && _webPartial.isEmpty)) {
+      return 'Boliye, sun raha hun…';
+    }
+    if (listening) return auto ? 'Sun raha hun… rukte hi bhej dunga' : 'Sun raha hun… chhodte hi bhej dunga';
+    if (_handsFree && _asleep) return 'So gaya — bolne ke liye mic dabaiye';
+    return 'Ek second…';
+  }
+
   Widget _composer({required bool listening, required bool busyMic}) {
     return SafeArea(
       top: false,
@@ -413,11 +621,11 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
           border: Border(top: BorderSide(color: BahiColors.cardBorder)),
         ),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (listening || busyMic)
+          if (listening || busyMic || (_handsFree && _asleep))
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                listening ? 'Sun raha hun… chhodte hi bhej dunga' : 'Ek second…',
+                _status(listening: listening),
                 style: const TextStyle(color: BahiColors.muted),
               ),
             ),

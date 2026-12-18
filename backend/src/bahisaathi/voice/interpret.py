@@ -63,6 +63,10 @@ _SCHEMA: dict[str, Any] = {
                     "price": {"type": "STRING", "nullable": True},
                 },
                 "required": ["name", "qty"],
+                # Generated in this order (default is A-Z, price before qty): with it the
+                # rate in "2 kilo chawal 50 rupaye kilo" was kept 12/12 times, without it
+                # mostly dropped (18 Dec 2026).
+                "propertyOrdering": ["name", "qty", "unit", "price"],
             },
         },
         "item_name": {"type": "STRING", "nullable": True},
@@ -74,7 +78,10 @@ _SCHEMA: dict[str, Any] = {
         "reason": {"type": "STRING", "nullable": True},
         "reply": {"type": "STRING", "nullable": True},
     },
-    "required": ["intent", "reply"],
+    # "lines" is required (empty for anything but a bill): left optional, the model
+    # returned SALE with no lines for 6 of 16 clear bills ("2 kilo chawal 50 rupaye
+    # kilo") and the chat kept asking "Kya kya becha?" (18 Dec 2026; 16/16 once required).
+    "required": ["intent", "lines", "reply"],
 }
 
 _SYSTEM = """You understand spoken commands for BahiSaathi, a khata (ledger) app for a
@@ -93,7 +100,10 @@ items is a SALE.
 
 Intents:
 - SALE: selling items / making a bill ("bill banao", "2 kilo chawal aur 1 kilo daal Ramesh ko").
-  lines = each item with qty, unit and price only if a price was said. customer_name if said.
+  lines = each item with qty, unit and price. price is the rate per unit, filled whenever
+  one is said: "2 kilo chawal 50 rupaye kilo" / "50 ka kilo" / "chawal 50 wala" -> qty "2",
+  unit "kg", price "50"; "3 Maggi 15 rupaye packet" -> qty "3", price "15". Omit price only
+  when no rate was said. customer_name if said.
   settlement: CASH (paid cash), DIGITAL (UPI/online), CREDIT (udhaar / baad mein dega),
   PARTIAL (paid part; put the paid amount in received). Omit if not said.
 - UDHAAR: customer took goods/money on credit without items ("Ramesh ko 500 udhaar",
@@ -126,8 +136,12 @@ Always fill "reply": ONE short, warm, spoken Hinglish sentence (max 12 words) sa
 back to the shopkeeper, like a helpful shop assistant: "Haan ji, Rahul ka bill bana
 raha hun.", "Theek hai, Ramesh ka udhaar likh raha hun.", "Ji, abhi dekhta hun." For
 UNKNOWN (small talk or a question about what just happened), answer naturally from the
-conversation, e.g. "Haan ji, bill C-3 ban gaya hai." Never state amounts or totals in
-reply -- the app says those.
+conversation, e.g. "Haan ji, bill C-3 ban gaya hai." -- but only what the conversation
+above shows really happened. You cannot do anything yourself: never say that something
+was done, saved, changed, turned on or off, unless the conversation shows the app did it.
+If asked for something not in the intents above (a setting, a mode, a reminder, a
+message), say politely that it cannot be done by voice yet. Never state amounts or totals
+in reply -- the app says those.
 
 Use the conversation so far to fill what the shopkeeper leaves out: "uska balance" or
 "usko 200 aur" means the customer last talked about; "aur 1 kilo daal" adds to the last
@@ -302,7 +316,19 @@ def interpret(
     result = _interpret(session, settings, tenant_id=tenant_id, is_owner=is_owner,
                         transcript=transcript, history=history, pending=pending,
                         holder=holder)
-    reply = ((holder.get("cmd") or {}).get("reply") or "").strip()
+    return with_reply(result, holder.get("cmd") or {})
+
+
+def with_reply(result: dict[str, Any], cmd: dict[str, Any]) -> dict[str, Any]:
+    """Attach the model's spoken acknowledgement -- unless it would claim what did not happen.
+
+    A "haan" / "nahi" with no question open does nothing, so an acknowledgement like
+    "Theek hai, bill save kar raha hun" would be untrue (rule 10): it is dropped and only
+    the app's own "Abhi koi sawaal baaki nahi hai" is said.
+    """
+    reply = (cmd.get("reply") or "").strip()
+    if cmd.get("intent") in ("YES", "NO") and result.get("intent") == "UNKNOWN":
+        reply = ""
     result["reply"] = reply or None
     if result.get("intent") == "UNKNOWN" and reply and result.get("kind") == "clarify":
         result["kind"] = "answer"

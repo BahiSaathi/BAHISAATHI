@@ -130,6 +130,29 @@ void browserListenStop() {
   }
 }
 
+/// Completes when the current reply has finished playing (hands-free, D-062).
+Completer<void>? _speaking;
+
+void _startSpeaking() {
+  _doneSpeaking();
+  _speaking = Completer<void>();
+}
+
+void _doneSpeaking() {
+  final c = _speaking;
+  _speaking = null;
+  if (c != null && !c.isCompleted) c.complete();
+}
+
+/// Waits until the reply has finished, so hands-free listening never hears it.
+Future<void> waitUntilSilent({Duration timeout = const Duration(seconds: 30)}) async {
+  final c = _speaking;
+  if (c == null) return;
+  try {
+    await c.future.timeout(timeout);
+  } catch (_) {}
+}
+
 /// Speak with the browser's own voice (Hindi if the browser has one).
 Future<void> speakText(String text) async {
   if (text.trim().isEmpty) return;
@@ -140,8 +163,13 @@ Future<void> speakText(String text) async {
     final utterance = ctor.callAsConstructor<JSObject>(text.toJS);
     utterance['lang'] = 'hi-IN'.toJS;
     synth.callMethod('cancel'.toJS);
+    _startSpeaking();
+    utterance['onend'] = (() => _doneSpeaking()).toJS;
+    utterance['onerror'] = ((JSObject _) => _doneSpeaking()).toJS;
     synth.callMethod('speak'.toJS, utterance);
-  } catch (_) {}
+  } catch (_) {
+    _doneSpeaking();
+  }
 }
 
 JSObject? _audio;
@@ -153,10 +181,14 @@ Future<bool> playAudioB64(String audioB64) async {
     final ctor = globalContext['Audio'] as JSFunction;
     final audio = ctor.callAsConstructor<JSObject>('data:audio/wav;base64,$audioB64'.toJS);
     _audio = audio;
+    _startSpeaking();
+    audio['onended'] = (() => _doneSpeaking()).toJS;
+    audio['onerror'] = ((JSObject _) => _doneSpeaking()).toJS;
     final played = audio.callMethod<JSPromise?>('play'.toJS);
     if (played != null) await played.toDart;
     return true;
   } catch (_) {
+    _doneSpeaking();
     return false;
   }
 }
@@ -168,6 +200,7 @@ Future<void> stopAudio() async {
     _audio = null;
     (globalContext['speechSynthesis'] as JSObject?)?.callMethod('cancel'.toJS);
   } catch (_) {}
+  _doneSpeaking();
 }
 
 /// The browser's share sheet where there is one (phones); otherwise the text is

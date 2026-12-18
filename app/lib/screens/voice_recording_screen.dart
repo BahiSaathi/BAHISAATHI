@@ -166,6 +166,7 @@ class _VoiceRecordingScreenState extends State<VoiceRecordingScreen> with Single
   String get _status => switch (_voice.phase) {
         VoicePhase.idle => 'Mic dabaye rakhein',
         VoicePhase.requestingPermission => 'Mic ki anumati…',
+        VoicePhase.armed => 'Boliye, sun raha hun',
         VoicePhase.requestingTicket => 'Jod rahe hain…',
         VoicePhase.listening => 'Sun rahe hain',
         VoicePhase.finishing => 'Likh rahe hain…',
@@ -296,6 +297,8 @@ class _VoiceRecordingScreenState extends State<VoiceRecordingScreen> with Single
         );
       case VoicePhase.requestingPermission:
         return const _TranscriptCard(text: '', hint: 'Mic ki anumati maang rahe hain…');
+      case VoicePhase.armed:
+        return const _TranscriptCard(text: '', hint: 'Boliye — bolna shuru hote hi sunenge.');
       case VoicePhase.requestingTicket:
         return const _TranscriptCard(text: '', hint: 'Server se jud rahe hain…');
       case VoicePhase.listening:

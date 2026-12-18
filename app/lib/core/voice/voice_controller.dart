@@ -9,6 +9,16 @@
 /// parsed, proposed or saved here (CLAUDE.md rules 1 and 5). Audio goes from
 /// the microphone stream straight to the socket and is never kept.
 ///
+/// Hands-free (Phase A, D-062): [listenHandsFree] arms the microphone for a
+/// short window after a reply. While *armed* the audio stays on the phone —
+/// only the [EndpointDetector] measures it, and the last second is kept in
+/// memory as pre-roll. When speech starts, the same ticket → socket path as a
+/// press opens, the pre-roll is sent first, and the end of speech acts as the
+/// release. No speech in the window: the mic turns off and nothing was sent.
+///
+///     idle ─listenHandsFree─► requestingPermission ─► armed ─speech─► requestingTicket ─ready─► listening ─silence─► finishing ─final─► done
+///                                                       └── window passes ──► idle (nothing sent)
+///
 /// The microphone is on only while the button is held (D-003). After every
 /// `await` the controller re-checks that the same press is still current,
 /// not cancelled, not disposed and in the expected phase — and turns the
@@ -22,9 +32,10 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart' show ChangeNotifier;
 
 import '../api_client.dart';
+import 'endpoint_detector.dart';
 import 'voice_io.dart';
 
-enum VoicePhase { idle, requestingPermission, requestingTicket, listening, finishing, done, error }
+enum VoicePhase { idle, requestingPermission, armed, requestingTicket, listening, finishing, done, error }
 
 /// Why the controller is in [VoicePhase.error] — or, for [releasedEarly],
 /// why it went back to idle.
@@ -48,7 +59,19 @@ class VoiceController extends ChangeNotifier {
     required this.permissions,
     this.readyTimeout = const Duration(seconds: 10),
     this.finalTimeout = const Duration(seconds: 15),
-  });
+    EndpointDetector? detector,
+  }) : detector = detector ?? EndpointDetector();
+
+  /// Hears when speech starts and ends in hands-free listening.
+  final EndpointDetector detector;
+
+  /// Pre-roll kept while armed: the last second, so the first word is not lost
+  /// while the stream opens. Memory only, cleared on every teardown.
+  static const int kPreRollBytes = 32000;
+
+  /// While the stream is opening, speech keeps arriving; it is held (up to
+  /// 10 s) and sent the moment the server is ready.
+  static const int kConnectBufferBytes = 320000;
 
   final Future<VoiceTicket> Function(String languageCode) requestTicket;
   final Future<VoiceSocket> Function(VoiceTicket ticket) openSocket;
@@ -74,6 +97,13 @@ class VoiceController extends ChangeNotifier {
   /// True when the server stopped the recording at its cap.
   bool limitReached = false;
 
+  /// True for a hands-free utterance (no button involved).
+  bool handsFree = false;
+
+  /// The last hands-free window ended with nobody speaking (the screen shows
+  /// "so gaya"). Nothing was sent.
+  bool armedTimedOut = false;
+
   /// The per-recording cap: 60 s (owner decision), or less when the shop's
   /// daily voice time is nearly used up. Taken from the ticket and `ready`.
   int maxUtteranceMs = 60000;
@@ -84,6 +114,10 @@ class VoiceController extends ChangeNotifier {
   StreamSubscription<Uint8List>? _micSub;
   Completer<void>? _ready;
   Timer? _finalTimer;
+  Timer? _armTimer;
+  final List<Uint8List> _held = [];
+  int _heldBytes = 0;
+  bool _speechEndedEarly = false;
   bool _releaseRequested = false;
   bool _disposed = false;
   bool _recorderStarting = false;
@@ -91,6 +125,7 @@ class VoiceController extends ChangeNotifier {
 
   bool get busy =>
       phase == VoicePhase.requestingPermission ||
+      phase == VoicePhase.armed ||
       phase == VoicePhase.requestingTicket ||
       phase == VoicePhase.listening ||
       phase == VoicePhase.finishing;
@@ -116,6 +151,8 @@ class VoiceController extends ChangeNotifier {
     limitReached = false;
     listeningSince = null;
     _releaseRequested = false;
+    handsFree = false;
+    armedTimedOut = false;
     problem = VoiceProblem.none;
 
     _set(VoicePhase.requestingPermission);
@@ -191,6 +228,142 @@ class VoiceController extends ChangeNotifier {
       await _teardown();
       _set(VoicePhase.error, why: VoiceProblem.connection);
     }
+  }
+
+  /// Hands-free listening for one utterance (Phase A). Arms the microphone for
+  /// [window]; nothing leaves the phone unless speech starts in it.
+  Future<void> listenHandsFree({
+    String languageCode = 'hi-IN',
+    Duration window = const Duration(seconds: 8),
+  }) async {
+    if (busy) return;
+    final attempt = ++_attempt;
+    partial = '';
+    transcript = '';
+    messageHi = null;
+    messageEn = null;
+    errorCode = null;
+    limitReached = false;
+    listeningSince = null;
+    _releaseRequested = false;
+    _speechEndedEarly = false;
+    handsFree = true;
+    armedTimedOut = false;
+    problem = VoiceProblem.none;
+    _clearHeld();
+    detector.reset();
+
+    _set(VoicePhase.requestingPermission);
+    final permission = await permissions.request();
+    if (!_current(attempt, VoicePhase.requestingPermission)) return;
+    if (permission != MicPermission.granted) {
+      _set(VoicePhase.error, why: _problemFor(permission));
+      return;
+    }
+
+    _recorderStarting = true;
+    final Stream<Uint8List> audio;
+    try {
+      audio = await recorder.start();
+    } catch (_) {
+      _recorderStarting = false;
+      if (attempt != _attempt || _disposed) return;
+      _set(VoicePhase.error, why: VoiceProblem.connection);
+      return;
+    }
+    _recorderStarting = false;
+    if (!_current(attempt, VoicePhase.requestingPermission)) {
+      await _stopRecorderQuietly();
+      if (_disposed) await _disposeRecorderQuietly();
+      return;
+    }
+    _micSub = audio.listen((chunk) => _onHandsFreeAudio(attempt, languageCode, chunk));
+    _armTimer = Timer(window, () {
+      if (!_current(attempt, VoicePhase.armed)) return;
+      armedTimedOut = true;
+      _clearHeld();
+      _stopMic();
+      _set(VoicePhase.idle, why: VoiceProblem.none);
+    });
+    _set(VoicePhase.armed);
+  }
+
+  void _onHandsFreeAudio(int attempt, String languageCode, Uint8List chunk) {
+    if (attempt != _attempt || _disposed) return;
+    final events = detector.add(chunk);
+    switch (phase) {
+      case VoicePhase.armed:
+        _hold(chunk, kPreRollBytes, dropOldest: true);
+        if (events.contains(EndpointEvent.speechStart)) {
+          _armTimer?.cancel();
+          _armTimer = null;
+          _connectHandsFree(attempt, languageCode);
+        }
+      case VoicePhase.requestingTicket:
+        _hold(chunk, kConnectBufferBytes, dropOldest: false);
+        if (events.contains(EndpointEvent.speechEnd)) _speechEndedEarly = true;
+      case VoicePhase.listening:
+        _forward(chunk);
+        if (events.contains(EndpointEvent.speechEnd)) release();
+      default:
+        break;
+    }
+  }
+
+  Future<void> _connectHandsFree(int attempt, String languageCode) async {
+    _set(VoicePhase.requestingTicket);
+    try {
+      final ticket = await requestTicket(languageCode);
+      if (!_current(attempt, VoicePhase.requestingTicket)) return;
+      maxUtteranceMs = ticket.maxUtteranceMs;
+      final socket = await openSocket(ticket);
+      if (!_current(attempt, VoicePhase.requestingTicket)) {
+        await socket.close();
+        return;
+      }
+      _socket = socket;
+      _ready = Completer<void>();
+      _socketSub = socket.messages.listen(_onMessage, onDone: _onSocketClosed, onError: (_) => _onSocketClosed());
+      await _ready!.future.timeout(readyTimeout);
+      if (!_current(attempt, VoicePhase.requestingTicket)) return;
+      // The words said while connecting go first, in order.
+      for (final chunk in _held) {
+        _forward(chunk);
+      }
+      _clearHeld();
+      listeningSince = DateTime.now();
+      _set(VoicePhase.listening);
+      if (_speechEndedEarly) await release();
+    } on ApiException catch (e) {
+      if (attempt != _attempt || _disposed) return;
+      await _teardown();
+      errorCode = e.code;
+      messageHi = e.messageHi;
+      messageEn = e.messageEn;
+      _set(VoicePhase.error, why: VoiceProblem.server);
+    } on SessionEndedException {
+      if (attempt != _attempt || _disposed) return;
+      await _teardown();
+      _set(VoicePhase.error, why: VoiceProblem.connection);
+    } catch (_) {
+      if (attempt != _attempt || _disposed || phase == VoicePhase.error) return;
+      await _teardown();
+      _set(VoicePhase.error, why: VoiceProblem.connection);
+    }
+  }
+
+  void _hold(Uint8List chunk, int maxBytes, {required bool dropOldest}) {
+    if (!dropOldest && _heldBytes + chunk.length > maxBytes) return;
+    _held.add(Uint8List.fromList(chunk));
+    _heldBytes += chunk.length;
+    while (dropOldest && _heldBytes > maxBytes && _held.length > 1) {
+      _heldBytes -= _held.removeAt(0).length;
+    }
+  }
+
+  void _clearHeld() {
+    _held.clear();
+    _heldBytes = 0;
   }
 
   /// Sends audio in frames of at most [kVoiceFrameBytes].
@@ -326,6 +499,9 @@ class VoiceController extends ChangeNotifier {
   Future<void> _teardown() async {
     _finalTimer?.cancel();
     _finalTimer = null;
+    _armTimer?.cancel();
+    _armTimer = null;
+    _clearHeld();
     await _stopMic();
     final sub = _socketSub;
     _socketSub = null;

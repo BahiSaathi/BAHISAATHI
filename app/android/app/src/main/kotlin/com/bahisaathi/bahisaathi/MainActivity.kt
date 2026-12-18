@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import java.io.File
 import java.util.Locale
@@ -26,6 +27,23 @@ class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     private var player: MediaPlayer? = null
 
+    // Hands-free (D-062): the microphone must not open while BahiSaathi is still
+    // talking. "awaitIdle" answers only once nothing is playing or being spoken.
+    private var ttsSpeaking = false
+    private val idleWaiters = mutableListOf<MethodChannel.Result>()
+
+    private fun speaking() = player != null || ttsSpeaking
+
+    private fun notifyIdle() {
+        runOnUiThread {
+            if (!speaking()) {
+                val waiting = idleWaiters.toList()
+                idleWaiters.clear()
+                waiting.forEach { it.success(true) }
+            }
+        }
+    }
+
     // Voice V2: a reply spoken by Sarvam (WAV bytes from our backend), played here.
     private fun playAudio(b64: String): Boolean {
         stopAudio()
@@ -34,12 +52,24 @@ class MainActivity : FlutterActivity() {
             file.writeBytes(Base64.decode(b64, Base64.DEFAULT))
             player = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
-                setOnCompletionListener { it.release(); if (player === it) player = null }
+                setOnCompletionListener {
+                    it.release()
+                    if (player === it) player = null
+                    notifyIdle()
+                }
+                setOnErrorListener { mp, _, _ ->
+                    mp.release()
+                    if (player === mp) player = null
+                    notifyIdle()
+                    true
+                }
                 prepare()
                 start()
             }
             true
         } catch (e: Exception) {
+            player = null
+            notifyIdle()
             false
         }
     }
@@ -48,19 +78,37 @@ class MainActivity : FlutterActivity() {
         player?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
         player = null
         tts?.stop()
+        ttsSpeaking = false
+        notifyIdle()
+    }
+
+    private val ttsListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) { ttsSpeaking = false; notifyIdle() }
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) { ttsSpeaking = false; notifyIdle() }
     }
 
     private fun speak(text: String) {
+        ttsSpeaking = true
         val engine = tts
         if (engine == null) {
             tts = TextToSpeech(this) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     tts?.language = Locale("hi", "IN")
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bahi")
+                    tts?.setOnUtteranceProgressListener(ttsListener)
+                    if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bahi") != TextToSpeech.SUCCESS) {
+                        ttsSpeaking = false
+                        notifyIdle()
+                    }
+                } else {
+                    ttsSpeaking = false
+                    notifyIdle()
                 }
             }
-        } else {
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bahi")
+        } else if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "bahi") != TextToSpeech.SUCCESS) {
+            ttsSpeaking = false
+            notifyIdle()
         }
     }
 
@@ -107,6 +155,7 @@ class MainActivity : FlutterActivity() {
                         speak(call.argument<String>("text") ?: "")
                         result.success(true)
                     }
+                    "awaitIdle" -> if (speaking()) idleWaiters.add(result) else result.success(true)
                     else -> result.notImplemented()
                 }
             }

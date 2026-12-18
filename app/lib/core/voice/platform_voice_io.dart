@@ -45,6 +45,15 @@ Future<bool> playAudioB64(String audioB64) async {
   }
 }
 
+/// Waits until BahiSaathi has finished speaking (Sarvam audio or the phone's own
+/// voice), so hands-free listening never hears its own reply (D-062). Gives up
+/// after [timeout]; never throws.
+Future<void> waitUntilSilent({Duration timeout = const Duration(seconds: 30)}) async {
+  try {
+    await const MethodChannel('bahisaathi/mic_permission').invokeMethod<bool>('awaitIdle').timeout(timeout);
+  } catch (_) {}
+}
+
 /// Stop a reply that is still playing (the shopkeeper started speaking).
 Future<void> stopAudio() async {
   try {

@@ -123,11 +123,18 @@ class DeviceMicrophone implements VoiceRecorder, MicPermissionService {
     }
   }
 
+  /// The phone's own echo cancellation, noise suppression and gain, and the
+  /// voice-call microphone path on Android, so BahiSaathi's reply and the shop's
+  /// background noise are kept out of what is heard (hands-free, D-062).
   @override
   Future<Stream<Uint8List>> start() => _recorder.startStream(const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
+        echoCancel: true,
+        noiseSuppress: true,
+        autoGain: true,
+        androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
       ));
 
   @override
