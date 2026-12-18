@@ -30,7 +30,7 @@ from bahisaathi.config import Settings
 from bahisaathi.core import security
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
-from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise
+from bahisaathi.core.money import MAX_PAISE, MoneyError, ensure_paise, format_rupees
 from bahisaathi.core.quantity import QuantityError, ensure_quantity
 from bahisaathi.db.base import utcnow
 from bahisaathi.expenses.models import Expense, ExpenseCategory
@@ -55,13 +55,15 @@ from bahisaathi.ledger.models import (
 from bahisaathi.purchasing.models import Purchase, Supplier, SupplierPayment
 from bahisaathi.sync.models import EnvelopeResult, SyncEnvelope
 from bahisaathi.tenancy import profile as shop_profile
-from bahisaathi.tenancy.models import AppUser, Device
+from bahisaathi.tenancy.models import AppUser, Device, Shop
 
 __all__ = [
     "create_customer",
     "create_sale",
     "customer_ledger",
+    "daily_briefing",
     "dashboard_summary",
+    "dues_ageing",
     "get_customer",
     "get_sale",
     "line_total_paise",
@@ -70,6 +72,7 @@ __all__ = [
     "list_transactions",
     "record_payment",
     "record_udhaar",
+    "reminder_text",
     "reverse_entries",
 ]
 
@@ -1933,3 +1936,177 @@ def dashboard_summary(
         "money_in_paise": sum(amount for amount in cash_rows if amount > 0),
         "money_out_paise": sum(-amount for amount in cash_rows if amount < 0),
     }
+
+
+# ---------------------------------------------------------- spoken summary (C1)
+
+BRIEFING_TOP_DUES = 3
+BRIEFING_DAYS = ("TODAY", "YESTERDAY")
+
+
+def briefing_day(day: str, *, now: dt.datetime | None = None) -> tuple[dt.date, str]:
+    """("TODAY" | "YESTERDAY") -> (the shop's calendar date, "Aaj" | "Kal").
+
+    The shop's day in Asia/Kolkata on the server's clock, as the dashboard route takes
+    it (owner decision for C1): a phone with a wrong clock still hears the right day.
+    """
+    from zoneinfo import ZoneInfo
+
+    today = (now or dt.datetime.now(dt.UTC)).astimezone(ZoneInfo("Asia/Kolkata")).date()
+    if day == "YESTERDAY":
+        return today - dt.timedelta(days=1), "Kal"
+    if day == "TODAY":
+        return today, "Aaj"
+    raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "day"})
+
+
+def _spoken_rupees(paise: int) -> str:
+    """"₹1300" / "₹12.50": display only, never fed back into a calculation."""
+    with_paise = format_rupees(paise)
+    return "₹" + (with_paise[:-3] if with_paise.endswith(".00") else with_paise)
+
+
+def daily_briefing(
+    session: Session, *, tenant_id: uuid.UUID, business_date: dt.date, label: str
+) -> dict[str, Any]:
+    """The day's hisaab as one sentence to show and speak (Charan C, owner only).
+
+    Every figure is computed here from the ledger -- the day's numbers are exactly
+    `dashboard_summary`'s (so taken-back entries are left out the same way), and the
+    largest dues are the customers' live balances. No model writes any amount
+    (rule 1); the voice model only says which day was asked for. `label` is "Aaj" or
+    "Kal".
+    """
+    day = dashboard_summary(session, tenant_id=tenant_id, business_date=business_date)
+    dues = sorted(
+        (c for c in list_customers(session, tenant_id=tenant_id) if c["balance_paise"] > 0),
+        key=lambda c: (-c["balance_paise"], c["name"]),
+    )[:BRIEFING_TOP_DUES]
+
+    sales, money_in, money_out = (
+        day["total_paise"], day["money_in_paise"], day["money_out_paise"]
+    )
+    if sales == 0 and money_in == 0 and money_out == 0:
+        text = f"{label} koi bikri ya len-den nahi hua."
+    else:
+        text = (f"{label} ki bikri {_spoken_rupees(sales)}. Paise aaye "
+                f"{_spoken_rupees(money_in)}, gaye {_spoken_rupees(money_out)}.")
+    if dues:
+        listed = ", ".join(f"{c['name']} {_spoken_rupees(c['balance_paise'])}" for c in dues)
+        text += f" Abhi sabse zyada baaki: {listed}."
+    else:
+        text += " Abhi kisi ka udhaar baaki nahi."
+    return {
+        **day,
+        "text": text,
+        "top_dues": [
+            {"customer_id": c["id"], "name": c["name"], "balance_paise": c["balance_paise"]}
+            for c in dues
+        ],
+    }
+
+
+# -------------------------------------------------- udhaar ageing (C2, D-067)
+
+AGEING_BUCKETS = ((30, "d0_30"), (60, "d31_60"))  # older than 60 days: "d61_plus"
+
+
+def dues_ageing(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    today: dt.date,
+    customer_id: uuid.UUID | None = None,
+) -> list[dict[str, Any]]:
+    """How old each customer's unpaid udhaar is (owner decision: FIFO, D-067).
+
+    A customer's AR debits (udhaar, credit sales, opening balances) are taken oldest
+    first by business date; everything they paid (AR credits) settles the oldest
+    debits first. What is left is what they owe, and its oldest part says how long it
+    has been unpaid. Taken-back entries and their reversals are left out, as in every
+    day view -- a pair nets to nothing anyway.
+
+    Read-only, integer paise only. Customers who owe nothing are not listed. Largest
+    dues first.
+    """
+    query = (
+        select(LedgerLine.party_id, LedgerLine.amount_paise, Txn.business_date)
+        .join(Txn, (Txn.tenant_id == LedgerLine.tenant_id) & (Txn.id == LedgerLine.txn_id))
+        .where(
+            LedgerLine.tenant_id == tenant_id,
+            LedgerLine.account_kind == AccountKind.AR,
+            _counts_in_day_views(),
+        )
+        .order_by(LedgerLine.party_id, Txn.business_date, Txn.recorded_at, Txn.id)
+    )
+    if customer_id is not None:
+        query = query.where(LedgerLine.party_id == customer_id)
+
+    debits: dict[uuid.UUID, list[list[Any]]] = {}
+    paid: dict[uuid.UUID, int] = {}
+    for party_id, amount, business_date in session.execute(query).all():
+        if amount > 0:
+            debits.setdefault(party_id, []).append([business_date, int(amount)])
+        else:
+            paid[party_id] = paid.get(party_id, 0) - int(amount)
+
+    names = dict(
+        session.execute(
+            select(Customer.id, Customer.name).where(Customer.tenant_id == tenant_id)
+        ).all()
+    ) if debits else {}
+
+    result: list[dict[str, Any]] = []
+    for party_id, owed in debits.items():
+        left = paid.get(party_id, 0)
+        for debit in owed:  # FIFO: payments settle the oldest debits first
+            settled = min(left, debit[1])
+            debit[1] -= settled
+            left -= settled
+        open_debits = [(d, amt) for d, amt in owed if amt > 0]
+        balance = sum(amt for _, amt in open_debits)
+        if balance <= 0:
+            continue
+        buckets = {"d0_30": 0, "d31_60": 0, "d61_plus": 0}
+        for business_date, amount in open_debits:
+            age = (today - business_date).days
+            key = next((k for limit, k in AGEING_BUCKETS if age <= limit), "d61_plus")
+            buckets[key] += amount
+        oldest = open_debits[0][0]
+        result.append({
+            "customer_id": party_id,
+            "name": names.get(party_id, ""),
+            "balance_paise": balance,
+            "oldest_date": oldest,
+            "days": max(0, (today - oldest).days),
+            **buckets,
+        })
+    result.sort(key=lambda r: (-r["balance_paise"], r["name"]))
+    return result
+
+
+def reminder_text(
+    session: Session, *, tenant_id: uuid.UUID, customer_id: uuid.UUID, today: dt.date
+) -> dict[str, Any]:
+    """The udhaar reminder for one customer (C2, D-067): a draft the owner reads and then
+    sends from their own phone (WhatsApp / SMS). Nothing is sent from here; no phone
+    number is stored or used. `text` is None when the customer owes nothing."""
+    customer = _require_customer(session, tenant_id, customer_id)
+    ageing = dues_ageing(session, tenant_id=tenant_id, today=today, customer_id=customer_id)
+    out: dict[str, Any] = {
+        "customer_id": customer.id, "name": customer.name, "balance_paise": 0,
+        "oldest_date": None, "days": None, "text": None,
+    }
+    if not ageing:
+        return out
+    due = ageing[0]
+    shop = session.get(Shop, tenant_id)
+    shop_name = shop.name if shop is not None and shop.name else "hamari dukaan"
+    since = "aaj se" if due["days"] == 0 else f"{due['days']} din se"
+    out.update(
+        balance_paise=due["balance_paise"], oldest_date=due["oldest_date"], days=due["days"],
+        text=(f"Namaste {customer.name} ji, {shop_name} mein aapka "
+              f"{_spoken_rupees(due['balance_paise'])} baaki hai ({since}). "
+              "Suvidha ho to jama kar dijiye. Dhanyavaad."),
+    )
+    return out

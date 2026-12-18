@@ -129,7 +129,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.send_rounded));
     await tester.pump();
     expect(find.byTooltip('Baat-cheet mode band karein'), findsOneWidget, reason: 'mode is on');
-    expect(find.textContaining('Baat-cheet mode chalu'), findsOneWidget);
+    expect(find.text('Baat-cheet mode on hai. Kripya boliye, kya karna hai?'), findsOneWidget);
     expect(paths, isNot(contains('/v1/voice/interpret')), reason: 'decided on the phone');
 
     // The mic arms itself after the greeting; "band karo" hands-free turns it off.

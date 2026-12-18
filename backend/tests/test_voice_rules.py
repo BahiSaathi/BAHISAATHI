@@ -13,6 +13,61 @@ from bahisaathi.voice.rules import understand, understand_form
 
 
 @pytest.mark.parametrize(
+    ("said", "day"),
+    [
+        ("aaj ka hisaab batao", "TODAY"),
+        ("aaj kitni bikri hui", "TODAY"),
+        ("kal ka hisaab batao", "YESTERDAY"),
+        ("kal ki sale kitni thi", "YESTERDAY"),
+        ("आज का हिसाब बताओ", "TODAY"),
+    ],
+)
+def test_the_days_hisaab(said: str, day: str) -> None:
+    """Charan C: basic mode says which day; the figures come from the ledger."""
+    cmd = understand(said)
+    assert cmd["intent"] == "ASK_SALES_TODAY", cmd
+    assert cmd["day"] == day
+    assert "amount" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("ramesh ko yaad dilao", "Ramesh"),
+        ("suresh ko reminder bhejo", "Suresh"),
+        ("mohan ko tagada karo", "Mohan"),
+    ],
+)
+def test_a_reminder_draft(said: str, name: str) -> None:
+    """Charan C (D-067): basic mode recognises a reminder; the text is the ledger's."""
+    cmd = understand(said)
+    assert cmd["intent"] == "REMIND_CUSTOMER", cmd
+    assert cmd["customer_name"] == name
+    assert "amount" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("said", "kind", "name"),
+    [
+        ("ronit ka 500 udhaar hatana hai", "EDIT_ENTRY", "Ronit"),
+        ("ramesh ki entry delete karo", "EDIT_ENTRY", "Ramesh"),
+        ("woh entry galat hai mita do", "EDIT_ENTRY", None),
+        ("aaj ka munafa batao", "PROFIT", None),
+        ("suresh ki credit limit badhao", "CREDIT_LIMIT", None),
+        ("naya helper jodo", "USERS", None),
+    ],
+)
+def test_refused_tasks_say_their_kind(said: str, kind: str, name: str | None) -> None:
+    """A refused task is recognised with its kind (and whose khata, for an entry), so
+    the app can say in Hinglish where to do it instead (19 Dec 2026)."""
+    cmd = understand(said)
+    assert cmd["intent"] == "BLOCKED", cmd
+    assert cmd["blocked"] == kind
+    assert cmd.get("customer_name") == name
+    assert not cmd["reply"], "the words said back are the app's own"
+
+
+@pytest.mark.parametrize(
     ("said", "amount"),
     [
         ("5 sau rupees Ramesh ko udhar", "500"),

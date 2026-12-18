@@ -13,6 +13,7 @@ class BahiEntityRow extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.subtitleColor,
     required this.amountPaise,
     this.positiveLabel,
     this.negativeLabel,
@@ -22,6 +23,9 @@ class BahiEntityRow extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+
+  /// Optional colour for [subtitle] (e.g. udhaar older than 60 days, D-067).
+  final Color? subtitleColor;
 
   /// Positive is shown in [BahiColors.moneyIn], negative in
   /// [BahiColors.moneyOut], zero in neutral grey. The absolute value is what
@@ -44,7 +48,9 @@ class BahiEntityRow extends StatelessWidget {
       return Card(
         child: ListTile(
           title: Text(title),
-          subtitle: subtitle != null ? Text(subtitle!) : null,
+          subtitle: subtitle != null
+              ? Text(subtitle!, style: subtitleColor == null ? null : TextStyle(color: subtitleColor, fontWeight: FontWeight.w600))
+              : null,
           onTap: onTap,
           trailing: const Icon(Icons.chevron_right, color: BahiColors.muted),
         ),
@@ -58,7 +64,9 @@ class BahiEntityRow extends StatelessWidget {
     return Card(
       child: ListTile(
         title: Text(title),
-        subtitle: subtitle != null ? Text(subtitle!) : null,
+        subtitle: subtitle != null
+              ? Text(subtitle!, style: subtitleColor == null ? null : TextStyle(color: subtitleColor, fontWeight: FontWeight.w600))
+              : null,
         onTap: onTap,
         trailing: Column(
           crossAxisAlignment: CrossAxisAlignment.end,

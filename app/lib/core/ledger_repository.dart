@@ -947,6 +947,17 @@ class LedgerRepository {
     String businessDate,
   ) => _api.dashboardSummary(accessToken, businessDate);
 
+  /// Charan C: the day's hisaab as one sentence (owner only).
+  Future<String> dailyBriefing(String accessToken, {bool yesterday = false}) =>
+      _api.dailyBriefing(accessToken, yesterday: yesterday);
+
+  /// C2 (D-067, owner only): how old each customer's unpaid udhaar is.
+  Future<Map<String, DueAgeing>> duesAgeing(String accessToken) => _api.duesAgeing(accessToken);
+
+  /// C2 (D-067, owner only): the reminder draft for one customer.
+  Future<ReminderDraft> customerReminder(String accessToken, String customerId) =>
+      _api.customerReminder(accessToken, customerId);
+
   void dispose() => _api.close();
 }
 

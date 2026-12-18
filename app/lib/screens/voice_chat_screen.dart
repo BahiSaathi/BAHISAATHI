@@ -9,7 +9,7 @@ import '../core/voice/voice_controller.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../core/voice/voice_io.dart'
-    show browserListenStart, browserListenStop, playAudioB64, stopAudio, waitUntilSilent;
+    show browserListenStart, browserListenStop, playAudioB64, shareText, stopAudio, waitUntilSilent;
 import '../theme/app_theme.dart';
 import '../widgets/voice_command_panel.dart';
 
@@ -145,9 +145,8 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       _emptyTurns = 0;
     });
     if (on) {
-      _bot('Baat-cheet mode chalu. Har jawab ke baad main khud sununga — bas boliye. '
-          'Paise ya stock ka kaam save karne ke liye screen par "Haan" dabaiye. '
-          'Band karna ho to boliye "band karo".');
+      // Short on purpose (owner, 18 Dec 2026): it is shown and spoken every time.
+      _bot('Baat-cheet mode on hai. Kripya boliye, kya karna hai?');
     } else {
       _stopAutoListening();
       if (announce) _bot('Baat-cheet mode band. Ab bolne ke liye mic dabaiye.', listenAfter: false);
@@ -595,6 +594,29 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
           Wrap(spacing: 8, runSpacing: 6, children: [
             FilledButton(onPressed: () => _send('haan, jod do'), child: const Text('Haan, jodiye')),
             OutlinedButton(onPressed: () => _send('nahi, sirf bill'), child: const Text('Nahi, sirf bill')),
+          ]),
+        ],
+        // Charan C (D-067): a reminder draft — read here, sent by the owner's own
+        // tap through the phone's share sheet (WhatsApp / SMS). Never sent by voice.
+        if (kind == 'reminder' && action?['text'] is String) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: BahiColors.canvas,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(action!['text'] as String, style: const TextStyle(fontSize: 15)),
+          ),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                icon: const Icon(Icons.send_rounded),
+                label: const Text('Bhejein'),
+                onPressed: () => shareText(action['text'] as String),
+              ),
+            ),
           ]),
         ],
       ],

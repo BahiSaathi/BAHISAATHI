@@ -428,6 +428,49 @@ class DashboardSummaryOut(Strict):
     money_out_paise: int
 
 
+class BriefingDueOut(Strict):
+    customer_id: uuid.UUID
+    name: str
+    balance_paise: int
+
+
+class BriefingOut(Strict):
+    """Charan C: the day's hisaab, as figures and as one sentence to show and speak.
+    Every figure is computed by `ledger.service.daily_briefing`, never by a model."""
+
+    business_date: dt.date
+    text: str
+    total_paise: int
+    money_in_paise: int
+    money_out_paise: int
+    top_dues: list[BriefingDueOut]
+
+
+class DueAgeingOut(Strict):
+    """C2 (D-067): one customer's unpaid udhaar and how old it is (FIFO)."""
+
+    customer_id: uuid.UUID
+    name: str
+    balance_paise: int
+    oldest_date: dt.date
+    days: int
+    d0_30_paise: int
+    d31_60_paise: int
+    d61_plus_paise: int
+
+
+class ReminderOut(Strict):
+    """C2 (D-067): a reminder draft the owner reads and sends from their own phone.
+    `text` is null when the customer owes nothing."""
+
+    customer_id: uuid.UUID
+    name: str
+    balance_paise: int
+    oldest_date: dt.date | None
+    days: int | None
+    text: str | None
+
+
 # ------------------------------------------------------------------------- sales
 
 

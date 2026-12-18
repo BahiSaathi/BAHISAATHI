@@ -465,6 +465,11 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/v1/sales/{txn_id}"): COUNTER,
     ("GET", "/v1/transactions"): COUNTER,
     ("GET", "/v1/dashboard/summary"): OWNER,
+    # Charan C: the day's hisaab spoken -- shop totals and dues, so the owner's.
+    ("GET", "/v1/dashboard/briefing"): OWNER,
+    # Charan C (D-067): dues ageing and the reminder draft -- the dues list is the owner's.
+    ("GET", "/v1/dues-ageing"): OWNER,
+    ("GET", "/v1/customers/{customer_id}/reminder"): OWNER,
     ("POST", "/v1/products"): BOTH,
     ("GET", "/v1/products"): BOTH,
     ("GET", "/v1/products/{product_id}"): BOTH,

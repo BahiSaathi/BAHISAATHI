@@ -336,6 +336,57 @@ def list_transactions(
     ]
 
 
+@router.get("/dashboard/briefing", response_model=s.BriefingOut)
+def dashboard_briefing(
+    day: str = Query(default="today", pattern="^(today|yesterday)$"),
+    caller: Caller = Depends(require_owner),
+) -> s.BriefingOut:
+    """The day's hisaab as one sentence to show and speak (Charan C). Owner only, like
+    the dashboard: shop totals and the dues list are the owner's (D-053)."""
+    business_date, label = ledger_service.briefing_day(day.upper())
+    briefing = ledger_service.daily_briefing(
+        caller.session, tenant_id=caller.tenant_id, business_date=business_date, label=label
+    )
+    return s.BriefingOut(
+        business_date=briefing["business_date"],
+        text=briefing["text"],
+        total_paise=briefing["total_paise"],
+        money_in_paise=briefing["money_in_paise"],
+        money_out_paise=briefing["money_out_paise"],
+        top_dues=[s.BriefingDueOut(**d) for d in briefing["top_dues"]],
+    )
+
+
+@router.get("/dues-ageing", response_model=list[s.DueAgeingOut])
+def dues_ageing(caller: Caller = Depends(require_owner)) -> list[s.DueAgeingOut]:
+    """C2 (D-067): every customer who owes, with how old their unpaid udhaar is (FIFO).
+    Owner only: the all-customer dues list is the owner's (D-053). Read-only."""
+    today, _ = ledger_service.briefing_day("TODAY")
+    return [
+        s.DueAgeingOut(
+            customer_id=d["customer_id"], name=d["name"], balance_paise=d["balance_paise"],
+            oldest_date=d["oldest_date"], days=d["days"], d0_30_paise=d["d0_30"],
+            d31_60_paise=d["d31_60"], d61_plus_paise=d["d61_plus"],
+        )
+        for d in ledger_service.dues_ageing(
+            caller.session, tenant_id=caller.tenant_id, today=today
+        )
+    ]
+
+
+@router.get("/customers/{customer_id}/reminder", response_model=s.ReminderOut)
+def customer_reminder(
+    customer_id: uuid.UUID, caller: Caller = Depends(require_owner)
+) -> s.ReminderOut:
+    """C2 (D-067): the reminder draft for one customer. Nothing is sent from the server;
+    the owner reads it and sends it from their own phone. Owner only (sending a
+    reminder is the owner's, docs/PERMISSIONS.md)."""
+    today, _ = ledger_service.briefing_day("TODAY")
+    return s.ReminderOut(**ledger_service.reminder_text(
+        caller.session, tenant_id=caller.tenant_id, customer_id=customer_id, today=today
+    ))
+
+
 @router.get("/dashboard/summary", response_model=s.DashboardSummaryOut)
 def dashboard_summary(
     business_date: dt.date | None = Query(default=None),

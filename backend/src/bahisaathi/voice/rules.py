@@ -356,10 +356,18 @@ def understand(transcript: str) -> dict[str, Any]:
         return done("YES", "Theek hai.")
     if _NO.match(t):
         return done("NO", "Theek hai.")
-    if re.search(r"\b(profit|munafa|munafe|void|delete|mitao|credit limit|user|helper)\b", t):
-        return done("BLOCKED", "Yeh kaam voice se nahi hota.",
-                    reason="Munafa, entry mitana, credit limit aur users jaise kaam voice se "
-                           "nahi hote — suraksha ke liye maalik app mein khud karein.")
+    # Refused tasks: only their kind is decided here; the words said back are the app's
+    # (interpret._blocked_say), in Hinglish.
+    if re.search(r"\b(profit|munafa|munafe)\b", t):
+        return done("BLOCKED", "", blocked="PROFIT")
+    if re.search(r"\bcredit limit\b|\budhaar (ki )?(seema|limit)\b", t):
+        return done("BLOCKED", "", blocked="CREDIT_LIMIT")
+    if re.search(r"\b(user|users|helper|helpers)\b", t):
+        return done("BLOCKED", "", blocked="USERS")
+    if re.search(r"\b(void|delete|mitao|mita do|mitana|hatao|hata do|hatana|hatani|"
+                 r"cancel karo)\b", t):
+        return done("BLOCKED", "", blocked="EDIT_ENTRY",
+                    customer_name=_name_before(t, "ka|ki|ke|ko|wala|wali"))
 
     wants_add = re.search(_ADD_VERB, t)
     if wants_add and re.search(r"\b(customer|grahak|party)\b", t):
@@ -367,14 +375,22 @@ def understand(transcript: str) -> dict[str, Any]:
     if wants_add and re.search(r"\b(item|saman|product)\b", t):
         return done("ADD_ITEM", "Ji, naya item jod raha hun.", **_item_fields(t))
 
+    # C2 (D-067): a reminder draft; the figures and the text come from the ledger code.
+    if re.search(r"\b(yaad|yad)\b.*\b(dilao|dila|dilana|dilaiye|karao)\b|"
+                 r"\b(reminder|tagada|takaza|tagaada)\b", t):
+        return done("REMIND_CUSTOMER", "Ji, message taiyaar karta hun.",
+                    customer_name=_name_before(t, "ko|ka|ki|ke"))
     if re.search(r"\b(khata|hisaab|hisab)\b.*\b(clear|saaf|band|khatam|settle)\b", t):
         return done("CLEAR_KHATA", "Ji, khata clear karne ki taiyari.",
                     customer_name=_name_before(t, "ka|ki|ke"))
     if re.search(r"\b(balance|baaki|baki|bakaya|kitna dena|kitna lena|kitne paise)\b", t):
         return done("ASK_BALANCE", "Ji, abhi dekhta hun.",
                     customer_name=_name_before(t, "ka|ki|ke|ko|pe|par"))
-    if re.search(r"\b(aaj|today)\b.*\b(bikri|sale|sales|becha|kamai|hisaab)\b", t):
-        return done("ASK_SALES_TODAY", "Ji, aaj ka hisaab dekhta hun.")
+    if re.search(r"\b(aaj|today|kal|yesterday)\b.*"
+                 r"\b(bikri|sale|sales|becha|kamai|hisaab|hisab)\b", t):
+        yesterday = re.search(r"\b(kal|yesterday)\b", t) is not None
+        return done("ASK_SALES_TODAY", "Ji, hisaab dekhta hun.",
+                    day="YESTERDAY" if yesterday else "TODAY")
     if re.search(r"\bstock\b", t) and not re.search(r"\d", t):
         name = _name_before(t, "ka|ki|ke") or _title(_content_words(t)[:3])
         return done("ASK_STOCK", "Ji, stock dekhta hun.", item_name=name)

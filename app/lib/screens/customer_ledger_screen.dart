@@ -4,6 +4,7 @@ import '../core/api_client.dart';
 import '../core/business_date.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
+import '../core/voice/voice_io.dart' show shareText;
 import '../theme/app_theme.dart';
 import '../widgets/pin_check.dart';
 
@@ -59,9 +60,13 @@ class CustomerLedgerScreen extends StatefulWidget {
 }
 
 class _LedgerData {
-  const _LedgerData({required this.detail, required this.entries});
+  const _LedgerData({required this.detail, required this.entries, this.reminder});
   final CustomerDetail detail;
   final List<LedgerEntry> entries;
+
+  /// C2 (D-067): the owner's reminder draft and how old the dues are; null for a
+  /// helper, when nothing is owed, or when it could not be loaded.
+  final ReminderDraft? reminder;
 }
 
 class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
@@ -87,7 +92,36 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
     final entries = widget.isOwner
         ? await widget.ledgerRepository.customerLedger(widget.accessToken, widget.customerId)
         : const <LedgerEntry>[];
-    return _LedgerData(detail: detail, entries: entries);
+    ReminderDraft? reminder;
+    if (widget.isOwner && detail.balancePaise > 0) {
+      try {
+        reminder = await widget.ledgerRepository.customerReminder(widget.accessToken, widget.customerId);
+      } catch (_) {
+        // The khata itself still shows; only the reminder line is missing.
+      }
+    }
+    return _LedgerData(detail: detail, entries: entries, reminder: reminder);
+  }
+
+  /// C2 (D-067): read the reminder (rule 5), then the phone's share sheet —
+  /// the owner picks WhatsApp / SMS and the contact. Nothing is sent from here.
+  Future<void> _remind(String text) async {
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('${widget.customerName} ko yaad dilayein?'),
+        content: Text(text, style: const TextStyle(fontSize: 17)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
+          FilledButton.icon(
+            icon: const Icon(Icons.send_rounded),
+            onPressed: () => Navigator.pop(dialog, true),
+            label: const Text('Bhejein'),
+          ),
+        ],
+      ),
+    );
+    if (send == true) await shareText(text);
   }
 
   void _reload() => setState(() {
@@ -257,6 +291,30 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                         color: color,
                       ),
                 ),
+                if (data.reminder?.days != null) ...[
+                  const SizedBox(height: BahiSpacing.xs),
+                  Text(
+                    data.reminder!.days == 0
+                        ? 'Sabse purana baaki aaj ka'
+                        : 'Sabse purana baaki ${data.reminder!.days} din se',
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: data.reminder!.days! > 60 ? BahiColors.moneyOut : BahiColors.muted,
+                      fontWeight: data.reminder!.days! > 60 ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                  ),
+                ],
+                if (data.reminder?.text != null) ...[
+                  const SizedBox(height: BahiSpacing.sm),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.notifications_active_outlined),
+                      label: const Text('Yaad dilayein'),
+                      onPressed: () => _remind(data.reminder!.text!),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: BahiSpacing.md),
                 Row(
                   children: [

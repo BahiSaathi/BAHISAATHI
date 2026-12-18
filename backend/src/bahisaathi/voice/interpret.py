@@ -37,7 +37,7 @@ log = logging.getLogger("bahisaathi.voice.interpret")
 INTENTS = [
     "SALE", "UDHAAR", "PAYMENT", "CLEAR_KHATA", "ADD_CUSTOMER", "ADD_ITEM", "ADD_STOCK",
     "SET_PRICE", "ASK_BALANCE", "ASK_STOCK", "ASK_SALES_TODAY", "SHOW_KHATA", "OPEN_SCREEN",
-    "BLOCKED", "UNKNOWN", "YES", "NO",
+    "BLOCKED", "UNKNOWN", "YES", "NO", "REMIND_CUSTOMER",
 ]
 UNITS = ["pcs", "kg", "g", "l", "ml", "dozen", "packet", "box"]
 SCREENS = ["HOME", "PARTIES", "BILLS", "ITEMS", "DAYBOOK", "MORE"]
@@ -75,7 +75,12 @@ _SCHEMA: dict[str, Any] = {
         "stock": {"type": "STRING", "nullable": True},
         "phone": {"type": "STRING", "nullable": True},
         "screen": {"type": "STRING", "enum": SCREENS, "nullable": True},
+        # ASK_SALES_TODAY: which day's hisaab (Charan C). Only the day -- never a figure.
+        "day": {"type": "STRING", "enum": ["TODAY", "YESTERDAY"], "nullable": True},
         "reason": {"type": "STRING", "nullable": True},
+        # BLOCKED: which kind of refused task; the words said back are the app's own.
+        "blocked": {"type": "STRING", "nullable": True,
+                    "enum": ["PROFIT", "EDIT_ENTRY", "CREDIT_LIMIT", "USERS", "OTHER"]},
         "reply": {"type": "STRING", "nullable": True},
     },
     # "lines" is required (empty for anything but a bill): left optional, the model
@@ -120,12 +125,18 @@ Intents:
 - SET_PRICE: change an item's selling price. item_name, price.
 - ASK_BALANCE: how much a customer owes ("Ramesh ka baaki kitna hai"). customer_name.
 - ASK_STOCK: how much of an item is left. item_name.
-- ASK_SALES_TODAY: today's sales / collection.
+- ASK_SALES_TODAY: the day's hisaab -- sales, collection, who owes most ("aaj ka hisaab
+  batao", "aaj kitni bikri hui"). day: YESTERDAY for kal / yesterday, else TODAY.
+- REMIND_CUSTOMER: a reminder to a customer about money they owe ("Ramesh ko yaad
+  dilao", "Suresh ko reminder bhejo", "Mohan ko tagada karo"). customer_name.
 - SHOW_KHATA: open a customer's ledger ("Ramesh ka khata dikhao"). customer_name.
 - OPEN_SCREEN: go to a screen (HOME, PARTIES = customers/suppliers, BILLS, ITEMS, DAYBOOK,
   MORE).
 - BLOCKED: profit/revenue reports, deleting or editing past entries, changing credit
-  limits, managing users. Put a short Hinglish reason.
+  limits, managing users. blocked: PROFIT (profit / revenue), EDIT_ENTRY (delete, edit,
+  remove or take back a past entry -- "Ronit ka 500 udhaar hatana hai", "woh entry
+  galat hai, mita do"), CREDIT_LIMIT, USERS (adding or removing helpers / users), else
+  OTHER. customer_name if a customer is named.
 - UNKNOWN: anything else or unclear.
 - YES / NO: ONLY when the app has just asked a question (shown under "Pending question")
   and the reply answers it: YES for haan / ha / kar do / jod do / theek hai / bana do / ok;
@@ -296,6 +307,27 @@ def _answer_pending(intent: str, pending: dict[str, Any]) -> dict[str, Any] | No
     return None
 
 
+def _blocked_say(kind: str | None, is_owner: bool, customer_name: str | None) -> str:
+    """What BahiSaathi says when a task cannot be done by voice (CLAUDE.md: recognised
+    and refused with an explanation), in Hinglish, with where to do it instead."""
+    if kind == "EDIT_ENTRY":
+        if not is_owner:
+            return ("Entry awaaz se nahi hatti. Galat entry sirf dukaan ke maalik app mein "
+                    "hata sakte hain.")
+        whose = f"{customer_name} ka" if customer_name else "Customer ka"
+        return (f"Entry awaaz se nahi hatti. {whose} khata kholiye, 'Chunein' dabaiye, "
+                "entry tick karke 'Hatayein' dabaiye.")
+    if kind == "PROFIT":
+        return ("Munafa ki report awaaz se nahi milti. Maalik app mein Sale Report dekh "
+                "sakte hain.")
+    if kind == "CREDIT_LIMIT":
+        return "Udhaar ki seema awaaz se nahi badalti. Maalik app mein khud badal sakte hain."
+    if kind == "USERS":
+        return ("Helper jodna ya hatana awaaz se nahi hota. Maalik app mein More → "
+                "'Helpers aur phones' mein kar sakte hain.")
+    return "Yeh kaam awaaz se nahi hota. Suraksha ke liye maalik app mein khud karein."
+
+
 def _need_customer(intent: str, spoken: str | None, cands: list[str]) -> dict[str, Any]:
     if spoken and cands:
         return _proposal("clarify", intent, f"'{spoken}' naam ke kai customer hain: "
@@ -328,6 +360,11 @@ def with_reply(result: dict[str, Any], cmd: dict[str, Any]) -> dict[str, Any]:
     """
     reply = (cmd.get("reply") or "").strip()
     if cmd.get("intent") in ("YES", "NO") and result.get("intent") == "UNKNOWN":
+        reply = ""
+    # The day's hisaab and a reminder draft (Charan C) are said by the ledger code alone:
+    # a model's own line next to them could carry a figure of its own (rule 10).
+    # A refusal (BLOCKED) is said in the app's own Hinglish words only (19 Dec 2026).
+    if result.get("intent") in ("ASK_SALES_TODAY", "REMIND_CUSTOMER", "BLOCKED"):
         reply = ""
     result["reply"] = reply or None
     if result.get("intent") == "UNKNOWN" and reply and result.get("kind") == "clarify":
@@ -513,18 +550,53 @@ def _interpret(
     if intent == "SALE":
         return _sale(cmd, customers, products)
 
+    if intent == "REMIND_CUSTOMER":
+        if not is_owner:
+            return _proposal("refuse", intent,
+                             "Udhaar ki yaad sirf dukaan ke maalik dilate hain.")
+        cust, cands = customer()
+        if cust is None:
+            return _need_customer(intent, cmd.get("customer_name"), cands)
+        # C2 (D-067): a draft only. Every figure is the ledger's; sending is the owner's
+        # own tap in the app (WhatsApp / SMS), never the server's and never by voice.
+        today, _ = ledger.briefing_day("TODAY")
+        draft = ledger.reminder_text(
+            session, tenant_id=tenant_id, customer_id=cust["id"], today=today
+        )
+        if draft["text"] is None:
+            return _proposal("answer", intent, f"{cust['name']} ka koi udhaar baaki nahi hai.",
+                             customer_id=str(cust["id"]))
+        return _proposal(
+            "reminder", intent,
+            f"{cust['name']} ke liye message taiyaar hai. Bhejne ke liye neeche 'Bhejein' "
+            "dabaiye.",
+            customer_id=str(cust["id"]),
+            action={"customer_id": str(cust["id"]), "customer_name": cust["name"],
+                    "text": draft["text"]},
+        )
+
     if intent == "ASK_SALES_TODAY":
         if not is_owner:
             return _proposal("refuse", intent, "Dukaan ki kul bikri sirf maalik dekh sakte hain.")
-        return _proposal("navigate", intent, "Aaj ka hisaab Daybook mein dikha rahe hain.",
-                         screen="DAYBOOK")
+        # Charan C: spoken, with every figure computed by the ledger code (rule 1). The
+        # model only said which day; anything else it sent is ignored.
+        day = cmd.get("day") if cmd.get("day") in ledger.BRIEFING_DAYS else "TODAY"
+        business_date, label = ledger.briefing_day(day)
+        briefing = ledger.daily_briefing(
+            session, tenant_id=tenant_id, business_date=business_date, label=label
+        )
+        return _proposal("answer", intent, briefing["text"])
 
     if intent == "OPEN_SCREEN" and cmd.get("screen"):
         return _proposal("navigate", intent, "Khol rahe hain.", screen=cmd["screen"])
 
     if intent == "BLOCKED":
-        return _proposal("refuse", intent, cmd.get("reason") or
-                         "Yeh kaam voice se nahi ho sakta — app mein maalik khud karein.")
+        # Refused with the app's own Hinglish words and the way to do it in the app --
+        # never the model's free text, which came back in English (owner, 19 Dec 2026).
+        cust, _ = customer() if cmd.get("customer_name") else (None, [])
+        return _proposal("refuse", intent,
+                         _blocked_say(cmd.get("blocked"), is_owner,
+                                      cust["name"] if cust else None))
     return _proposal("clarify", "UNKNOWN",
                      "Samajh nahi aaya. Jaise boliye: 'Ramesh ko 500 udhaar' ya "
                      "'2 kilo chawal ka bill banao'.", heard=transcript)

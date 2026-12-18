@@ -10,6 +10,7 @@ from bahisaathi.voice.interpret import (
     _SCHEMA,
     _SYSTEM,
     _answer_pending,
+    _blocked_say,
     _proposal,
     with_reply,
 )
@@ -59,6 +60,30 @@ def test_unknown_small_talk_becomes_the_answer() -> None:
     assert out["kind"] == "answer"
     assert out["say"] == "Ji, boliye kya madad karun?"
     assert out["reply"] is None
+
+
+def test_a_refusal_drops_the_models_own_words() -> None:
+    # The model answered "Deleting past entries is not allowed by voice" in English;
+    # only the app's Hinglish refusal is said (owner, 19 Dec 2026).
+    result = _proposal("refuse", "BLOCKED", _blocked_say("EDIT_ENTRY", True, "Ronit"))
+    out = with_reply(result, {"intent": "BLOCKED",
+                              "reply": "Deleting past entries is not allowed by voice."})
+    assert out["reply"] is None
+    assert out["say"] == ("Entry awaaz se nahi hatti. Ronit ka khata kholiye, 'Chunein' "
+                          "dabaiye, entry tick karke 'Hatayein' dabaiye.")
+
+
+def test_refusals_are_hinglish_and_say_where_to_go() -> None:
+    assert "Customer ka khata kholiye" in _blocked_say("EDIT_ENTRY", True, None)
+    helper = _blocked_say("EDIT_ENTRY", False, "Ronit")
+    assert "sirf dukaan ke maalik" in helper and "Ronit" not in helper
+    assert "Sale Report" in _blocked_say("PROFIT", True, None)
+    assert "Udhaar ki seema" in _blocked_say("CREDIT_LIMIT", True, None)
+    assert "Helpers aur phones" in _blocked_say("USERS", True, None)
+    assert _blocked_say(None, True, None).startswith("Yeh kaam awaaz se nahi hota.")
+    for kind in ("EDIT_ENTRY", "PROFIT", "CREDIT_LIMIT", "USERS", None):
+        text = _blocked_say(kind, True, "Ronit")
+        assert "not allowed" not in text and "voice" not in text, text
 
 
 def test_prompt_forbids_claiming_actions() -> None:

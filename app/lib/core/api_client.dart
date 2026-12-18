@@ -305,6 +305,41 @@ class LedgerEntry {
   );
 }
 
+/// One row of `GET /v1/dues-ageing` (C2, D-067): what a customer owes and how
+/// many days its oldest unpaid part is (payments settle the oldest first).
+class DueAgeing {
+  const DueAgeing({required this.customerId, required this.balancePaise, required this.days});
+
+  final String customerId;
+  final int balancePaise;
+  final int days;
+
+  /// Over 60 days: shown in red on Home.
+  bool get overdue => days > 60;
+
+  factory DueAgeing.fromJson(Map<String, dynamic> json) => DueAgeing(
+    customerId: json['customer_id'] as String,
+    balancePaise: json['balance_paise'] as int,
+    days: json['days'] as int,
+  );
+}
+
+/// `GET /v1/customers/{id}/reminder` (C2, D-067): a draft the owner reads and
+/// sends from their own phone. Null `text` when the customer owes nothing.
+class ReminderDraft {
+  const ReminderDraft({required this.text, required this.days, required this.balancePaise});
+
+  final String? text;
+  final int? days;
+  final int balancePaise;
+
+  factory ReminderDraft.fromJson(Map<String, dynamic> json) => ReminderDraft(
+    text: json['text'] as String?,
+    days: json['days'] as int?,
+    balancePaise: json['balance_paise'] as int,
+  );
+}
+
 /// `POST /v1/customers/{id}/reversals`: how many entries were taken back and
 /// the customer's balance afterwards, straight from the server's ledger.
 class ReverseEntriesResult {
@@ -2119,6 +2154,34 @@ class BahiApiClient {
       accessToken: accessToken,
     );
     return DashboardSummary.fromJson(body);
+  }
+
+  /// `GET /v1/dashboard/briefing` (Charan C, owner only): the day's hisaab as
+  /// one sentence to show and speak. Every figure in it is the server's.
+  Future<String> dailyBriefing(String accessToken, {bool yesterday = false}) async {
+    final body = await _getJson(
+      '/v1/dashboard/briefing?day=${yesterday ? 'yesterday' : 'today'}',
+      accessToken: accessToken,
+    );
+    final text = body['text'];
+    if (text is! String || text.isEmpty) {
+      throw const ApiProtocolException('briefing without text');
+    }
+    return text;
+  }
+
+  /// `GET /v1/dues-ageing` (C2, D-067, owner only): how old each customer's
+  /// unpaid udhaar is (FIFO), by customer id.
+  Future<Map<String, DueAgeing>> duesAgeing(String accessToken) async {
+    final list = await _getJsonList('/v1/dues-ageing', accessToken: accessToken);
+    return {for (final row in list.map(DueAgeing.fromJson)) row.customerId: row};
+  }
+
+  /// `GET /v1/customers/{id}/reminder` (C2, owner only): the reminder draft;
+  /// `text` is null when the customer owes nothing.
+  Future<ReminderDraft> customerReminder(String accessToken, String customerId) async {
+    final body = await _getJson('/v1/customers/$customerId/reminder', accessToken: accessToken);
+    return ReminderDraft.fromJson(body);
   }
 
   // ------------------------------------------------------------ voice (V1, D-057)

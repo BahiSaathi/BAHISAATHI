@@ -1,7 +1,10 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
+import '../core/voice/voice_io.dart' show playAudioB64, speakText, stopAudio;
 import '../core/auth_repository.dart';
 import '../core/business_date.dart';
 import '../core/ledger_repository.dart';
@@ -157,7 +160,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
     _bootstrap = _loadBootstrap();
     _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+    _loadAgeing();
     widget.dataVersion.addListener(_refresh);
+  }
+
+  /// C2 (D-067): how old each customer's unpaid udhaar is — owner only, like
+  /// the dues list itself. A failure only leaves the "X din se" lines out.
+  Map<String, DueAgeing> _ageing = const {};
+
+  void _loadAgeing() {
+    if (!widget.isOwner) return;
+    widget.ledgerRepository.duesAgeing(widget.accessToken).then((ageing) {
+      if (mounted) setState(() => _ageing = ageing);
+    }, onError: (_) {});
   }
 
   @override
@@ -172,6 +187,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _totals.clear();
       _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
     });
+    _loadAgeing();
   }
 
   Future<_PeriodTotals> _totalsFor(_Period period) {
@@ -310,6 +326,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  /// Charan C: "Hisaab suniye" — the server's sentence for today, shown and
+  /// spoken (Sarvam's voice through the backend; the phone's own if that fails).
+  Future<void> _hearBriefing() async {
+    final String text;
+    try {
+      text = await widget.ledgerRepository.dailyBriefing(widget.accessToken);
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.messageHi)));
+      }
+      return;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Server se baat nahi ho payi. Internet dekh kar dobara koshish karein.')));
+      }
+      return;
+    }
+    if (!mounted) return;
+    unawaited(_speak(text));
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Aaj ka hisaab'),
+        content: Text(text, style: const TextStyle(fontSize: 18)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Theek hai')),
+        ],
+      ),
+    );
+    await stopAudio();
+  }
+
+  Future<void> _speak(String text) async {
+    try {
+      final audio = await widget.ledgerRepository.speakAudio(widget.accessToken, text);
+      if (await playAudioB64(audio)) return;
+    } catch (_) {
+      // No voice key or no network: the phone's own voice below.
+    }
+    await speakText(text);
+  }
+
   Widget _salesCard() {
     return Card(
       child: Padding(
@@ -326,6 +385,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   children: [
                     const Expanded(
                       child: Text('Sales', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                    ),
+                    // Charan C: the day's hisaab, spoken (owner only: this card is).
+                    IconButton(
+                      tooltip: 'Hisaab suniye',
+                      icon: const Icon(Icons.volume_up_rounded, color: BahiColors.brand),
+                      onPressed: _hearBriefing,
                     ),
                     if (snapshot.hasError)
                       const Text('Load nahi hua', style: TextStyle(color: BahiColors.moneyOut))
@@ -475,7 +540,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             for (final customer in top) ...[
               BahiEntityRow(
                 title: customer.name,
-                subtitle: customer.phone,
+                subtitle: switch (_ageing[customer.id]) {
+                  final age? => age.days == 0 ? 'Aaj se baaki' : '${age.days} din se baaki',
+                  null => customer.phone,
+                },
+                subtitleColor: (_ageing[customer.id]?.overdue ?? false) ? BahiColors.moneyOut : null,
                 amountPaise: customer.balancePaise!,
                 positiveLabel: "You'll Get",
                 negativeLabel: "You'll Give",
