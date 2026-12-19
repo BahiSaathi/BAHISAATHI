@@ -475,9 +475,9 @@ void main() {
         expect(
           find.byType(LoginScreen),
           findsOneWidget,
-          reason: 'straight to OTP sign-in',
+          reason: 'straight to sign-in',
         );
-        expect(find.textContaining('OTP se dobara sign in'), findsOneWidget);
+        expect(find.textContaining('Suraksha ke liye dobara sign in'), findsOneWidget);
         expect(await authRepository.currentSession(), isNull);
         final kept = await SecureStorage(store: store).loadDeviceKeyPair();
         expect(kept?.publicKeyDerBase64(), key!.publicKeyDerBase64());

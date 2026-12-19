@@ -69,8 +69,8 @@ def test_a_refusal_drops_the_models_own_words() -> None:
     out = with_reply(result, {"intent": "BLOCKED",
                               "reply": "Deleting past entries is not allowed by voice."})
     assert out["reply"] is None
-    assert out["say"] == ("Entry awaaz se nahi hatti. Ronit ka khata kholiye, 'Chunein' "
-                          "dabaiye, entry tick karke 'Hatayein' dabaiye.")
+    assert out["say"] == ("Entry awaaz se nahi hatti. Ronit ka khata kholiye, upar ⋮ mein "
+                          "'Galat entry hatayein' dabaiye, entry tick karke 'Hatayein' dabaiye.")
 
 
 def test_refusals_are_hinglish_and_say_where_to_go() -> None:

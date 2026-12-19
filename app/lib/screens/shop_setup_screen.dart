@@ -77,8 +77,8 @@ class _ShopSetupScreenState extends State<ShopSetupScreen> {
       });
     } on ApiException catch (e) {
       setState(() => _errorMessage = e.messageHi);
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessage = 'Server se baat nahi ho payi. ($e)');
+    } on ApiProtocolException {
+      setState(() => _errorMessage = 'Server se baat nahi ho payi.');
     } finally {
       if (mounted) setState(() => _submitting = false);
     }

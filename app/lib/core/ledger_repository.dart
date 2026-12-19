@@ -241,8 +241,25 @@ class LedgerRepository {
   /// Where every request's access token comes from once signed in (F7.2).
   set tokenSource(AccessTokenSource? source) => _api.tokenSource = source;
 
-  Future<List<CustomerSummary>> listCustomers(String accessToken) =>
-      _api.listCustomers(accessToken);
+  Future<List<CustomerSummary>> listCustomers(String accessToken, {bool includeArchived = false}) =>
+      _api.listCustomers(accessToken, includeArchived: includeArchived);
+
+  /// D-072: take customers (or suppliers) off the list, or bring them back.
+  Future<void> archiveParties({
+    required String accessToken,
+    required bool suppliers,
+    required List<String> ids,
+    required bool archived,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    await _api.archiveParties(
+      accessToken: accessToken,
+      suppliers: suppliers,
+      ids: ids,
+      archived: archived,
+      deviceKeyPair: keyPair,
+    );
+  }
 
   Future<CustomerDetail> getCustomer(String accessToken, String customerId) =>
       _api.getCustomer(accessToken, customerId);
@@ -505,6 +522,27 @@ class LedgerRepository {
     );
   }
 
+  Future<Map<String, dynamic>> readItemsPdf(String accessToken, Uint8List pdf) =>
+      _api.readItemsPdf(accessToken: accessToken, pdf: pdf);
+
+  Future<int> importProducts({
+    required String accessToken,
+    required List<Map<String, Object?>> items,
+    required DateTime occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+  }) async {
+    final keyPair = await _storage.loadOrCreateDeviceKeyPair();
+    return _api.importProducts(
+      accessToken: accessToken,
+      items: items,
+      occurredAt: occurredAt.toUtc().toIso8601String(),
+      businessDate: businessDate,
+      idempotencyKey: idempotencyKey,
+      deviceKeyPair: keyPair,
+    );
+  }
+
   Future<ProductRecord> updateProduct({
     required String accessToken,
     required String productId,
@@ -547,8 +585,8 @@ class LedgerRepository {
 
   // ------------------------------------------------- suppliers and purchases (F4)
 
-  Future<List<SupplierRecord>> listSuppliers(String accessToken) =>
-      _api.listSuppliers(accessToken);
+  Future<List<SupplierRecord>> listSuppliers(String accessToken, {bool includeArchived = false}) =>
+      _api.listSuppliers(accessToken, includeArchived: includeArchived);
 
   Future<SupplierRecord> createSupplier({
     required String accessToken,
@@ -948,8 +986,8 @@ class LedgerRepository {
   ) => _api.dashboardSummary(accessToken, businessDate);
 
   /// Charan C: the day's hisaab as one sentence (owner only).
-  Future<String> dailyBriefing(String accessToken, {bool yesterday = false}) =>
-      _api.dailyBriefing(accessToken, yesterday: yesterday);
+  Future<String> briefing(String accessToken, {String day = 'today'}) =>
+      _api.briefing(accessToken, day: day);
 
   /// C2 (D-067, owner only): how old each customer's unpaid udhaar is.
   Future<Map<String, DueAgeing>> duesAgeing(String accessToken) => _api.duesAgeing(accessToken);

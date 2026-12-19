@@ -185,6 +185,7 @@ void main() {
           activityStore: RecentActivityStore(),
           onCreateBill: () {},
           onOpenSale: (_) {},
+          onShare: (_) {},
           onSaleReport: () {},
         ),
       ));

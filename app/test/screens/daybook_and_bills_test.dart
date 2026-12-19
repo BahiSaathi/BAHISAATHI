@@ -262,6 +262,7 @@ void main() {
           activityStore: RecentActivityStore(),
           onCreateBill: () {},
           onOpenSale: (_) {},
+          onShare: (_) {},
           onSaleReport: () {},
         ),
       ));
@@ -319,6 +320,7 @@ void main() {
           activityStore: RecentActivityStore(),
           onCreateBill: () {},
           onOpenSale: (id) => opened = id,
+          onShare: (_) {},
           onSaleReport: () {},
         ),
       ));

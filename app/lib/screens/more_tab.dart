@@ -62,7 +62,7 @@ class _MoreTabState extends State<MoreTab> {
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('Sign out karein?'),
-        content: const Text('Is phone se aapka session band ho jayega. Dobara aane ke liye OTP lagega.'),
+        content: const Text('Is phone se aapka session band ho jayega. Dobara aane ke liye phir se sign in karna hoga.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
           TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign out')),

@@ -29,7 +29,7 @@ EXPECTED = {
     "voice_usage": RO,
     # Fingerprint public keys (0017, D-065): turning off is a new row, never an edit.
     "biometric_key": RO,
-    # Never updated by any code since 0011.
+    # No table-wide UPDATE since 0011 (one column of the first two: COLUMN_GRANTS).
     "customer": RO, "supplier": RO, "expense_category": RO, "phone_directory": RO,
     "assertion_nonce": RO,
     # The idempotency record: append-only too, so a stored content hash cannot be rewritten.
@@ -80,17 +80,29 @@ def test_the_app_role_can_delete_or_truncate_nothing(admin_session):
     assert held == {}
 
 
-def test_no_column_level_grants_to_the_app_role_or_public(admin_session):
+# Taking a party off the list (0018, D-072): this column and no other.
+COLUMN_GRANTS = ["customer.archived_at:UPDATE", "supplier.archived_at:UPDATE"]
+
+
+def test_only_the_declared_column_level_grants_exist(admin_session):
     """Column grants are invisible to the table matrix: `GRANT UPDATE (name) ON customer`
     would otherwise pass every other test here."""
     columns = admin_session.execute(text(
-        "SELECT c.relname || '.' || a.attname FROM pg_attribute a "
+        "SELECT c.relname || '.' || a.attname || ':' || x.privilege_type "
+        "FROM pg_attribute a "
         "JOIN pg_class c ON c.oid = a.attrelid "
         "CROSS JOIN LATERAL aclexplode(a.attacl) AS x "
         "WHERE c.relnamespace = 'bahi'::regnamespace AND a.attacl IS NOT NULL "
         "AND x.grantee IN (0, 'bahisaathi_app'::regrole)"
     )).scalars().all()
-    assert columns == []
+    assert sorted(columns) == COLUMN_GRANTS
+
+
+@pytest.mark.parametrize("table", ["customer", "supplier"])
+@pytest.mark.parametrize("column", ["name", "name_normalised", "phone_bidx"])
+def test_a_partys_details_still_cannot_be_changed(make_shop, table, column):
+    tenant_id, _, _ = make_shop()
+    _refused(tenant_id, f"UPDATE {q(table)} SET {column} = NULL WHERE false")
 
 
 def test_the_app_role_belongs_to_no_role_and_bypasses_nothing(admin_session):

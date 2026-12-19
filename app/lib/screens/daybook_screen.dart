@@ -2,36 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/business_date.dart';
+import '../core/business_profile_store.dart';
+import '../core/export/reports.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/export_sheet.dart';
 import '../widgets/ui_kit.dart';
 
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 String longDate(DateTime d) => '${_weekdays[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]} ${d.year}';
-
-/// Human label for an entry's bill type, as the reference tags them.
-String activityLabel(ActivityEntry e) {
-  if (e.isCashSale) return 'CASH SALE';
-  return switch (e.kind) {
-    'SALE' => 'SALE',
-    'PAYMENT_IN' => 'PAYMENT IN',
-    'OPENING' => 'OPENING BALANCE',
-    'PAYMENT_OUT' => 'PAYMENT OUT',
-    'SALE_RETURN' => 'SALE RETURN',
-    'SALE_ORDER' => 'SALE ORDER',
-    'ESTIMATE' => 'ESTIMATE',
-    'DELIVERY_CHALLAN' => 'DELIVERY CHALLAN',
-    'PURCHASE' => 'PURCHASE',
-    'PURCHASE_ORDER' => 'PURCHASE ORDER',
-    'PURCHASE_RETURN' => 'PURCHASE RETURN',
-    'EXPENSE' => 'EXPENSE',
-    _ => e.kind,
-  };
-}
 
 /// One day's book, as the reference: a date strip, the day's real totals
 /// from `GET /v1/dashboard/summary`, then the entries made on that date.
@@ -49,7 +32,11 @@ class DaybookScreen extends StatefulWidget {
     required this.activityStore,
     required this.onBack,
     this.isOwner = true,
+    this.profile,
   });
+
+  /// The shop's details, for the top of the PDF / Excel file.
+  final BusinessProfileStore? profile;
 
   /// A helper's Daybook is their own entries of today (counter view, D-053):
   /// no day totals, no other days -- the server returns only those entries.
@@ -102,28 +89,54 @@ class _DaybookScreenState extends State<DaybookScreen> {
     if (picked != null) _setDate(DateTime.utc(picked.year, picked.month, picked.day));
   }
 
+  // Only bill types with no backend yet; everything real comes from `_entries`.
+  Iterable<ActivityEntry> get _localEntries =>
+      widget.activityStore.forBusinessDate(formatBusinessDate(_date)).where((e) => !e.postedToLedger);
+
+  List<ActivityEntry> _allEntries(List<TransactionRecord> server) => [
+        for (final t in server) ActivityEntry.fromTransaction(t),
+        ..._localEntries,
+      ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  /// That day's entries and the server's totals. A day that did not load is
+  /// refused: a file with missing entries would look like a finished book.
+  Future<void> _export({required bool excel}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final day = formatBusinessDate(_date);
+    final List<TransactionRecord> server;
+    final DashboardSummary? summary;
+    try {
+      server = await _entries;
+      summary = widget.isOwner ? await _summary : null;
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Is din ka hisaab load nahi hua. ${loadErrorWords(e)}')));
+      return;
+    }
+    // Another day was opened meanwhile: that press was for the earlier one.
+    if (!mounted || day != formatBusinessDate(_date)) return;
+    final entries = _allEntries(server);
+    if (entries.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('Is din ki koi entry nahi hai.')));
+      return;
+    }
+    await exportReport(
+      context,
+      daybookReport(entries, summary, widget.profile, date: day, truncated: server.length >= _dayLimit),
+      excel: excel,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isToday = _date == _today;
-    // Only bill types with no backend yet; everything real comes from `_entries`.
-    final localEntries =
-        widget.activityStore.forBusinessDate(formatBusinessDate(_date)).where((e) => !e.postedToLedger);
+    final localEntries = _localEntries;
 
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(icon: const Icon(Icons.arrow_back), tooltip: 'Back', onPressed: widget.onBack),
         title: Text(widget.isOwner ? 'Daybook' : 'Aaj ki meri entries'),
         actions: [
-          IconButton(
-            tooltip: 'PDF',
-            icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD93025)),
-            onPressed: () => showComingSoon(context, 'PDF export'),
-          ),
-          IconButton(
-            tooltip: 'Excel',
-            icon: const Icon(Icons.table_chart_rounded, color: Color(0xFF1E7145)),
-            onPressed: () => showComingSoon(context, 'Excel export'),
-          ),
+          ExportButtons(onPdf: () => _export(excel: false), onExcel: () => _export(excel: true)),
         ],
       ),
       body: ListView(
@@ -175,7 +188,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
             builder: (context, snapshot) {
               if (snapshot.hasError) {
                 return Text(
-                  'Is din ka hisaab nahi mil paya.\n${snapshot.error}',
+                  'Is din ka hisaab nahi mil paya.\n${loadErrorWords(snapshot.error)}',
                   style: const TextStyle(color: BahiColors.moneyOut),
                 );
               }
@@ -203,10 +216,7 @@ class _DaybookScreenState extends State<DaybookScreen> {
                   child: Center(child: CircularProgressIndicator()),
                 );
               }
-              final entries = [
-                for (final t in snapshot.data ?? const <TransactionRecord>[]) ActivityEntry.fromTransaction(t),
-                ...localEntries,
-              ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+              final entries = _allEntries(snapshot.data ?? const []);
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -318,22 +328,8 @@ class _EntryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = entry;
-    final moneyIn = switch (e.kind) {
-      'SALE' => e.receivedPaise,
-      'PAYMENT_IN' => e.amountPaise,
-      _ => null,
-    };
-    // A server purchase / Payment Out / expense shows what actually left the
-    // till (F4, F5); a LOCAL bill type, with no ledger behind it, its amount.
-    final moneyOut = e.postedToLedger
-        ? switch (e.kind) {
-            'PAYMENT_OUT' || 'PURCHASE' || 'EXPENSE' => e.paidOutPaise,
-            _ => null,
-          }
-        : switch (e.kind) {
-            'PAYMENT_OUT' || 'EXPENSE' || 'PURCHASE' => e.amountPaise,
-            _ => null,
-          };
+    final moneyIn = entryMoneyIn(e);
+    final moneyOut = entryMoneyOut(e);
     Widget column(String label, String value, {Color? color, CrossAxisAlignment align = CrossAxisAlignment.start}) =>
         Expanded(
           child: Column(

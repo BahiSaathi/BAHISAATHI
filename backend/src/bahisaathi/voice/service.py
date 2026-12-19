@@ -49,7 +49,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import jwt
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from bahisaathi.config import Settings
@@ -57,7 +57,7 @@ from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.core.ids import uuid7
 from bahisaathi.db.session import set_role
 from bahisaathi.inventory.models import Product
-from bahisaathi.ledger.models import Customer
+from bahisaathi.ledger.models import AccountKind, Customer, LedgerLine
 from bahisaathi.tenancy.models import AppUser, Device, UserStatus
 from bahisaathi.voice.models import UsageKind, VoiceUsage
 from bahisaathi.voice.sarvam import clean_keyterms
@@ -421,11 +421,25 @@ def vocabulary(session: Session, tenant_id: uuid.UUID) -> dict[str, list[str]]:
     price or a phone number -- so it is the same for an owner and a helper.
 
     Newest first, so when the vendor's 50-term limit bites, recently added names win.
-    Archived products are left out.
+    Archived products, and customers the owner took off the list, are left out.
     """
+    owed = (
+        select(func.coalesce(func.sum(LedgerLine.amount_paise), 0))
+        .where(
+            LedgerLine.tenant_id == tenant_id,
+            LedgerLine.account_kind == AccountKind.AR,
+            LedgerLine.party_id == Customer.id,
+        )
+        .scalar_subquery()
+    )
     customers = session.execute(
         select(Customer.name)
-        .where(Customer.tenant_id == tenant_id, Customer.merged_into_id.is_(None))
+        .where(
+            Customer.tenant_id == tenant_id,
+            Customer.merged_into_id.is_(None),
+            # The same rule as the list (D-072): never hidden while money is owed.
+            or_(Customer.archived_at.is_(None), owed != 0),
+        )
         .order_by(Customer.created_at.desc(), Customer.id)
     ).scalars().all()
     products = session.execute(

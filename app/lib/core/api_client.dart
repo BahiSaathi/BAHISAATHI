@@ -79,6 +79,13 @@ class ApiException implements Exception {
   String toString() => 'ApiException($code: $messageEn)';
 }
 
+/// What a screen says when its data did not load: the server's own words when it
+/// answered, otherwise what to do. Never the raw exception, which read
+/// "ClientException with SocketException: Connection failed (OS Error…" (19 Dec 2026).
+String loadErrorWords(Object? error) => error is ApiException
+    ? error.messageHi
+    : 'Internet dekh kar dobara koshish karein.';
+
 /// The signed-in session is over: the server refused to renew it (expired,
 /// revoked, theft detected) or revoked this device. The app has already
 /// signed out locally by the time this is thrown (F7.2).
@@ -196,6 +203,7 @@ class CustomerSummary {
     required this.name,
     required this.phone,
     required this.balancePaise,
+    this.archived = false,
   });
 
   final String id;
@@ -203,12 +211,16 @@ class CustomerSummary {
   final String? phone;
   final int? balancePaise;
 
+  /// Taken off the list by the owner (D-072); only listed when asked for.
+  final bool archived;
+
   factory CustomerSummary.fromJson(Map<String, dynamic> json) =>
       CustomerSummary(
         id: json['id'] as String,
         name: json['name'] as String,
         phone: json['phone'] as String?,
         balancePaise: json['balance_paise'] as int?,
+        archived: json['archived'] as bool? ?? false,
       );
 }
 
@@ -255,6 +267,8 @@ class LedgerEntry {
     this.reversedByName,
     this.reversalReason,
     this.reversible = false,
+    this.openPaise = 0,
+    this.settled = false,
   });
 
   final String txnId;
@@ -285,6 +299,17 @@ class LedgerEntry {
   /// a payment received or an opening balance, not yet taken back.
   final bool reversible;
 
+  /// What is still unsettled of this entry, signed like [amountPaise]: the
+  /// server settles the oldest udhaar first (D-067).
+  final int openPaise;
+
+  /// Nothing is left of it: paid-up udhaar, or a payment fully used up. Hidden
+  /// unless asked for (D-073).
+  final bool settled;
+
+  /// Part paid: shown with what is left.
+  bool get partlySettled => !settled && openPaise != 0 && openPaise != amountPaise;
+
   /// Taken back, or the reversal itself: hidden unless the owner asks to see
   /// them (the owner's choice, D-064).
   bool get hiddenByDefault => reversedByTxnId != null || kind == 'REVERSAL';
@@ -302,6 +327,8 @@ class LedgerEntry {
     reversedByName: json['reversed_by_name'] as String?,
     reversalReason: json['reversal_reason'] as String?,
     reversible: json['reversible'] as bool? ?? false,
+    openPaise: json['open_paise'] as int? ?? 0,
+    settled: json['settled'] as bool? ?? false,
   );
 }
 
@@ -816,16 +843,21 @@ class SupplierRecord {
     required this.id,
     required this.name,
     required this.balancePaise,
+    this.archived = false,
   });
 
   final String id;
   final String name;
   final int? balancePaise;
 
+  /// Taken off the list by the owner (D-072); only listed when asked for.
+  final bool archived;
+
   factory SupplierRecord.fromJson(Map<String, dynamic> json) => SupplierRecord(
     id: json['id'] as String,
     name: json['name'] as String,
     balancePaise: json['balance_paise'] as int?,
+    archived: json['archived'] as bool? ?? false,
   );
 }
 
@@ -1388,9 +1420,29 @@ class BahiApiClient {
     return CreateCustomerResult(customerId: body['id'] as String);
   }
 
-  Future<List<CustomerSummary>> listCustomers(String accessToken) async {
-    final list = await _getJsonList('/v1/customers', accessToken: accessToken);
+  Future<List<CustomerSummary>> listCustomers(String accessToken, {bool includeArchived = false}) async {
+    final list = await _getJsonList(
+      includeArchived ? '/v1/customers?include_archived=true' : '/v1/customers',
+      accessToken: accessToken,
+    );
     return list.map(CustomerSummary.fromJson).toList();
+  }
+
+  /// `POST /v1/customers/archive` or `/v1/suppliers/archive` (D-072): off the
+  /// list or back on it, all or none. Owner with a fresh PIN, device-signed.
+  Future<void> archiveParties({
+    required String accessToken,
+    required bool suppliers,
+    required List<String> ids,
+    required bool archived,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    await _postJson(
+      suppliers ? '/v1/suppliers/archive' : '/v1/customers/archive',
+      {'ids': ids, 'archived': archived},
+      accessToken: accessToken,
+      deviceKeyPair: deviceKeyPair,
+    );
   }
 
   Future<CustomerDetail> getCustomer(
@@ -1658,6 +1710,34 @@ class BahiApiClient {
     return ProductRecord.fromJson(body);
   }
 
+  /// `POST /v1/products/import/read` (D-075): a PDF item list -> rows to check. Read-only.
+  Future<Map<String, dynamic>> readItemsPdf({required String accessToken, required Uint8List pdf}) =>
+      _postJson('/v1/products/import/read', {'pdf_b64': base64Encode(pdf)}, accessToken: accessToken);
+
+  /// `POST /v1/products/import` (D-075): the checked rows, all or none. Owner only.
+  Future<int> importProducts({
+    required String accessToken,
+    required List<Map<String, Object?>> items,
+    required String occurredAt,
+    required String businessDate,
+    required String idempotencyKey,
+    required DeviceKeyPair deviceKeyPair,
+  }) async {
+    final body = await _postJson(
+      '/v1/products/import',
+      {
+        'items': items,
+        'occurred_at': occurredAt,
+        'business_date': businessDate,
+        'idempotency_key': idempotencyKey,
+      },
+      accessToken: accessToken,
+      expectedStatus: 201,
+      deviceKeyPair: deviceKeyPair,
+    );
+    return body['count'] as int;
+  }
+
   /// `PATCH /v1/products/{id}` — owner only, enforced by the server. Only the
   /// keys in [changes] are sent; a null value clears an optional field.
   Future<ProductRecord> updateProduct({
@@ -1725,8 +1805,11 @@ class BahiApiClient {
 
   // ------------------------------------------------- suppliers and purchases (F4)
 
-  Future<List<SupplierRecord>> listSuppliers(String accessToken) async {
-    final list = await _getJsonList('/v1/suppliers', accessToken: accessToken);
+  Future<List<SupplierRecord>> listSuppliers(String accessToken, {bool includeArchived = false}) async {
+    final list = await _getJsonList(
+      includeArchived ? '/v1/suppliers?include_archived=true' : '/v1/suppliers',
+      accessToken: accessToken,
+    );
     return list.map(SupplierRecord.fromJson).toList();
   }
 
@@ -2156,11 +2239,11 @@ class BahiApiClient {
     return DashboardSummary.fromJson(body);
   }
 
-  /// `GET /v1/dashboard/briefing` (Charan C, owner only): the day's hisaab as
-  /// one sentence to show and speak. Every figure in it is the server's.
-  Future<String> dailyBriefing(String accessToken, {bool yesterday = false}) async {
+  /// `GET /v1/dashboard/briefing` (Charan C, owner only): the hisaab of
+  /// `today`, `yesterday` or the `week` (D-076) as text to show and speak. Every figure in it is the server's.
+  Future<String> briefing(String accessToken, {String day = 'today'}) async {
     final body = await _getJson(
-      '/v1/dashboard/briefing?day=${yesterday ? 'yesterday' : 'today'}',
+      '/v1/dashboard/briefing?day=$day',
       accessToken: accessToken,
     );
     final text = body['text'];

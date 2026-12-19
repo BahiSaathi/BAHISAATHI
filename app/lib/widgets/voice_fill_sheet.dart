@@ -1,11 +1,12 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/ledger_repository.dart';
+import '../core/voice/tap_recording.dart';
 import '../core/voice/voice_controller.dart';
 import '../core/voice/voice_io.dart';
 import '../theme/app_theme.dart';
+import 'tap_recording_bar.dart';
 
 /// Voice V2 (prototype): speak (or type) what a form should hold, then get the
 /// server's fields for that form (`CUSTOMER`, `ITEM` or `SALE`). Nothing is saved:
@@ -63,72 +64,37 @@ class _VoiceFillSheetState extends State<_VoiceFillSheet> {
   bool _filling = false;
   String? _error;
 
-  // Web build: the browser's own speech recognition.
-  bool _webListening = false;
-  String _webPartial = '';
+  /// The finished sentence, shown while the form is being filled.
+  String _heard = '';
 
-  /// Phone: press and hold. Browser: tap, speak, it stops when you pause.
-  void _micDown() {
-    if (_filling) return;
-    if (kIsWeb) {
-      if (_webListening) {
-        browserListenStop();
-        return;
-      }
-      setState(() {
-        _webListening = true;
-        _webPartial = '';
-        _error = null;
-      });
-      browserListenStart(
-        'hi-IN',
-        onPartial: (p) {
-          if (mounted) setState(() => _webPartial = p);
-        },
-        onDone: (text, error) {
-          if (!mounted) return;
-          setState(() {
-            _webListening = false;
-            _error = error;
-            if (text.isNotEmpty) _webPartial = text;
-          });
-          if (error == null && text.isNotEmpty) _fill(text);
-        },
-      );
-      return;
-    }
-    _voice.press(languageCode: 'hi-IN');
-  }
-
-  void _micUp() {
-    if (!kIsWeb) _voice.release();
-  }
+  late final TapRecording _tap = TapRecording(_voice, onText: _fill);
+  late final AppLifecycleListener _lifecycle = AppLifecycleListener(onHide: _tap.cancel, onPause: _tap.cancel);
 
   @override
   void initState() {
     super.initState();
-    _voice.addListener(_changed);
+    _tap.addListener(_changed);
+    _lifecycle; // created now, so leaving the app turns the mic off
   }
 
   void _changed() {
-    if (!mounted) return;
-    if (_voice.phase == VoicePhase.done && _voice.transcript.trim().isNotEmpty && !_filling) {
-      _fill(_voice.transcript);
-    }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _voice.removeListener(_changed);
+    _lifecycle.dispose();
+    _tap.removeListener(_changed);
+    _tap.dispose();
     _voice.dispose();
     _typed.dispose();
     super.dispose();
   }
 
   Future<void> _fill(String text) async {
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty || !mounted) return;
     setState(() {
+      _heard = text.trim();
       _filling = true;
       _error = null;
     });
@@ -154,22 +120,17 @@ class _VoiceFillSheetState extends State<_VoiceFillSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final phase = _voice.phase;
-    final listening = phase == VoicePhase.listening || _webListening;
-    final heard = _webPartial.isNotEmpty
-        ? _webPartial
-        : (phase == VoicePhase.done ? _voice.transcript : _voice.partial);
+    final heard = _tap.active ? _tap.text : _heard;
     final status = _filling
         ? 'Bhar rahe hain…'
-        : _webListening
-            ? 'Sun rahe hain…'
-            : switch (phase) {
-            VoicePhase.listening => 'Sun rahe hain…',
-            VoicePhase.finishing => 'Likh rahe hain…',
-            VoicePhase.requestingTicket || VoicePhase.requestingPermission => 'Jod rahe hain…',
-            VoicePhase.error => 'Ruk gaya — dobara dabaye rakhein',
-            _ => kIsWeb ? 'Mic dabaiye aur boliye' : 'Mic dabaye rakhkar boliye',
+        : switch (_tap.phase) {
+            TapPhase.idle => 'Mic par tap karke boliye',
+            TapPhase.starting => 'Jod rahe hain…',
+            TapPhase.recording => 'Sun rahe hain…',
+            TapPhase.paused => 'Ruka hua hai',
+            TapPhase.finishing => 'Likh rahe hain…',
           };
+    final error = _error ?? _tap.notice;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         BahiSpacing.lg, 0, BahiSpacing.lg, MediaQuery.of(context).viewInsets.bottom + BahiSpacing.lg),
@@ -193,33 +154,43 @@ class _VoiceFillSheetState extends State<_VoiceFillSheet> {
             ),
             child: Text(heard.isEmpty ? '…' : heard, style: const TextStyle(fontSize: 18)),
           ),
-          if (_error != null) ...[
+          if (error != null && !_tap.active) ...[
             const SizedBox(height: BahiSpacing.sm),
-            Text(_error!, style: const TextStyle(color: BahiColors.moneyOut)),
+            Text(error, style: const TextStyle(color: BahiColors.moneyOut)),
           ],
           const SizedBox(height: BahiSpacing.md),
-          Center(
-            child: Listener(
-              onPointerDown: (_) => _micDown(),
-              onPointerUp: (_) => _micUp(),
-              onPointerCancel: (_) => _micUp(),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: listening ? 96 : 84,
-                height: listening ? 96 : 84,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: listening ? BahiColors.moneyOut : BahiColors.brand,
+          if (_tap.active)
+            TapRecordingBar(recording: _tap)
+          else
+            Center(
+              child: Semantics(
+                button: true,
+                label: 'Bolne ke liye mic chalu karein',
+                child: GestureDetector(
+                  key: const ValueKey('fill-mic'),
+                  onTap: _filling
+                      ? null
+                      : () {
+                          setState(() {
+                            _error = null;
+                            _heard = '';
+                          });
+                          _tap.start();
+                        },
+                  child: Container(
+                    width: 84,
+                    height: 84,
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: BahiColors.brand),
+                    child: _filling
+                        ? const Padding(
+                            padding: EdgeInsets.all(28),
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3),
+                          )
+                        : const Icon(Icons.mic_rounded, color: Colors.white, size: 40),
+                  ),
                 ),
-                child: _filling
-                    ? const Padding(
-                        padding: EdgeInsets.all(28),
-                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3),
-                      )
-                    : const Icon(Icons.mic_rounded, color: Colors.white, size: 40),
               ),
             ),
-          ),
           const SizedBox(height: BahiSpacing.md),
           Row(children: [
             Expanded(

@@ -27,6 +27,16 @@ class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     private var player: MediaPlayer? = null
 
+    // Share, save, print and pick files (D-074).
+    private val files = FileActions(this)
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!files.onResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
     // Hands-free (D-062): the microphone must not open while BahiSaathi is still
     // talking. "awaitIdle" answers only once nothing is playing or being spoken.
     private var ttsSpeaking = false
@@ -120,6 +130,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bahisaathi/files")
+            .setMethodCallHandler(files::handle)
         // Fingerprint in place of the PIN check (D-065): see FingerprintKey.
         val fingerprint = FingerprintKey(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bahisaathi/fingerprint")

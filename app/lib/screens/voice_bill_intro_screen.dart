@@ -75,7 +75,7 @@ class _BillTutorialSheet extends StatelessWidget {
             ),
             const SizedBox(height: BahiSpacing.sm),
             const Text(
-              'Mic dabaye rakhkar boliye — jo aap bolenge woh likhkar dikhega. '
+              'Mic par tap karke boliye — jo aap bolenge woh likhkar dikhega. '
               'Entry abhi aap khud bharenge: awaaz se bill bharna agle charan mein aayega.',
               style: TextStyle(fontSize: 17, height: 1.4, color: BahiColors.muted),
             ),
@@ -241,7 +241,7 @@ class _Stepper extends StatelessWidget {
             const SizedBox(height: BahiSpacing.md),
             Row(
               children: [
-                label('Mic dabakar boliye'),
+                label('Mic par tap karke boliye'),
                 label('Likha hua dekhiye'),
                 label('Entry khud bhariye'),
               ],

@@ -41,6 +41,8 @@ class Supplier(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     name_normalised: Mapped[str] = mapped_column(String(120), nullable=False)
     phone_bidx: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Taken off the list by the owner (0018, D-072). The only column the app role may UPDATE.
+    archived_at: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     created_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")
     )

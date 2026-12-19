@@ -21,7 +21,18 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Integer, and_, cast, exists, func, select, text, true
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    and_,
+    cast,
+    exists,
+    func,
+    or_,
+    select,
+    text,
+    true,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -59,12 +70,14 @@ from bahisaathi.tenancy import profile as shop_profile
 from bahisaathi.tenancy.models import AppUser, Device, Shop
 
 __all__ = [
+    "archive_customers",
     "create_customer",
     "create_sale",
     "customer_ledger",
     "daily_briefing",
     "dashboard_summary",
     "dues_ageing",
+    "fifo_open",
     "get_customer",
     "get_sale",
     "line_total_paise",
@@ -75,7 +88,9 @@ __all__ = [
     "record_udhaar",
     "reminder_text",
     "reverse_entries",
+    "set_archived",
     "shop_date",
+    "weekly_briefing",
 ]
 
 _IST = ZoneInfo("Asia/Kolkata")
@@ -166,6 +181,7 @@ def _customer_dict(customer: Customer, balance_paise: int) -> dict[str, Any]:
         "credit_limit_paise": customer.credit_limit_paise,
         "balance_paise": balance_paise,
         "created_at": customer.created_at,
+        "archived": customer.archived_at is not None,
     }
 
 
@@ -319,8 +335,14 @@ def create_customer(
     return customer
 
 
-def list_customers(session: Session, *, tenant_id: uuid.UUID) -> list[dict[str, Any]]:
+def list_customers(
+    session: Session, *, tenant_id: uuid.UUID, include_archived: bool = False
+) -> list[dict[str, Any]]:
     """Every customer plus their live balance, in one query.
+
+    A customer the owner took off the list (D-072) is left out only while their balance
+    is zero: if an offline udhaar arrives later they are shown again, so money owed can
+    never sit on a hidden khata.
 
     A LEFT JOIN against a per-customer balance subquery rather than one balance query
     per customer -- a kirana shop's customer list is small, but N+1 is N+1 regardless.
@@ -337,13 +359,77 @@ def list_customers(session: Session, *, tenant_id: uuid.UUID) -> list[dict[str, 
         .group_by(LedgerLine.party_id)
         .subquery()
     )
-    rows = session.execute(
-        select(Customer, func.coalesce(balances.c.balance_paise, 0))
+    balance = func.coalesce(balances.c.balance_paise, 0)
+    query = (
+        select(Customer, balance)
         .outerjoin(balances, balances.c.party_id == Customer.id)
         .where(Customer.tenant_id == tenant_id)
         .order_by(Customer.name_normalised)
-    ).all()
-    return [_customer_dict(customer, balance) for customer, balance in rows]
+    )
+    if not include_archived:
+        query = query.where(or_(Customer.archived_at.is_(None), balance != 0))
+    return [_customer_dict(customer, paise) for customer, paise in session.execute(query)]
+
+
+def set_archived(
+    session: Session,
+    *,
+    parties: list[Any],
+    balances: dict[uuid.UUID, int],
+    archived: bool,
+    action: str,
+    target_type: str,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+) -> None:
+    """Take parties off their list or bring them back -- all or none (D-072). Nothing is
+    deleted. Setting what is already so changes nothing, so a retry is harmless."""
+    if archived:
+        due = [str(p.id) for p in parties if balances[p.id] != 0]
+        if due:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                details={"field": "ids", "reason": "balance_not_zero", "ids": due},
+            )
+    for party in parties:
+        if (party.archived_at is not None) == archived:
+            continue
+        party.archived_at = utcnow() if archived else None
+        session.flush()
+        audit.record(
+            session,
+            tenant_id=party.tenant_id,
+            action=action,
+            actor_user_id=actor_user_id,
+            actor_device_id=actor_device_id,
+            target_type=target_type,
+            target_id=str(party.id),
+            detail={"name": party.name, "archived": archived},
+        )
+
+
+def archive_customers(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+    customer_ids: list[uuid.UUID],
+    archived: bool,
+) -> None:
+    customers = [
+        _require_customer(session, tenant_id, cid) for cid in dict.fromkeys(customer_ids)
+    ]
+    set_archived(
+        session,
+        parties=customers,
+        balances={c.id: _customer_balance(session, tenant_id, c.id) for c in customers},
+        archived=archived,
+        action=AuditAction.CUSTOMER_ARCHIVED,
+        target_type="customer",
+        actor_user_id=actor_user_id,
+        actor_device_id=actor_device_id,
+    )
 
 
 def get_customer(
@@ -351,6 +437,24 @@ def get_customer(
 ) -> dict[str, Any]:
     customer = _require_customer(session, tenant_id, customer_id)
     return _customer_dict(customer, _customer_balance(session, tenant_id, customer_id))
+
+
+def fifo_open(amounts: list[int]) -> list[int]:
+    """What is left of each AR amount once payments settle udhaar, oldest first (D-067).
+
+    `amounts` are signed and oldest first: debits (+) are what the customer took, credits
+    (-) what they paid. The same total comes off both sides, so the result always sums to
+    the balance; a credit left over is an advance. Integer paise only.
+    """
+    to_settle = min(sum(a for a in amounts if a > 0), -sum(a for a in amounts if a < 0))
+    left = {1: to_settle, -1: to_settle}
+    result = []
+    for amount in amounts:
+        sign = 1 if amount > 0 else -1
+        settled = min(left[sign], abs(amount))
+        left[sign] -= settled
+        result.append(amount - sign * settled)
+    return result
 
 
 def customer_ledger(
@@ -362,6 +466,10 @@ def customer_ledger(
     was taken back carries who took it back, when and why, and its reversal names the
     entry it reverses. `reversible` says whether the owner may still take an entry back.
     The app hides both by default; the balance is the ledger's either way.
+
+    `open_paise` is what is still unsettled of an entry (FIFO, as in `dues_ageing`), and
+    `settled` is true once nothing is left of it: the app then hides the entry too
+    (D-073). The open parts always sum to the balance.
     """
     _require_customer(session, tenant_id, customer_id)
 
@@ -372,6 +480,7 @@ def customer_ledger(
             Txn.note,
             Txn.occurred_at,
             Txn.recorded_at,
+            Txn.business_date,
             Txn.reverses_txn_id,
             Txn.actor_user_id,
             LedgerLine.amount_paise,
@@ -399,6 +508,14 @@ def customer_ledger(
         ).all()
     ) if actor_ids else {}
 
+    # Taken-back entries and their reversals net to nothing and settle nothing.
+    standing = sorted(
+        (r for r in rows if r.reverses_txn_id is None and r.id not in reversal_of),
+        key=lambda r: (r.business_date, r.recorded_at, r.id),
+    )
+    still_open = fifo_open([int(r.amount_paise) for r in standing])
+    open_by_txn = {r.id: left for r, left in zip(standing, still_open, strict=True)}
+
     running = 0
     entries: list[dict[str, Any]] = []
     for row in rows:
@@ -413,6 +530,8 @@ def customer_ledger(
                 "occurred_at": row.occurred_at,
                 "recorded_at": row.recorded_at,
                 "running_balance_paise": running,
+                "open_paise": open_by_txn.get(row.id, 0),
+                "settled": open_by_txn.get(row.id) == 0,
                 "reverses_txn_id": row.reverses_txn_id,
                 "reversed_by_txn_id": reversal.id if reversal else None,
                 "reversed_at": reversal.recorded_at if reversal else None,
@@ -1975,6 +2094,21 @@ def _spoken_rupees(paise: int) -> str:
     return "₹" + (with_paise[:-3] if with_paise.endswith(".00") else with_paise)
 
 
+def _top_dues(session: Session, *, tenant_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The customers who owe most now, from their live balances."""
+    return sorted(
+        (c for c in list_customers(session, tenant_id=tenant_id) if c["balance_paise"] > 0),
+        key=lambda c: (-c["balance_paise"], c["name"]),
+    )[:BRIEFING_TOP_DUES]
+
+
+def _dues_words(dues: list[dict[str, Any]]) -> str:
+    if not dues:
+        return "Abhi kisi ka udhaar baaki nahi."
+    listed = ", ".join(f"{c['name']} {_spoken_rupees(c['balance_paise'])}" for c in dues)
+    return f"Abhi sabse zyada baaki: {listed}."
+
+
 def daily_briefing(
     session: Session, *, tenant_id: uuid.UUID, business_date: dt.date, label: str
 ) -> dict[str, Any]:
@@ -1987,10 +2121,7 @@ def daily_briefing(
     "Kal".
     """
     day = dashboard_summary(session, tenant_id=tenant_id, business_date=business_date)
-    dues = sorted(
-        (c for c in list_customers(session, tenant_id=tenant_id) if c["balance_paise"] > 0),
-        key=lambda c: (-c["balance_paise"], c["name"]),
-    )[:BRIEFING_TOP_DUES]
+    dues = _top_dues(session, tenant_id=tenant_id)
 
     sales, money_in, money_out = (
         day["total_paise"], day["money_in_paise"], day["money_out_paise"]
@@ -2000,11 +2131,7 @@ def daily_briefing(
     else:
         text = (f"{label} ki bikri {_spoken_rupees(sales)}. Paise aaye "
                 f"{_spoken_rupees(money_in)}, gaye {_spoken_rupees(money_out)}.")
-    if dues:
-        listed = ", ".join(f"{c['name']} {_spoken_rupees(c['balance_paise'])}" for c in dues)
-        text += f" Abhi sabse zyada baaki: {listed}."
-    else:
-        text += " Abhi kisi ka udhaar baaki nahi."
+    text += " " + _dues_words(dues)
     return {
         **day,
         "text": text,
@@ -2012,6 +2139,156 @@ def daily_briefing(
             {"customer_id": c["id"], "name": c["name"], "balance_paise": c["balance_paise"]}
             for c in dues
         ],
+    }
+
+
+# ------------------------------------------------------- the week, spoken (D-076)
+
+BRIEFING_WEEKS = ("WEEK", "LAST_WEEK")
+WEEK_DAYS = 7
+WEEK_TOP_ITEMS = 3
+_WEEKDAYS = ("Somvaar", "Mangalvaar", "Budhvaar", "Guruvaar", "Shukravaar", "Shanivaar",
+             "Ravivaar")
+
+
+def _day_words(first: dt.date, last: dt.date) -> str:
+    """"14 Dec se 20 Dec"; strftime's month is the server's locale, so not used."""
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+              "Dec")
+    return (f"{first.day} {months[first.month - 1]} se "
+            f"{last.day} {months[last.month - 1]}")
+
+
+def _period_figures(
+    session: Session, *, tenant_id: uuid.UUID, first: dt.date, last: dt.date
+) -> dict[str, Any]:
+    """Figures for `first`..`last` (both included), straight off `ledger_line` with the
+    same meaning as `dashboard_summary`, so a week is exactly the sum of its days."""
+    amount = LedgerLine.amount_paise
+    rows = session.execute(
+        select(
+            Txn.business_date, Txn.kind, LedgerLine.account_kind,
+            func.coalesce(func.sum(amount).filter(amount > 0), 0),
+            func.coalesce(func.sum(amount).filter(amount < 0), 0),
+        )
+        .join(Txn, (Txn.tenant_id == LedgerLine.tenant_id) & (Txn.id == LedgerLine.txn_id))
+        .where(
+            LedgerLine.tenant_id == tenant_id,
+            Txn.business_date.between(first, last),
+            LedgerLine.account_kind.in_((
+                AccountKind.SALES, AccountKind.DISCOUNT, AccountKind.CASH,
+                AccountKind.DIGITAL, AccountKind.AR,
+            )),
+            _counts_in_day_views(),
+        )
+        .group_by(Txn.business_date, Txn.kind, LedgerLine.account_kind)
+    ).all()
+    out: dict[str, Any] = {
+        "days": {first + dt.timedelta(days=i): 0 for i in range((last - first).days + 1)},
+        "cash_in": 0, "digital_in": 0, "money_out": 0, "expenses": 0, "suppliers": 0,
+        "udhaar_given": 0, "udhaar_received": 0,
+    }
+    for day, kind, account, plus, minus in rows:
+        plus, minus = int(plus), int(minus)
+        if account in (AccountKind.SALES, AccountKind.DISCOUNT):
+            if kind == TxnKind.SALE:
+                out["days"][day] -= plus + minus
+        elif account == AccountKind.AR:
+            if kind == TxnKind.SALE:
+                out["udhaar_given"] += plus + minus
+            elif kind == TxnKind.PAYMENT_IN:
+                out["udhaar_received"] -= plus + minus
+        else:
+            out["cash_in" if account == AccountKind.CASH else "digital_in"] += plus
+            out["money_out"] -= minus
+            if kind == TxnKind.EXPENSE:
+                out["expenses"] -= minus
+            elif kind in (TxnKind.PURCHASE, TxnKind.PAYMENT_OUT):
+                out["suppliers"] -= minus
+    out["sales"] = sum(out["days"].values())
+    return out
+
+
+def weekly_briefing(
+    session: Session, *, tenant_id: uuid.UUID, week: str, now: dt.datetime | None = None
+) -> dict[str, Any]:
+    """The week's hisaab in detail, to show and speak (D-076, owner only).
+
+    WEEK is the last 7 days with today, the same days as Home's "This week"; LAST_WEEK
+    the 7 before them. Every figure is computed here from the ledger (rule 1): no model
+    writes any amount, it only says which week was asked for. Parts that are zero are
+    left out, so a quiet week is short.
+    """
+    if week not in BRIEFING_WEEKS:
+        raise AppError(ErrorCode.VALIDATION_FAILED, details={"field": "week"})
+    today = shop_date(now or dt.datetime.now(dt.UTC))
+    last = today if week == "WEEK" else today - dt.timedelta(days=WEEK_DAYS)
+    first = last - dt.timedelta(days=WEEK_DAYS - 1)
+    f = _period_figures(session, tenant_id=tenant_id, first=first, last=last)
+    before = _period_figures(
+        session, tenant_id=tenant_id,
+        first=first - dt.timedelta(days=WEEK_DAYS), last=first - dt.timedelta(days=1),
+    )["sales"]
+    items = session.execute(
+        select(SaleLine.description, func.sum(SaleLine.line_total_paise))
+        .join(Txn, (Txn.tenant_id == SaleLine.tenant_id) & (Txn.id == SaleLine.txn_id))
+        .where(
+            SaleLine.tenant_id == tenant_id,
+            Txn.business_date.between(first, last),
+            _counts_in_day_views(),
+        )
+        .group_by(SaleLine.description)
+        .order_by(func.sum(SaleLine.line_total_paise).desc(), SaleLine.description)
+        .limit(WEEK_TOP_ITEMS)
+    ).all()
+    dues = _top_dues(session, tenant_id=tenant_id)
+
+    rs = _spoken_rupees
+    label = "Is hafte" if week == "WEEK" else "Pichhle hafte"
+    sales, money_in = f["sales"], f["cash_in"] + f["digital_in"]
+    parts: list[str] = []
+    if not (sales or money_in or f["money_out"]):
+        parts.append(f"{label}, {_day_words(first, last)}, koi bikri ya len-den nahi hua.")
+    else:
+        parts.append(f"{label}, {_day_words(first, last)}, kul bikri {rs(sales)}.")
+        if sales and before:
+            gap = sales - before
+            parts.append(
+                "Usse pehle ke hafte ke barabar." if gap == 0 else
+                f"Usse pehle ke hafte se {rs(abs(gap))} {'zyada' if gap > 0 else 'kam'}.")
+        sold = [(day, paise) for day, paise in f["days"].items() if paise]
+        if sold:
+            listed = ", ".join(f"{_WEEKDAYS[d.weekday()]} {rs(p)}" for d, p in sold)
+            parts.append(f"Din ke hisaab se: {listed}.")
+            if len(sold) < WEEK_DAYS:
+                parts.append("Baaki din bikri nahi hui.")
+            if len(sold) > 1:
+                best = max(sold, key=lambda s: s[1])[0]
+                parts.append(f"Sabse achha din {_WEEKDAYS[best.weekday()]}.")
+        if items:
+            listed = ", ".join(f"{name} {rs(int(total))}" for name, total in items)
+            parts.append(f"Sabse zyada bika: {listed}.")
+        split = (f", cash {rs(f['cash_in'])} aur online {rs(f['digital_in'])}"
+                 if f["cash_in"] and f["digital_in"] else "")
+        parts.append(f"Paise aaye {rs(money_in)}{split}.")
+        why = [f"{words} {rs(paise)}" for words, paise in (
+            ("kharcha", f["expenses"]), ("supplier ko", f["suppliers"])) if paise]
+        parts.append(f"Paise gaye {rs(f['money_out'])}"
+                     f"{', ' + ' aur '.join(why) if why else ''}.")
+        if f["udhaar_given"]:
+            parts.append(f"Naya udhaar diya {rs(f['udhaar_given'])}.")
+        if f["udhaar_received"]:
+            parts.append(f"Purana udhaar wapas mila {rs(f['udhaar_received'])}.")
+    parts.append(_dues_words(dues))
+    return {
+        "first": first,
+        "business_date": last,
+        "total_paise": sales,
+        "money_in_paise": money_in,
+        "money_out_paise": f["money_out"],
+        "text": " ".join(parts),
+        "top_dues": [{"customer_id": c["id"], "name": c["name"],
+                      "balance_paise": c["balance_paise"]} for c in dues],
     }
 
 
@@ -2051,28 +2328,20 @@ def dues_ageing(
     if customer_id is not None:
         query = query.where(LedgerLine.party_id == customer_id)
 
-    debits: dict[uuid.UUID, list[list[Any]]] = {}
-    paid: dict[uuid.UUID, int] = {}
+    entries: dict[uuid.UUID, list[tuple[dt.date, int]]] = {}
     for party_id, amount, business_date in session.execute(query).all():
-        if amount > 0:
-            debits.setdefault(party_id, []).append([business_date, int(amount)])
-        else:
-            paid[party_id] = paid.get(party_id, 0) - int(amount)
+        entries.setdefault(party_id, []).append((business_date, int(amount)))
 
     names = dict(
         session.execute(
             select(Customer.id, Customer.name).where(Customer.tenant_id == tenant_id)
         ).all()
-    ) if debits else {}
+    ) if entries else {}
 
     result: list[dict[str, Any]] = []
-    for party_id, owed in debits.items():
-        left = paid.get(party_id, 0)
-        for debit in owed:  # FIFO: payments settle the oldest debits first
-            settled = min(left, debit[1])
-            debit[1] -= settled
-            left -= settled
-        open_debits = [(d, amt) for d, amt in owed if amt > 0]
+    for party_id, owed in entries.items():
+        left = fifo_open([amt for _, amt in owed])
+        open_debits = [(d, amt) for (d, _), amt in zip(owed, left, strict=True) if amt > 0]
         balance = sum(amt for _, amt in open_debits)
         if balance <= 0:
             continue

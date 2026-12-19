@@ -175,6 +175,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }, onError: (_) {});
   }
 
+  /// The shell learns the role just after the first build: an owner's ageing is
+  /// asked for then, or "N din se baaki" stayed away until a refresh (19 Dec 2026).
+  @override
+  void didUpdateWidget(DashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isOwner && !oldWidget.isOwner) _loadAgeing();
+  }
+
   @override
   void dispose() {
     widget.dataVersion.removeListener(_refresh);
@@ -343,9 +351,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Charan C: "Hisaab suniye" — the server's sentence for today, shown and
   /// spoken (Sarvam's voice through the backend; the phone's own if that fails).
   Future<void> _hearBriefing() async {
+    // "This week" on the card is heard as the week (D-076).
+    final week = _period == _Period.week;
     final String text;
     try {
-      text = await widget.ledgerRepository.dailyBriefing(widget.accessToken);
+      text = await widget.ledgerRepository.briefing(widget.accessToken, day: week ? 'week' : 'today');
     } on ApiException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.messageHi)));
@@ -363,7 +373,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await showDialog<void>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('Aaj ka hisaab'),
+        title: Text(week ? 'Is hafte ka hisaab' : 'Aaj ka hisaab'),
+        scrollable: true,
         content: Text(text, style: const TextStyle(fontSize: 18)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Theek hai')),
@@ -530,7 +541,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         }
         if (snapshot.hasError) {
           return Text(
-            'Customers load nahi hue.\n${snapshot.error}',
+            'Customers load nahi hue.\n${loadErrorWords(snapshot.error)}',
             style: const TextStyle(color: BahiColors.moneyOut, fontSize: 14),
           );
         }

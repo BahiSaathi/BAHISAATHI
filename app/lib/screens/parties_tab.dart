@@ -6,6 +6,7 @@ import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bahi_entity_row.dart';
+import '../widgets/pin_check.dart';
 import '../widgets/ui_kit.dart';
 
 enum PartyKind { customer, supplier }
@@ -13,6 +14,10 @@ enum PartyKind { customer, supplier }
 /// The Parties tab, as the reference: Customers (`GET /v1/customers`) and
 /// Suppliers (`GET /v1/suppliers`, F4) behind two pills, with search and a
 /// summary. Both lists are the server's and re-fetch after any write.
+///
+/// D-072: the owner can tap "Chunein", tick parties and take them off the list
+/// (read-back, then the PIN). Only a party with nothing owed either way can go,
+/// nothing is deleted, and "Hataye gaye dikhayein" brings them back.
 class PartiesTab extends StatefulWidget {
   const PartiesTab({
     super.key,
@@ -23,7 +28,19 @@ class PartiesTab extends StatefulWidget {
     required this.onSelectSupplier,
     required this.onAddParty,
     required this.onAddNewSale,
+    this.isOwner = false,
+    this.onScanBill,
+    this.onChanged,
   });
+
+  /// Choosing parties is offered to the owner only; the server enforces it.
+  final bool isOwner;
+
+  /// Reads a photographed bill into New Sale, as on Home.
+  final VoidCallback? onScanBill;
+
+  /// Parties were taken off the list or brought back.
+  final VoidCallback? onChanged;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -45,10 +62,143 @@ class _PartiesTabState extends State<PartiesTab> {
   PartyKind _kind = PartyKind.customer;
   String _query = '';
 
+  /// Choosing parties, and the ticked ones (id → name).
+  bool _selecting = false;
+  final Map<String, String> _selected = {};
+
+  /// Also list the parties taken off the list.
+  bool _showArchived = false;
+  bool _busy = false;
+
+  void _stopSelecting() {
+    _selecting = false;
+    _selected.clear();
+  }
+
+  void _toggle(String id, String name) => setState(() {
+        if (_selected.remove(id) == null) _selected[id] = name;
+      });
+
+  void _say(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Read-back, then the PIN, then one call for all of them.
+  Future<void> _archive(Map<String, String> parties, {required bool archived}) async {
+    if (parties.isEmpty || _busy) return;
+    final suppliers = _kind == PartyKind.supplier;
+    final who = suppliers ? 'supplier' : 'customer';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(archived ? '${parties.length} $who list se hatayein?' : '$who wapas laayein?'),
+        content: SingleChildScrollView(
+          child: Text(
+            '${parties.values.join('\n')}\n\n'
+            '${archived ? 'Purana hisaab mitega nahi. "Hataye gaye dikhayein" se wapas laa sakte hain.' : 'List mein phir se dikhega, purane hisaab ke saath.'}',
+            style: const TextStyle(fontSize: 17),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Nahi')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(archived ? 'Haan, hatayein' : 'Haan, wapas laayein'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final done = await runWithPin<bool>(
+        context,
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        action: () async {
+          await widget.ledgerRepository.archiveParties(
+            accessToken: widget.accessToken,
+            suppliers: suppliers,
+            ids: parties.keys.toList(),
+            archived: archived,
+          );
+          return true;
+        },
+      );
+      if (done == null || !mounted) return; // PIN cancelled: nothing changed
+      setState(_stopSelecting);
+      _say(archived ? '${parties.length} $who list se hata diye.' : '${parties.values.first} wapas aa gaye.');
+      _refresh();
+      widget.onChanged?.call();
+    } on ApiException catch (e) {
+      _say(e.details['reason'] == 'balance_not_zero'
+          ? 'Inme se kisi ka hisaab baaki hai. Pehle hisaab barabar karein.'
+          : e.messageHi);
+      _refresh();
+    } catch (_) {
+      _say('Server se baat nahi ho payi. Internet dekh kar dobara koshish karein.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// One row: tap to open, or a tick while choosing. One that still has a
+  /// balance cannot be ticked, and says why.
+  Widget _row({
+    required String id,
+    required String name,
+    required bool archived,
+    required int? balancePaise,
+    required BahiEntityRow row,
+  }) {
+    if (_selecting) {
+      final clear = balancePaise == 0;
+      return Card(
+        child: CheckboxListTile(
+          value: _selected.containsKey(id),
+          onChanged: clear && !archived ? (_) => _toggle(id, name) : null,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: Text(name),
+          subtitle: Text(archived
+              ? 'Pehle se hataya hua'
+              : clear
+                  ? 'Hisaab barabar'
+                  : 'Hisaab baaki hai (₹${formatPaiseAsRupees((balancePaise ?? 0).abs())}) — abhi nahi hat sakta'),
+        ),
+      );
+    }
+    if (!archived) return row;
+    return Card(
+      child: ListTile(
+        title: Text(name, style: const TextStyle(color: BahiColors.muted)),
+        subtitle: const Text('List se hataya hua'),
+        trailing: TextButton(
+          onPressed: _busy ? null : () => _archive({id: name}, archived: false),
+          child: const Text('Wapas laayein'),
+        ),
+      ),
+    );
+  }
+
+  Widget _archivedSwitch() => SwitchListTile(
+        value: _showArchived,
+        onChanged: (v) {
+          _showArchived = v;
+          _refresh();
+        },
+        title: const Text('Hataye gaye dikhayein'),
+      );
+
+  Future<List<CustomerSummary>> _loadCustomers() =>
+      widget.ledgerRepository.listCustomers(widget.accessToken, includeArchived: _showArchived);
+
   @override
   void initState() {
     super.initState();
-    _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+    _customers = _loadCustomers();
     _suppliers = _loadSuppliers();
     widget.dataVersion.addListener(_refresh);
   }
@@ -63,16 +213,17 @@ class _PartiesTabState extends State<PartiesTab> {
     if (!mounted) return;
     // A block body: an arrow would return the Future from setState's callback.
     setState(() {
-      _customers = widget.ledgerRepository.listCustomers(widget.accessToken);
+      _customers = _loadCustomers();
       _suppliers = _loadSuppliers();
     });
   }
 
   /// Loads suppliers and keeps the Suppliers badge's count in step.
   Future<List<SupplierRecord>> _loadSuppliers() {
-    final future = widget.ledgerRepository.listSuppliers(widget.accessToken);
+    final future = widget.ledgerRepository.listSuppliers(widget.accessToken, includeArchived: _showArchived);
     future.then((list) {
-      if (mounted && list.length != _supplierCount) setState(() => _supplierCount = list.length);
+      final count = list.where((s) => !s.archived).length;
+      if (mounted && count != _supplierCount) setState(() => _supplierCount = count);
     }, onError: (Object _) {});
     return future;
   }
@@ -89,7 +240,7 @@ class _PartiesTabState extends State<PartiesTab> {
         child: FutureBuilder<List<CustomerSummary>>(
           future: _customers,
           builder: (context, snapshot) {
-            final customerCount = snapshot.data?.length ?? 0;
+            final customerCount = snapshot.data?.where((c) => !c.archived).length ?? 0;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -97,18 +248,50 @@ class _PartiesTabState extends State<PartiesTab> {
                   padding: const EdgeInsets.fromLTRB(BahiSpacing.lg, BahiSpacing.md, BahiSpacing.md, 0),
                   child: Row(
                     children: [
-                      const Expanded(
-                        child: Text('Parties', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700)),
+                      Expanded(
+                        child: Text(
+                          _selecting ? '${_selected.length} chune' : 'Parties',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                        ),
                       ),
-                      BahiPill(
-                        label: _kind == PartyKind.customer ? 'Add Customer' : 'Add Supplier',
-                        icon: Icons.add,
-                        dense: true,
-                        onPressed: () => widget.onAddParty(_kind),
-                      ),
+                      if (_selecting)
+                        TextButton(onPressed: () => setState(_stopSelecting), child: const Text('Rehne dein')),
                     ],
                   ),
                 ),
+                // Their own line: beside the title they do not fit a small phone.
+                if (!_selecting)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.sm, BahiSpacing.md, 0),
+                    child: Row(
+                      children: [
+                        if (widget.isOwner) ...[
+                          Expanded(
+                            child: BahiPill(
+                              label: 'Chunein',
+                              icon: Icons.checklist_rounded,
+                              dense: true,
+                              expand: true,
+                              onPressed: () => setState(() => _selecting = true),
+                            ),
+                          ),
+                          const SizedBox(width: BahiSpacing.sm),
+                        ],
+                        Expanded(
+                          flex: 2,
+                          child: BahiPill(
+                            label: _kind == PartyKind.customer ? 'Add Customer' : 'Add Supplier',
+                            icon: Icons.add,
+                            dense: true,
+                            expand: true,
+                            onPressed: () => widget.onAddParty(_kind),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(BahiSpacing.md, BahiSpacing.md, BahiSpacing.md, BahiSpacing.sm),
                   child: BahiSegmentedPills<PartyKind>(
@@ -119,7 +302,10 @@ class _PartiesTabState extends State<PartiesTab> {
                       // Shown once the list has loaded; the count is the server's.
                       PartyKind.supplier: _supplierCount,
                     },
-                    onChanged: (k) => setState(() => _kind = k),
+                    onChanged: (k) => setState(() {
+                      _kind = k;
+                      _stopSelecting();
+                    }),
                   ),
                 ),
                 Padding(
@@ -139,10 +325,16 @@ class _PartiesTabState extends State<PartiesTab> {
         ),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: BahiActionRow(
+      floatingActionButton: _selecting
+          ? FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: BahiColors.moneyOut, minimumSize: const Size(240, 56)),
+              onPressed: _selected.isEmpty || _busy ? null : () => _archive(Map.of(_selected), archived: true),
+              child: Text(_busy ? 'Hata rahe hain…' : 'List se hatayein (${_selected.length})'),
+            )
+          : BahiActionRow(
         circleIcon: Icons.photo_camera_outlined,
         circleTooltip: 'Bill scan karein',
-        onCircle: () => showComingSoon(context, 'Bill scan karna'),
+        onCircle: widget.onScanBill ?? widget.onAddNewSale,
         pillIcon: Icons.mic_none_rounded,
         pillLabel: 'Add New Sale',
         onPill: widget.onAddNewSale,
@@ -180,7 +372,7 @@ class _PartiesTabState extends State<PartiesTab> {
       return Padding(
         padding: const EdgeInsets.all(BahiSpacing.lg),
         child: Text(
-          'Customers load nahi hue.\n${snapshot.error}',
+          'Customers load nahi hue.\n${loadErrorWords(snapshot.error)}',
           style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
         ),
       );
@@ -209,17 +401,24 @@ class _PartiesTabState extends State<PartiesTab> {
             _empty('"$_query" naam ka koi customer nahi mila.')
           else
             for (final c in shown) ...[
-              BahiEntityRow(
-                title: c.name,
-                subtitle: c.phone,
-                amountPaise: c.balancePaise,
-                positiveLabel: "You'll Get",
-                negativeLabel: "You'll Give",
-                zeroLabel: 'Settled',
-                onTap: () => widget.onSelectCustomer(c),
+              _row(
+                id: c.id,
+                name: c.name,
+                archived: c.archived,
+                balancePaise: c.balancePaise,
+                row: BahiEntityRow(
+                  title: c.name,
+                  subtitle: c.phone,
+                  amountPaise: c.balancePaise,
+                  positiveLabel: "You'll Get",
+                  negativeLabel: "You'll Give",
+                  zeroLabel: 'Settled',
+                  onTap: () => widget.onSelectCustomer(c),
+                ),
               ),
               const SizedBox(height: BahiSpacing.sm),
             ],
+          if (widget.isOwner && !_selecting) _archivedSwitch(),
         ],
       ),
     );
@@ -260,7 +459,12 @@ class _PartiesTabState extends State<PartiesTab> {
               _empty('"$_query" naam ka koi supplier nahi mila.')
             else
               for (final s in shown) ...[
-                BahiEntityRow(
+                _row(
+                  id: s.id,
+                  name: s.name,
+                  archived: s.archived,
+                  balancePaise: s.balancePaise,
+                  row: BahiEntityRow(
                   title: s.name,
                   // A supplier's positive balance is money the shop owes, so it
                   // is shown on the "out" side: red, "You'll Give".
@@ -269,9 +473,11 @@ class _PartiesTabState extends State<PartiesTab> {
                   negativeLabel: "You'll Give",
                   zeroLabel: 'Settled',
                   onTap: () => widget.onSelectSupplier(s),
+                  ),
                 ),
                 const SizedBox(height: BahiSpacing.sm),
               ],
+            if (widget.isOwner && !_selecting) _archivedSwitch(),
           ],
         );
       },

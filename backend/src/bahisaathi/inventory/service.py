@@ -49,6 +49,7 @@ __all__ = [
     "adjust_stock",
     "create_product",
     "get_product",
+    "import_products",
     "list_movements",
     "list_products",
     "normalise_name",
@@ -363,6 +364,47 @@ def create_product(
             product_id=product_id,
         )
     return get_product(session, tenant_id=tenant_id, product_id=product_id)
+
+
+def import_products(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+    items: list[dict[str, Any]],
+    occurred_at: dt.datetime,
+    business_date: dt.date,
+    idempotency_key: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Add the items the owner checked on the import screen (D-075): all of them or none.
+
+    Each one goes through `create_product` under its own key, derived from the request's
+    key and its position, so a resend after a lost answer adds nothing twice. A refused
+    row is named by its position.
+    """
+    ids: list[uuid.UUID] = []
+    for index, item in enumerate(items):
+        try:
+            product = create_product(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=actor_user_id,
+                actor_device_id=actor_device_id,
+                name=item["name"],
+                unit=item["unit"],
+                sale_price_paise=item["sale_price_paise"],
+                purchase_price_paise=item["purchase_price_paise"],
+                low_stock_qty=None,
+                opening_stock_qty=item["opening_stock_qty"],
+                occurred_at=occurred_at,
+                business_date=business_date,
+                idempotency_key=uuid.uuid5(idempotency_key, str(index)),
+            )
+        except AppError as exc:
+            raise AppError(exc.code, details={**exc.details, "row": index}) from exc
+        ids.append(product["id"])
+    return ids
 
 
 def update_product(

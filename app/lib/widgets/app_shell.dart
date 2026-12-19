@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/auth_repository.dart';
 import '../core/business_profile_store.dart';
+import '../core/export/reports.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
@@ -33,6 +34,7 @@ import '../screens/voice_bill_intro_screen.dart';
 import '../screens/voice_chat_screen.dart';
 import '../screens/voice_recording_screen.dart';
 import 'create_bill_sheet.dart';
+import 'export_sheet.dart';
 import 'fingerprint_setting.dart';
 import 'pin_check.dart';
 import 'voice_command_panel.dart';
@@ -290,6 +292,29 @@ class _AppShellState extends State<AppShell> {
         onBack: _pop,
       ));
 
+  /// One entry from a list as a PDF (D-074). A sale is fetched first: the list
+  /// has neither its lines nor the shop details it was issued under.
+  Future<void> _share(ActivityEntry entry) async {
+    var full = entry;
+    if (entry.kind == 'SALE' && entry.postedToLedger) {
+      try {
+        full = ActivityEntry.fromSale(await widget.ledgerRepository.getSale(widget.accessToken, entry.id));
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Bill load nahi hua. ${loadErrorWords(e)}')),
+          );
+        }
+        return;
+      }
+    }
+    if (!mounted) return;
+    await exportReport(
+      context,
+      full.lines.isEmpty ? receiptReport(full, _profile) : invoiceReport(full, _profile),
+    );
+  }
+
   /// Voice V1 (D-057): push-to-talk with a live transcript. It only hears —
   /// after a transcript the way on is the manual form, empty, with the note
   /// that voice did not fill it.
@@ -433,6 +458,7 @@ class _AppShellState extends State<AppShell> {
         accessToken: widget.accessToken,
         activityStore: _activity,
         isOwner: _isOwner.value,
+        profile: _profile,
         onBack: _pop,
       ));
 
@@ -447,6 +473,8 @@ class _AppShellState extends State<AppShell> {
         ledgerRepository: widget.ledgerRepository,
         accessToken: widget.accessToken,
         onOpenSale: _openSale,
+        onShare: _share,
+        profile: _profile,
         onBack: _pop,
       ));
 
@@ -500,14 +528,20 @@ class _AppShellState extends State<AppShell> {
           onHelp: _showTutorial,
         ),
       ),
-      PartiesTab(
-        ledgerRepository: widget.ledgerRepository,
-        accessToken: widget.accessToken,
-        dataVersion: _dataVersion,
-        onSelectCustomer: _openCustomerLedger,
-        onSelectSupplier: _openPaymentOut,
-        onAddParty: (kind) => _openAddParty(kind: kind),
-        onAddNewSale: _addNewSale,
+      ValueListenableBuilder<bool>(
+        valueListenable: _isOwner,
+        builder: (context, isOwner, _) => PartiesTab(
+          isOwner: isOwner,
+          ledgerRepository: widget.ledgerRepository,
+          accessToken: widget.accessToken,
+          dataVersion: _dataVersion,
+          onSelectCustomer: _openCustomerLedger,
+          onSelectSupplier: _openPaymentOut,
+          onAddParty: (kind) => _openAddParty(kind: kind),
+          onAddNewSale: _addNewSale,
+          onScanBill: () => _push(_newSale(startWithScan: true)),
+          onChanged: _changed,
+        ),
       ),
       ValueListenableBuilder<bool>(
         valueListenable: _isOwner,
@@ -518,13 +552,16 @@ class _AppShellState extends State<AppShell> {
           dataVersion: _dataVersion,
           activityStore: _activity,
           onCreateBill: _createBill,
+          onScanBill: () => _push(_newSale(startWithScan: true)),
           onOpenSale: _openSale,
           onSaleReport: _openSaleReport,
+          onShare: _share,
         ),
       ),
       ValueListenableBuilder<bool>(
         valueListenable: _isOwner,
         builder: (context, isOwner, _) => ItemsScreen(
+          profile: _profile,
           ledgerRepository: widget.ledgerRepository,
           accessToken: widget.accessToken,
           dataVersion: _dataVersion,

@@ -257,8 +257,8 @@ class _AddCustomerScreenState extends State<AddCustomerScreen> {
       widget.onSaved();
     } on ApiException catch (e) {
       setState(() => _errorMessage = e.messageHi);
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessage = 'Server se baat nahi ho payi. ($e)');
+    } on ApiProtocolException {
+      setState(() => _errorMessage = 'Server se baat nahi ho payi.');
     } catch (e) {
       // A dropped connection, not a modelled error. Caught so Save
       // re-enables instead of the failure propagating out of this future.

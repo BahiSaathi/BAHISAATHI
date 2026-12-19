@@ -47,6 +47,7 @@ def _customer_out(customer: dict, *, with_balance: bool = True) -> s.CustomerOut
         credit_limit_paise=customer["credit_limit_paise"],
         balance_paise=customer["balance_paise"] if with_balance else None,
         created_at=customer["created_at"].isoformat(),
+        archived=customer["archived"],
     )
 
 
@@ -76,11 +77,37 @@ def create_customer(
 
 
 @router.get("/customers", response_model=list[s.CustomerOut])
-def list_customers(caller: Caller = Depends(current_caller)) -> list[s.CustomerOut]:
-    customers = ledger_service.list_customers(caller.session, tenant_id=caller.tenant_id)
+def list_customers(
+    include_archived: bool = Query(default=False),
+    caller: Caller = Depends(current_caller),
+) -> list[s.CustomerOut]:
+    customers = ledger_service.list_customers(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        # Only the owner can bring one back, so only the owner sees who was taken off.
+        include_archived=include_archived and caller.is_owner,
+    )
     # The all-customer dues list is the owner's (counter view, D-053): a helper can find a
     # customer by name, then sees that one customer's balance on `GET /customers/{id}`.
     return [_customer_out(c, with_balance=caller.is_owner) for c in customers]
+
+
+@router.post("/customers/archive", response_model=s.ArchivePartiesOut)
+def archive_customers(
+    payload: s.ArchivePartiesIn,
+    caller: Caller = Depends(require_owner_reauth_signed),
+) -> s.ArchivePartiesOut:
+    """D-072: off the list, or back on it. Owner, fresh PIN, this phone. Refused for a
+    customer whose hisaab is not zero; the khata itself is never touched."""
+    ledger_service.archive_customers(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        customer_ids=payload.ids,
+        archived=payload.archived,
+    )
+    return s.ArchivePartiesOut(ids=payload.ids, archived=payload.archived)
 
 
 @router.get("/customers/{customer_id}", response_model=s.CustomerOut)
@@ -116,6 +143,8 @@ def get_customer_ledger(
             reversed_by_name=e["reversed_by_name"],
             reversal_reason=e["reversal_reason"],
             reversible=e["reversible"],
+            open_paise=e["open_paise"],
+            settled=e["settled"],
         )
         for e in entries
     ]
@@ -338,15 +367,22 @@ def list_transactions(
 
 @router.get("/dashboard/briefing", response_model=s.BriefingOut)
 def dashboard_briefing(
-    day: str = Query(default="today", pattern="^(today|yesterday)$"),
+    day: str = Query(default="today", pattern="^(today|yesterday|week)$"),
     caller: Caller = Depends(require_owner),
 ) -> s.BriefingOut:
-    """The day's hisaab as one sentence to show and speak (Charan C). Owner only, like
-    the dashboard: shop totals and the dues list are the owner's (D-053)."""
-    business_date, label = ledger_service.briefing_day(day.upper())
-    briefing = ledger_service.daily_briefing(
-        caller.session, tenant_id=caller.tenant_id, business_date=business_date, label=label
-    )
+    """The day's hisaab (Charan C), or the last 7 days' in detail (D-076), as text to
+    show and speak. Owner only, like the dashboard: shop totals and the dues list are the
+    owner's (D-053)."""
+    if day == "week":
+        briefing = ledger_service.weekly_briefing(
+            caller.session, tenant_id=caller.tenant_id, week="WEEK"
+        )
+    else:
+        business_date, label = ledger_service.briefing_day(day.upper())
+        briefing = ledger_service.daily_briefing(
+            caller.session, tenant_id=caller.tenant_id, business_date=business_date,
+            label=label,
+        )
     return s.BriefingOut(
         business_date=briefing["business_date"],
         text=briefing["text"],

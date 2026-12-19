@@ -23,6 +23,7 @@ from bahisaathi.api.deps import (
     counter_scope,
     current_caller,
     get_settings_dep,
+    require_owner_reauth_signed,
     verify_request_assertion,
 )
 from bahisaathi.config import Settings
@@ -40,6 +41,7 @@ def _supplier_out(p: dict[str, Any], caller: Caller) -> s.SupplierOut:
         # Supplier dues are the owner's (counter view, D-053): a helper gets null.
         balance_paise=p["balance_paise"] if caller.is_owner else None,
         created_at=p["created_at"].isoformat(),
+        archived=p["archived"],
     )
 
 
@@ -102,11 +104,35 @@ def create_supplier(
 
 
 @router.get("/suppliers", response_model=list[s.SupplierOut])
-def list_suppliers(caller: Caller = Depends(current_caller)) -> list[s.SupplierOut]:
+def list_suppliers(
+    include_archived: bool = Query(default=False),
+    caller: Caller = Depends(current_caller),
+) -> list[s.SupplierOut]:
     return [
         _supplier_out(p, caller)
-        for p in purchasing.list_suppliers(caller.session, tenant_id=caller.tenant_id)
+        for p in purchasing.list_suppliers(
+            caller.session,
+            tenant_id=caller.tenant_id,
+            include_archived=include_archived and caller.is_owner,
+        )
     ]
+
+
+@router.post("/suppliers/archive", response_model=s.ArchivePartiesOut)
+def archive_suppliers(
+    payload: s.ArchivePartiesIn,
+    caller: Caller = Depends(require_owner_reauth_signed),
+) -> s.ArchivePartiesOut:
+    """D-072: the same as for customers -- owner, fresh PIN, nothing owed either way."""
+    purchasing.archive_suppliers(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        supplier_ids=payload.ids,
+        archived=payload.archived,
+    )
+    return s.ArchivePartiesOut(ids=payload.ids, archived=payload.archived)
 
 
 @router.get("/suppliers/{supplier_id}", response_model=s.SupplierOut)

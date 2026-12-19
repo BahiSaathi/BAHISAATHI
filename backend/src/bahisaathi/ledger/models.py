@@ -170,6 +170,9 @@ class Customer(Base):
     )
     # Duplicate-customer resolution, never deleted. Unused in this slice.
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))
+    # Taken off the list by the owner (0018, D-072); the khata stays. The only column the
+    # app role may UPDATE.
+    archived_at: Mapped[dt.datetime | None] = mapped_column(TZDateTime)
     created_at: Mapped[dt.datetime] = mapped_column(
         TZDateTime, nullable=False, server_default=text("now()")
     )

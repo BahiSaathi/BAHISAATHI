@@ -39,11 +39,13 @@ from bahisaathi.ledger.service import (
     _check_idempotency,
     _record_envelope,
     line_total_paise,
+    set_archived,
     shop_date,
 )
 from bahisaathi.purchasing.models import Purchase, PurchaseLine, Supplier, SupplierPayment
 
 __all__ = [
+    "archive_suppliers",
     "create_purchase",
     "create_supplier",
     "get_purchase",
@@ -131,6 +133,7 @@ def _supplier_dict(session: Session, supplier: Supplier) -> dict[str, Any]:
             session, tenant_id=supplier.tenant_id, supplier_id=supplier.id
         ),
         "created_at": supplier.created_at,
+        "archived": supplier.archived_at is not None,
     }
 
 
@@ -140,13 +143,47 @@ def get_supplier(
     return _supplier_dict(session, _require_supplier(session, tenant_id, supplier_id))
 
 
-def list_suppliers(session: Session, *, tenant_id: uuid.UUID) -> list[dict[str, Any]]:
+def list_suppliers(
+    session: Session, *, tenant_id: uuid.UUID, include_archived: bool = False
+) -> list[dict[str, Any]]:
+    """Suppliers with their dues. One taken off the list (D-072) is left out only while
+    nothing is owed either way, like `ledger.list_customers`."""
     suppliers = session.execute(
         select(Supplier)
         .where(Supplier.tenant_id == tenant_id)
         .order_by(Supplier.name_normalised)
     ).scalars()
-    return [_supplier_dict(session, s) for s in suppliers]
+    rows = [_supplier_dict(session, s) for s in suppliers]
+    if include_archived:
+        return rows
+    return [r for r in rows if not r["archived"] or r["balance_paise"] != 0]
+
+
+def archive_suppliers(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    actor_device_id: uuid.UUID | None,
+    supplier_ids: list[uuid.UUID],
+    archived: bool,
+) -> None:
+    suppliers = [
+        _require_supplier(session, tenant_id, sid) for sid in dict.fromkeys(supplier_ids)
+    ]
+    set_archived(
+        session,
+        parties=suppliers,
+        balances={
+            s.id: supplier_balance(session, tenant_id=tenant_id, supplier_id=s.id)
+            for s in suppliers
+        },
+        archived=archived,
+        action=AuditAction.SUPPLIER_ARCHIVED,
+        target_type="supplier",
+        actor_user_id=actor_user_id,
+        actor_device_id=actor_device_id,
+    )
 
 
 def create_supplier(

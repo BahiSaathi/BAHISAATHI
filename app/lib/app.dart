@@ -108,7 +108,7 @@ class _RootNavigatorState extends State<_RootNavigator> {
     if (!mounted) return;
     final wasInUse = _screen == _Screen.shell;
     if (reason == kOfflineLimitExceeded) {
-      // Offline too long: say exactly that, and go straight to OTP sign-in. The
+      // Offline too long: say exactly that, and go straight to sign-in. The
       // device key and local data were kept (F7.3).
       setState(() {
         _accessTokenForSignedIn = null;
@@ -118,7 +118,7 @@ class _RootNavigatorState extends State<_RootNavigator> {
         const SnackBar(
           duration: Duration(seconds: 8),
           content: Text(
-            'Aap kaafi din se offline the. Suraksha ke liye OTP se dobara sign in '
+            'Aap kaafi din se offline the. Suraksha ke liye dobara sign in '
             'karein — aapka hisaab server par surakshit hai.',
           ),
         ),
@@ -186,7 +186,7 @@ class _RootNavigatorState extends State<_RootNavigator> {
       builder: (dialog) => AlertDialog(
         title: const Text('Sign out karein?'),
         content: const Text(
-          'Dobara aane ke liye OTP lagega. Server par aapka hisaab surakshit rehta hai.',
+          'Dobara aane ke liye phir se sign in karna hoga. Server par aapka hisaab surakshit rehta hai.',
         ),
         actions: [
           TextButton(

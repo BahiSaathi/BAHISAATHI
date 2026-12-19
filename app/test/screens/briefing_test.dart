@@ -38,6 +38,7 @@ Future<List<String>> _pump(WidgetTester tester, {required bool isOwner, List<Str
   );
   final client = MockClient((r) async {
     asked?.add(r.url.path);
+    if (r.url.path == '/v1/dashboard/briefing') asked?.add(r.url.queryParameters['day']!);
     return switch (r.url.path) {
       '/v1/bootstrap' => _json({'shop': {'name': 'Gupta Kirana'}, 'users': [], 'devices': []}, 200),
       '/v1/customers' => _json([], 200),
@@ -96,6 +97,19 @@ void main() {
     await tester.tap(find.text('Theek hai'));
     await tester.pumpAndSettle();
     expect(find.text(_sentence), findsNothing);
+  });
+
+  testWidgets("with 'This week' chosen, the week's hisaab is asked for", (tester) async {
+    final asked = <String>[];
+    await _pump(tester, isOwner: true, asked: asked);
+    await tester.tap(find.text('This week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hisaab suniye'));
+    await tester.pumpAndSettle();
+
+    expect(asked, contains('week'));
+    expect(asked, isNot(contains('today')));
+    expect(find.text('Is hafte ka hisaab'), findsOneWidget);
   });
 
   testWidgets('a helper has no button and the briefing is never asked for', (tester) async {

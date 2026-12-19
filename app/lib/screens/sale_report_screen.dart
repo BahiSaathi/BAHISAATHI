@@ -2,12 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
 import '../core/business_date.dart';
+import '../core/business_profile_store.dart';
+import '../core/export/reports.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/export_sheet.dart';
 import '../widgets/ui_kit.dart';
-import 'daybook_screen.dart' show activityLabel, longDate;
+import 'daybook_screen.dart' show longDate;
 
 const _shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -16,9 +19,12 @@ String _shortDate(DateTime t) => '${t.day} ${_shortMonths[t.month - 1]}, ${t.yea
 /// One bill in a list, as the reference cards it: party, number, date, type
 /// chip, Total and Balance, then share / PDF / more.
 class BillCard extends StatelessWidget {
-  const BillCard({super.key, required this.entry, this.onOpen});
+  const BillCard({super.key, required this.entry, required this.onShare, this.onOpen});
 
   final ActivityEntry entry;
+
+  /// Shares, saves or prints it as a PDF (D-074).
+  final VoidCallback onShare;
 
   /// Opens the invoice. Null for bill types that have no invoice view.
   final VoidCallback? onOpen;
@@ -89,17 +95,12 @@ class BillCard extends StatelessWidget {
                   column('Total', '₹${formatPaiseAsRupees(e.amountPaise)}'),
                   column(
                     'Balance',
-                    // Sale: still due from the customer. Purchase (F4): still owed to the supplier.
-                    '₹${formatPaiseAsRupees(switch (e.kind) {
-                      'SALE' => e.balancePaise,
-                      'PURCHASE' when e.postedToLedger => e.amountPaise - e.paidOutPaise,
-                      _ => 0,
-                    })}',
+                    '₹${formatPaiseAsRupees(entryBalance(e))}',
                   ),
                   IconButton(
                     tooltip: 'Share',
                     icon: const Icon(Icons.share_outlined, color: BahiColors.muted),
-                    onPressed: () => showComingSoon(context, 'Bill share karna'),
+                    onPressed: onShare,
                   ),
                   if (onOpen != null)
                     Material(
@@ -121,7 +122,7 @@ class BillCard extends StatelessWidget {
                     tooltip: 'Aur',
                     onSelected: (action) {
                       if (action == 'open') onOpen?.call();
-                      if (action == 'share') showComingSoon(context, 'Bill share karna');
+                      if (action == 'share') onShare();
                     },
                     itemBuilder: (_) => [
                       if (onOpen != null) const PopupMenuItem(value: 'open', child: Text('Invoice dekhein')),
@@ -149,7 +150,9 @@ class SaleReportScreen extends StatefulWidget {
     required this.ledgerRepository,
     required this.accessToken,
     required this.onOpenSale,
+    required this.onShare,
     required this.onBack,
+    this.profile,
   });
 
   final LedgerRepository ledgerRepository;
@@ -157,6 +160,10 @@ class SaleReportScreen extends StatefulWidget {
 
   /// Opens the invoice for a sale with lines, by its txn id.
   final void Function(String txnId) onOpenSale;
+  final ValueChanged<ActivityEntry> onShare;
+
+  /// The shop's details, for the top of the PDF / Excel file.
+  final BusinessProfileStore? profile;
   final VoidCallback onBack;
 
   @override
@@ -200,6 +207,27 @@ class _SaleReportScreenState extends State<SaleReportScreen> {
     _reload();
   }
 
+  /// The file holds exactly what is on screen: the same search and date.
+  void _export(List<SaleRecord> sales, {required int? newestOnly, required bool excel}) {
+    if (sales.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Export karne ke liye koi sale nahi hai.')),
+      );
+      return;
+    }
+    exportReport(
+      context,
+      salesReport(
+        sales,
+        widget.profile,
+        date: _date == null ? null : formatBusinessDate(_date!),
+        search: _query.trim(),
+        newestOnly: newestOnly,
+      ),
+      excel: excel,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<SaleRecord>>(
@@ -216,22 +244,15 @@ class _SaleReportScreenState extends State<SaleReportScreen> {
         if (q.isEmpty || (s.customerName ?? 'cash sale').toLowerCase().contains(q)) s,
     ];
     final totalPaise = sales.fold(0, (sum, s) => sum + s.totalPaise);
+    final ready = snapshot.connectionState == ConnectionState.done && snapshot.hasData;
+    void export(bool excel) => _export(sales, newestOnly: loaded.length >= _reportLimit ? loaded.length : null, excel: excel);
 
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), tooltip: 'Back', onPressed: widget.onBack),
         title: const Text('Sale Report'),
         actions: [
-          IconButton(
-            tooltip: 'PDF',
-            icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD93025)),
-            onPressed: () => showComingSoon(context, 'PDF export'),
-          ),
-          IconButton(
-            tooltip: 'Excel',
-            icon: const Icon(Icons.table_chart_rounded, color: Color(0xFF1E7145)),
-            onPressed: () => showComingSoon(context, 'Excel export'),
-          ),
+          ExportButtons(onPdf: ready ? () => export(false) : null, onExcel: ready ? () => export(true) : null),
         ],
       ),
       body: ListView(
@@ -306,6 +327,7 @@ class _SaleReportScreenState extends State<SaleReportScreen> {
             for (final s in sales) ...[
               BillCard(
                 entry: ActivityEntry.fromSale(s),
+                onShare: () => widget.onShare(ActivityEntry.fromSale(s)),
                 onOpen: s.hasLines ? () => widget.onOpenSale(s.txnId) : null,
               ),
               const SizedBox(height: BahiSpacing.sm + 4),

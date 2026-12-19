@@ -329,6 +329,20 @@ class CustomerOut(Strict):
     # Null in a helper's customer list (counter view, D-053); always set for one customer.
     balance_paise: int | None
     created_at: str
+    # Taken off the list by the owner (D-072); only listed when asked for.
+    archived: bool = False
+
+
+class ArchivePartiesIn(Strict):
+    """D-072: take customers (or suppliers) off the list, or bring them back."""
+
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+    archived: bool
+
+
+class ArchivePartiesOut(Strict):
+    ids: list[uuid.UUID]
+    archived: bool
 
 
 class CustomerLedgerEntryOut(Strict):
@@ -348,6 +362,10 @@ class CustomerLedgerEntryOut(Strict):
     reversal_reason: str | None = None
     # The owner may still take this entry back (plain udhaar, payment, opening balance).
     reversible: bool = False
+    # What is still unsettled of this entry, signed like `amount_paise` (payments settle
+    # the oldest udhaar first). `settled`: nothing is left, so the app hides it (D-073).
+    open_paise: int = 0
+    settled: bool = False
 
 
 class ReverseEntriesIn(Strict):
@@ -636,6 +654,32 @@ class CreateProductIn(Strict):
     barcode: str | None = Field(default=None, max_length=64)
 
 
+class ReadItemsPdfIn(Strict):
+    """D-075: a PDF price/item list (base64, at most 5 MB) to read into rows."""
+
+    pdf_b64: str = Field(min_length=100, max_length=7_000_000)
+
+
+class ImportItemIn(Strict):
+    name: str = Field(min_length=1, max_length=120)
+    unit: str = Field(default="", max_length=16)
+    sale_price_paise: int
+    purchase_price_paise: int | None = None
+    opening_stock_qty: str | None = Field(default=None, max_length=24)
+
+
+class ImportItemsIn(Strict):
+    items: list[ImportItemIn] = Field(min_length=1, max_length=200)
+    occurred_at: dt.datetime
+    business_date: dt.date
+    idempotency_key: uuid.UUID
+
+
+class ImportItemsOut(Strict):
+    count: int
+    product_ids: list[uuid.UUID]
+
+
 class UpdateProductIn(Strict):
     """Only the fields present are changed; an explicit null clears an optional one."""
 
@@ -712,6 +756,7 @@ class SupplierOut(Strict):
     # helper: supplier dues are the owner's (counter view, D-053).
     balance_paise: int | None
     created_at: str
+    archived: bool = False
 
 
 class PurchaseLineIn(Strict):
@@ -862,7 +907,7 @@ class VoiceInterpretIn(Strict):
 class VoiceSpeakIn(Strict):
     """Voice V2: a reply to say aloud."""
 
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(min_length=1, max_length=2000)
     language: str = Field(default="hi-IN", pattern="^(hi-IN|en-IN)$")
 
 

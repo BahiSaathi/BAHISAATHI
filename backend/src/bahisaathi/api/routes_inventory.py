@@ -23,8 +23,11 @@ from bahisaathi.api.deps import (
     Caller,
     counter_scope,
     current_caller,
+    get_settings_dep,
+    require_owner,
     verify_request_assertion,
 )
+from bahisaathi.config import Settings
 from bahisaathi.core.errors import AppError, ErrorCode
 from bahisaathi.inventory import service as inventory
 from bahisaathi.tenancy.models import Role
@@ -96,6 +99,41 @@ def create_product(
         barcode=payload.barcode,
     )
     return _product_out(product, caller)
+
+
+@router.post("/products/import/read")
+def read_items_pdf(
+    payload: s.ReadItemsPdfIn,
+    caller: Caller = Depends(require_owner),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, Any]:
+    """D-075: a PDF item list -> rows for the owner to check. Read-only: nothing is saved
+    and the PDF is not kept."""
+    from bahisaathi.voice.interpret import read_items_pdf as read
+
+    return read(
+        caller.session, settings, tenant_id=caller.tenant_id, pdf_b64=payload.pdf_b64
+    )
+
+
+@router.post("/products/import", response_model=s.ImportItemsOut, status_code=201)
+def import_products(
+    payload: s.ImportItemsIn, caller: Caller = Depends(verify_request_assertion)
+) -> s.ImportItemsOut:
+    """D-075: the rows the owner checked and confirmed, all or none. Owner only: it sets
+    many prices at once (D-049)."""
+    _owner_only(caller)
+    ids = inventory.import_products(
+        caller.session,
+        tenant_id=caller.tenant_id,
+        actor_user_id=caller.user_id,
+        actor_device_id=caller.device_id,
+        items=[item.model_dump() for item in payload.items],
+        occurred_at=payload.occurred_at,
+        business_date=payload.business_date,
+        idempotency_key=payload.idempotency_key,
+    )
+    return s.ImportItemsOut(count=len(ids), product_ids=ids)
 
 
 @router.get("/products", response_model=list[s.ProductOut])

@@ -17,8 +17,12 @@ import '../widgets/pin_check.dart';
 /// away), so the balance and entry list shown here are never stale after a
 /// save — no manual refresh plumbing needed.
 ///
-/// F7.6 (D-064): the owner can take back wrong entries — "Chunein", tick
-/// one or more, read the read-back (what goes and what the balance becomes),
+/// D-073: udhaar that has been paid up, and the payments that paid it, drop out
+/// of sight by themselves (the server settles the oldest first); "Chukta entries
+/// dikhayein" shows them again.
+///
+/// F7.6 (D-064): the owner can take back wrong entries — ⋮ → "Galat entry
+/// hatayein", tick one or more, read the read-back (what goes and what the balance becomes),
 /// then the PIN. Nothing is deleted: the server adds a reversing entry for
 /// each. Taken-back entries and their reversals are hidden unless the owner
 /// turns on "Hatayi gayi entries dikhayein".
@@ -83,6 +87,9 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
 
   /// Show taken-back entries and their reversals too.
   bool _showHidden = false;
+
+  /// Show settled udhaar and the payments that settled it (D-073).
+  bool _showSettled = false;
   bool _busy = false;
 
   @override
@@ -230,9 +237,12 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                 : widget.customerName),
             actions: [
               if (canChoose && !_selecting)
-                TextButton(
-                  onPressed: () => setState(() => _selecting = true),
-                  child: const Text('Chunein'),
+                PopupMenuButton<String>(
+                  tooltip: 'Aur',
+                  onSelected: (_) => setState(() => _selecting = true),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'take-back', child: Text('Galat entry hatayein')),
+                  ],
                 ),
             ],
           ),
@@ -267,7 +277,7 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
       return Padding(
         padding: const EdgeInsets.all(BahiSpacing.lg),
         child: Text(
-          'Ledger load nahi hua.\n${snapshot.error}',
+          'Ledger load nahi hua.\n${loadErrorWords(snapshot.error)}',
           style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
         ),
       );
@@ -279,9 +289,11 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
     final color = zero ? Colors.black54 : (positive ? BahiColors.moneyIn : BahiColors.moneyOut);
     final label = zero ? 'Balance' : (positive ? 'Aapko milega' : 'Aapko dena hoga');
     final hiddenCount = data.entries.where((e) => e.hiddenByDefault).length;
+    final settledCount = data.entries.where((e) => e.settled).length;
     final shown = [
       for (final e in data.entries)
-        if (_showHidden || !e.hiddenByDefault) e,
+        // While choosing a wrong entry, a settled one can be the wrong one too.
+        if (e.hiddenByDefault ? _showHidden : (_showSettled || _selecting || !e.settled)) e,
     ];
 
     return Column(
@@ -365,6 +377,12 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
             ),
           )
         else ...[
+          if (settledCount > 0 && !_selecting)
+            SwitchListTile(
+              value: _showSettled,
+              onChanged: (v) => setState(() => _showSettled = v),
+              title: Text('Chukta entries dikhayein ($settledCount)'),
+            ),
           if (hiddenCount > 0 && !_selecting)
             SwitchListTile(
               value: _showHidden,
@@ -375,7 +393,7 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
             child: shown.isEmpty
                 ? Center(
                     child: Text(
-                      'Abhi koi entry nahi hai.',
+                      settledCount > 0 ? 'Hisaab barabar — koi udhaar baaki nahi.' : 'Abhi koi entry nahi hai.',
                       style: Theme.of(context).textTheme.bodyLarge,
                     ),
                   )
@@ -415,6 +433,13 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
       subtitle = (entry.note ?? '').trim();
       shownAt = formatResetTime(entry.occurredAt);
     }
+    // Part paid: what is left of it, as the server settled it (D-073).
+    final left = entry.partlySettled
+        ? '₹${formatPaiseAsRupees(entry.amountPaise.abs())} mein se '
+            '₹${formatPaiseAsRupees(entry.openPaise.abs())} ${entry.openPaise > 0 ? 'baaki' : 'advance'}'
+        : entry.settled
+            ? 'Chukta'
+            : null;
 
     return Card(
       child: ListTile(
@@ -435,6 +460,12 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (subtitle.isNotEmpty) Text(subtitle),
+                  if (left != null)
+                    Text(left,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: entry.settled ? BahiColors.muted : BahiColors.ink,
+                        )),
                   Text(shownAt, style: const TextStyle(fontSize: 13, color: BahiColors.muted)),
                 ],
               ),

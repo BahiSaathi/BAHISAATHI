@@ -3,11 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../core/amount_words.dart';
 import '../core/api_client.dart';
 import '../core/business_profile_store.dart';
-import '../core/voice/voice_io.dart' show shareText;
+import '../core/export/report.dart';
+import '../core/export/reports.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../core/recent_activity_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/export_sheet.dart';
 import '../widgets/ui_kit.dart';
 
 /// Invoice accent swatches — the app's own palette plus neutrals, never a
@@ -34,8 +36,9 @@ const _templateNames = {
 /// name, colour swatches, the paper itself (swipe or use the arrows to
 /// change template), and Share / Add New Sale underneath.
 ///
-/// Sharing, printing, a logo, payment QR and bank details have no backing
-/// implementation yet — each of those controls says so when tapped.
+/// Share and Print make a PDF of the bill (D-074) in the chosen colour. A logo,
+/// payment QR and bank details have no backing implementation yet — each of
+/// those controls says so when tapped, and none of them is in the PDF.
 class InvoicePreviewScreen extends StatefulWidget {
   const InvoicePreviewScreen({
     super.key,
@@ -89,7 +92,9 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
   /// The bill as plain text for WhatsApp / SMS (Android's own share sheet).
   String _invoiceText() {
     final e = widget.entry;
-    final shop = widget.profile.name.isEmpty ? 'BahiSaathi' : widget.profile.name;
+    // The shop as this bill was issued (F6), like the bill itself.
+    final name = e.business?.businessName ?? widget.profile.name;
+    final shop = name.isEmpty ? 'BahiSaathi' : name;
     final b = StringBuffer('*$shop*\n');
     if (e.invoiceNo != null) b.writeln('Bill: ${e.invoiceNo}');
     b.writeln('Date: ${e.businessDate}');
@@ -105,6 +110,8 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
     b.write('\nDhanyavaad! — BahiSaathi');
     return b.toString();
   }
+
+  Report _report() => invoiceReport(widget.entry, widget.profile, accent: _accent.toARGB32());
 
   @override
   Widget build(BuildContext context) {
@@ -219,7 +226,7 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
                     size: 64,
                     color: Colors.white,
                     background: BahiColors.ink,
-                    onPressed: () => showComingSoon(context, 'Bluetooth printing'),
+                    onPressed: () => printReportNow(context, _report()),
                   ),
                 ),
               ],
@@ -234,7 +241,7 @@ class _InvoicePreviewScreenState extends State<InvoicePreviewScreen> {
                     label: 'Share invoice',
                     icon: Icons.ios_share_rounded,
                     expand: true,
-                    onPressed: () => shareText(_invoiceText()),
+                    onPressed: () => exportReport(context, _report(), text: _invoiceText()),
                   ),
                 ),
                 const SizedBox(width: BahiSpacing.md),

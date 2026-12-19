@@ -20,6 +20,14 @@ from bahisaathi.voice.rules import understand, understand_form
         ("kal ka hisaab batao", "YESTERDAY"),
         ("kal ki sale kitni thi", "YESTERDAY"),
         ("आज का हिसाब बताओ", "TODAY"),
+        ("is hafte ka hisaab batao", "WEEK"),
+        ("pure week ka detailed hisaab batao", "WEEK"),
+        ("इस हफ्ते का हिसाब बताओ", "WEEK"),
+        ("पूरे हफ़्ते का हिसाब बताओ", "WEEK"),
+        ("pichhle saat din ki bikri", "WEEK"),
+        ("पिछले सात दिन का हिसाब", "WEEK"),
+        ("pichhle hafte ka hisaab batao", "LAST_WEEK"),
+        ("पिछले हफ्ते की बिक्री बताओ", "LAST_WEEK"),
     ],
 )
 def test_the_days_hisaab(said: str, day: str) -> None:

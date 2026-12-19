@@ -89,7 +89,8 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       setState(() => _error = switch (e.details['reason']) {
             'login_taken' => 'Yeh Login ID pehle se liya hua hai. Doosra chuniye ya Sign in karein.',
-            _ => _demoSignUp ? e.messageHi : 'Login ID ya PIN galat hai. ${e.messageHi}',
+            // One plain line; a lock-out or anything else is said as the server says it.
+            _ => !_demoSignUp && e.code == 'PIN_INVALID' ? 'Login ID ya PIN galat hai.' : e.messageHi,
           });
     } catch (_) {
       if (mounted) setState(() => _error = 'Server se baat nahi ho payi.');

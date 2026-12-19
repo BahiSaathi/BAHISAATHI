@@ -549,8 +549,8 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
             : e.messageHi,
         e.messageEn,
       );
-    } on ApiProtocolException catch (e) {
-      throw _SaveError('Server se baat nahi ho payi.', '$e');
+    } on ApiProtocolException {
+      throw const _SaveError('Server se baat nahi ho payi.', null);
     } on PendingMoneyWriteRecovered<SaleRecord> catch (e) {
       return ActivityEntry.fromSale(e.result);
     } on PendingMoneyWriteBlocked catch (e) {
@@ -558,11 +558,11 @@ class _NewSaleScreenState extends State<NewSaleScreen> {
         e.messageHi,
         'A pending money write could not be safely replayed.',
       );
-    } catch (e) {
-      throw _SaveError(
+    } catch (_) {
+      throw const _SaveError(
         'Network se baat nahi ho payi. Dobara Save dabayein — agar bill save ho chuka hai '
             'to dobara nahi banega.',
-        '$e',
+        null,
       );
     }
 

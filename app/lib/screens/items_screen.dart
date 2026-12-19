@@ -2,13 +2,17 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
+import '../core/business_profile_store.dart';
+import '../core/export/reports.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
 import '../core/quantity.dart';
 import '../theme/app_theme.dart';
 import '../widgets/barcode_scanner.dart';
+import '../widgets/export_sheet.dart';
 import '../widgets/ui_kit.dart';
 import 'item_form_screen.dart';
+import 'items_import_screen.dart';
 
 /// "10.5 kg" for an item's stock (or any quantity in its unit).
 String stockLabel(ProductRecord p, [String? qty]) {
@@ -30,7 +34,11 @@ class ItemsScreen extends StatefulWidget {
     required this.dataVersion,
     required this.isOwner,
     required this.onDataChanged,
+    this.profile,
   });
+
+  /// The shop's details, for the top of the PDF / Excel file.
+  final BusinessProfileStore? profile;
 
   final LedgerRepository ledgerRepository;
   final String accessToken;
@@ -111,6 +119,49 @@ class _ItemsScreenState extends State<ItemsScreen> {
     if (changed == true) widget.onDataChanged();
   }
 
+  List<ProductRecord> _matching(List<ProductRecord> all) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return all;
+    return all.where((i) => i.name.toLowerCase().contains(q) || i.barcode == _query.trim()).toList();
+  }
+
+  /// The items on screen, search included.
+  Future<void> _export({required bool excel}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final List<ProductRecord> items;
+    try {
+      items = _matching(await _items);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Items load nahi hue. ${loadErrorWords(e)}')));
+      return;
+    }
+    if (!mounted) return;
+    if (items.isEmpty) {
+      messenger.showSnackBar(const SnackBar(content: Text('Export karne ke liye koi item nahi hai.')));
+      return;
+    }
+    await exportReport(
+      context,
+      itemsReport(items, widget.profile, isOwner: widget.isOwner, search: _query.trim()),
+      excel: excel,
+    );
+  }
+
+  /// Items from a PDF list (D-075).
+  Future<void> _import() async {
+    final added = await Navigator.of(context).push<int>(MaterialPageRoute(
+      builder: (route) => ItemsImportScreen(
+        ledgerRepository: widget.ledgerRepository,
+        accessToken: widget.accessToken,
+        onSaved: (count) => Navigator.pop(route, count),
+        onBack: () => Navigator.pop(route),
+      ),
+    ));
+    if (added == null || !mounted) return;
+    widget.onDataChanged();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$added items jud gaye.')));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -125,13 +176,14 @@ class _ItemsScreenState extends State<ItemsScreen> {
                   const Expanded(
                     child: Text('Items', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700)),
                   ),
-                  BahiPill(
-                    label: 'Import',
-                    icon: Icons.cloud_upload_outlined,
-                    dense: true,
-                    onPressed: () => showComingSoon(context, 'Items import karna'),
-                  ),
-                  _ExportButtons(onTap: (what) => showComingSoon(context, '$what export')),
+                  if (widget.isOwner)
+                    BahiPill(
+                      label: 'Import',
+                      icon: Icons.cloud_upload_outlined,
+                      dense: true,
+                      onPressed: _import,
+                    ),
+                  ExportButtons(onPdf: () => _export(excel: false), onExcel: () => _export(excel: true)),
                 ],
               ),
             ),
@@ -160,10 +212,7 @@ class _ItemsScreenState extends State<ItemsScreen> {
                     );
                   }
                   final all = snapshot.data!;
-                  final q = _query.trim().toLowerCase();
-                  final items = q.isEmpty
-                      ? all
-                      : all.where((i) => i.name.toLowerCase().contains(q) || i.barcode == _query.trim()).toList();
+                  final items = _matching(all);
                   if (all.isEmpty) return const _EmptyItems();
                   return RefreshIndicator(
                     onRefresh: () async => _reload(),
@@ -192,31 +241,6 @@ class _ItemsScreenState extends State<ItemsScreen> {
         pillLabel: 'Add New Item',
         onPill: () => _openForm(),
       ),
-    );
-  }
-}
-
-/// The PDF and Excel export icons from the reference headers.
-class _ExportButtons extends StatelessWidget {
-  const _ExportButtons({required this.onTap});
-  final ValueChanged<String> onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          tooltip: 'PDF',
-          icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD93025)),
-          onPressed: () => onTap('PDF'),
-        ),
-        IconButton(
-          tooltip: 'Excel',
-          icon: const Icon(Icons.table_chart_rounded, color: Color(0xFF1E7145)),
-          onPressed: () => onTap('Excel'),
-        ),
-      ],
     );
   }
 }

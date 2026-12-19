@@ -196,6 +196,7 @@ void main() {
         find.textContaining('Network se baat nahi ho payi'),
         findsOneWidget,
       );
+      expect(find.textContaining('ClientException'), findsNothing);
 
       // Save must be usable again for the retry to even be possible.
       final retryButton = tester.widget<ElevatedButton>(

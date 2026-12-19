@@ -1,5 +1,5 @@
 // F7.6 (D-064): the owner takes back wrong khata entries from the customer's
-// ledger. Chunein → tick → read-back (what goes, what the balance becomes) →
+// ledger. ⋮ → Galat entry hatayein → tick → read-back (what goes, what the balance becomes) →
 // PIN → one signed call, retried exactly once after the PIN with the same key.
 // Taken-back entries are hidden unless the owner asks to see them. A helper has
 // no way in. MockClient + in-memory storage only (CLAUDE.md rule 10).
@@ -141,6 +141,15 @@ Future<void> _open(WidgetTester tester, _Shop shop, {bool isOwner = true, VoidCa
   await tester.pumpAndSettle();
 }
 
+/// Taking back a wrong entry sits behind ⋮ since "Chunein" moved to Parties (D-072).
+Future<void> _chooseWrongEntries(WidgetTester tester) async {
+  expect(find.text('Chunein'), findsNothing);
+  await tester.tap(find.byTooltip('Aur'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Galat entry hatayein'));
+  await tester.pumpAndSettle();
+}
+
 Finder _checkboxIn(String title) =>
     find.descendant(of: find.widgetWithText(ListTile, title), matching: find.byType(Checkbox));
 
@@ -151,8 +160,7 @@ void main() {
     var changed = 0;
     await _open(tester, shop, onChanged: () => changed++);
 
-    await tester.tap(find.text('Chunein'));
-    await tester.pumpAndSettle();
+    await _chooseWrongEntries(tester);
     // The itemised bill has a checkbox that cannot be ticked.
     final billBox = tester.widget<Checkbox>(
         find.descendant(of: find.widgetWithText(ListTile, 'Bill A-1'), matching: find.byType(Checkbox)));
@@ -223,8 +231,7 @@ void main() {
     final shop = _Shop();
     var changed = 0;
     await _open(tester, shop, onChanged: () => changed++);
-    await tester.tap(find.text('Chunein'));
-    await tester.pumpAndSettle();
+    await _chooseWrongEntries(tester);
     await tester.tap(_checkboxIn('chawal udhaar'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hatayein (1)'));
@@ -239,8 +246,7 @@ void main() {
   testWidgets('a cancelled PIN takes nothing back and is not retried', (tester) async {
     final shop = _Shop();
     await _open(tester, shop);
-    await tester.tap(find.text('Chunein'));
-    await tester.pumpAndSettle();
+    await _chooseWrongEntries(tester);
     await tester.tap(_checkboxIn('chawal udhaar'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Hatayein (1)'));
@@ -256,7 +262,7 @@ void main() {
   testWidgets('a helper has no way to take entries back', (tester) async {
     final shop = _Shop();
     await _open(tester, shop, isOwner: false);
-    expect(find.text('Chunein'), findsNothing);
+    expect(find.byTooltip('Aur'), findsNothing);
     expect(shop.ledgerReads, 0, reason: 'the history is not even requested');
   });
 

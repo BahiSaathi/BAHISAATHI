@@ -5,12 +5,14 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/ledger_repository.dart';
 import '../core/money.dart';
+import '../core/voice/tap_recording.dart';
 import '../core/voice/voice_controller.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../core/voice/voice_io.dart'
     show browserListenStart, browserListenStop, playAudioB64, shareText, stopAudio, waitUntilSilent;
 import '../theme/app_theme.dart';
+import '../widgets/tap_recording_bar.dart';
 import '../widgets/voice_command_panel.dart';
 
 /// One bubble in the BahiSaathi chat.
@@ -58,7 +60,8 @@ bool? handsFreeCommand(String text, {required bool handsFreeOn}) {
 }
 
 /// Voice V2: a two-way conversation with BahiSaathi, like a chat — every message
-/// stays on screen; replies are also spoken. The mic is push-to-talk; typing works too.
+/// stays on screen; replies are also spoken. One tap starts the mic, with pause and
+/// stop beside it (D-071); typing works too.
 ///
 /// "Baat-cheet mode" (hands-free, D-062): after each reply has finished playing,
 /// the mic opens by itself for 8 seconds; speaking is enough, and silence sends.
@@ -102,7 +105,12 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
 
   List<ChatMessage> get _messages => widget.conversation.messages.cast<ChatMessage>();
 
-  /// The transcript of the current press has been sent (one send per recording).
+  /// Tap-to-talk with pause and stop; hands-free listening does not go through it.
+  late final TapRecording _tap = TapRecording(_voice, onText: (text) {
+    if (mounted) _send(text);
+  });
+
+  /// The transcript of the current hands-free turn has been sent (one send each).
   bool _handled = false;
 
   // Web build: the browser's own speech recognition instead of the streamed mic.
@@ -125,15 +133,18 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
   /// Follow-up windows in a row that heard noise but no words.
   int _emptyTurns = 0;
 
-  /// The mic button is held down (phone push-to-talk).
-  bool _pressing = false;
-
   static const _window = Duration(seconds: 8);
 
   late final AppLifecycleListener _lifecycle = AppLifecycleListener(
-    onHide: () => _setHandsFree(false),
-    onPause: () => _setHandsFree(false),
+    onHide: _leaving,
+    onPause: _leaving,
   );
+
+  /// The app is no longer on screen: the mic must not stay on.
+  void _leaving() {
+    _setHandsFree(false);
+    _tap.cancel();
+  }
 
   /// [announce]: say so when it is turned off (a tap or a spoken "band karo"),
   /// but not when the app is merely leaving the screen.
@@ -149,7 +160,7 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       _bot('Baat-cheet mode on hai. Kripya boliye, kya karna hai?');
     } else {
       _stopAutoListening();
-      if (announce) _bot('Baat-cheet mode band. Ab bolne ke liye mic dabaiye.', listenAfter: false);
+      if (announce) _bot('Baat-cheet mode band. Bolne ke liye mic par tap kijiye.', listenAfter: false);
     }
   }
 
@@ -208,64 +219,32 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
     await _voice.listenHandsFree(languageCode: _language, window: _window);
   }
 
-  /// Phone: press and hold. Browser: tap to start, it stops by itself when the
-  /// speaker pauses (or tap again to stop now).
-  Future<void> _micDown() async {
+  /// One tap on the mic: start recording. While hands-free is already hearing
+  /// someone, the tap sends that now.
+  Future<void> _micTap() async {
     stopAudio(); // the shopkeeper talks over the reply
     _sayGen++; // a reply still on its way must not open the mic afterwards
-    if (mounted && _asleep) setState(() => _asleep = false);
-    if (kIsWeb) {
-      if (_webAuto && _webListening) {
-        browserListenStop(); // hands-free already listening: this tap sends now
-        return;
-      }
-      if (_webListening) {
-        browserListenStop();
-        return;
-      }
-      if (_thinking) return;
-      setState(() {
-        _webListening = true;
-        _webPartial = '';
-      });
-      browserListenStart(
-        _language,
-        onPartial: (p) {
-          if (mounted) setState(() => _webPartial = p);
-        },
-        onDone: (text, error) {
-          if (!mounted) return;
-          setState(() {
-            _webListening = false;
-            _webPartial = '';
-          });
-          if (error != null) {
-            _bot(error, speak: false);
-          } else if (text.isNotEmpty) {
-            _send(text);
-          }
-        },
-      );
+    if (_asleep) setState(() => _asleep = false);
+    if (_webListening) {
+      browserListenStop();
       return;
     }
     if (_thinking) return;
-    _pressing = true;
-    // A press while hands-free is armed takes over as an ordinary press.
+    // A tap while hands-free is only armed takes over as an ordinary recording.
     if (_voice.phase == VoicePhase.armed) await _voice.cancel();
-    if (!_pressing) return; // let go while the armed mic was being turned off
-    await _voice.press(languageCode: _language);
-  }
-
-  void _micUp() {
-    if (kIsWeb || !_pressing) return;
-    _pressing = false;
-    _voice.release();
+    if (!mounted) return;
+    if (_voice.busy) {
+      await _voice.release();
+      return;
+    }
+    await _tap.start(languageCode: _language);
   }
 
   @override
   void initState() {
     super.initState();
     _voice.addListener(_onVoice);
+    _tap.addListener(_onTap);
     _lifecycle; // created now, so leaving the app turns Baat-cheet mode off
     if (_messages.isEmpty) {
       _messages.add(ChatMessage.bot(
@@ -281,26 +260,35 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
     _lifecycle.dispose();
     _webWindow?.cancel();
     _voice.removeListener(_onVoice);
+    _tap.removeListener(_onTap);
+    _tap.dispose();
     _voice.dispose();
     _scroll.dispose();
     _input.dispose();
     super.dispose();
   }
 
-  void _onVoice() {
+  void _onTap() {
     if (!mounted) return;
+    setState(() {});
+    _toBottom();
+  }
+
+  /// Hands-free turns only; a tapped recording is [_tap]'s.
+  void _onVoice() {
+    if (!mounted || !_voice.handsFree) return;
     if (_voice.phase != VoicePhase.done) _handled = false;
     if (_voice.phase == VoicePhase.done && !_handled) {
       final heard = _voice.transcript.trim();
       if (heard.isNotEmpty && !_thinking) {
         _handled = true;
         _emptyTurns = 0;
-        _send(heard, handsFree: _voice.handsFree);
+        _send(heard, handsFree: true);
         return;
       }
       // Noise opened the stream but no words came: listen once more, then sleep
       // (a noisy shop must not keep a paid stream opening forever).
-      if (heard.isEmpty && _voice.handsFree && _handsFree) {
+      if (heard.isEmpty && _handsFree) {
         _handled = true;
         if (++_emptyTurns < 2) {
           _listenAgain();
@@ -311,7 +299,7 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
       }
     }
     if (_voice.phase == VoicePhase.idle && _voice.armedTimedOut && _handsFree) _asleep = true;
-    if (_voice.phase == VoicePhase.error && _voice.handsFree && _handsFree) _asleep = true;
+    if (_voice.phase == VoicePhase.error && _handsFree) _asleep = true;
     setState(() {});
     _toBottom();
   }
@@ -475,7 +463,9 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
     final busyMic = _voice.phase == VoicePhase.requestingTicket ||
         _voice.phase == VoicePhase.requestingPermission ||
         _voice.phase == VoicePhase.finishing;
-    final live = _webListening
+    final live = _tap.active
+        ? _tap.text
+        : _webListening
         ? _webPartial
         : (listening || _voice.phase == VoicePhase.finishing) ? _voice.partial : '';
     return Scaffold(
@@ -490,7 +480,7 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
         ]),
         actions: [
           IconButton(
-            tooltip: _handsFree ? 'Baat-cheet mode band karein' : 'Baat-cheet mode (bina dabaye bolein)',
+            tooltip: _handsFree ? 'Baat-cheet mode band karein' : 'Baat-cheet mode (bina tap kiye bolein)',
             isSelected: _handsFree,
             onPressed: () => _setHandsFree(!_handsFree, announce: true),
             icon: const Icon(Icons.hearing_disabled_rounded),
@@ -624,12 +614,11 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
   }
 
   String _status({required bool listening}) {
-    final auto = _webAuto || _voice.handsFree;
     if (_voice.phase == VoicePhase.armed || (_webAuto && _webListening && _webPartial.isEmpty)) {
       return 'Boliye, sun raha hun…';
     }
-    if (listening) return auto ? 'Sun raha hun… rukte hi bhej dunga' : 'Sun raha hun… chhodte hi bhej dunga';
-    if (_handsFree && _asleep) return 'So gaya — bolne ke liye mic dabaiye';
+    if (listening) return 'Sun raha hun… rukte hi bhej dunga';
+    if (_handsFree && _asleep) return 'So gaya — bolne ke liye mic par tap kijiye';
     return 'Ek second…';
   }
 
@@ -643,7 +632,15 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
           border: Border(top: BorderSide(color: BahiColors.cardBorder)),
         ),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (listening || busyMic || (_handsFree && _asleep))
+          if (_tap.active)
+            TapRecordingBar(recording: _tap)
+          else ...[
+          if (_tap.notice != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(_tap.notice!, style: const TextStyle(color: BahiColors.moneyOut)),
+            )
+          else if (listening || busyMic || (_handsFree && _asleep))
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
@@ -659,7 +656,7 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => _sendTyped(),
                 decoration: InputDecoration(
-                  hintText: kIsWeb ? 'Likhiye ya mic dabakar boliye' : 'Likhiye ya mic dabaye rakhkar boliye',
+                  hintText: 'Likhiye ya mic par tap karein',
                   filled: true,
                   fillColor: BahiColors.canvas,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -669,10 +666,12 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            Listener(
-              onPointerDown: (_) => _micDown(),
-              onPointerUp: (_) => _micUp(),
-              onPointerCancel: (_) => _micUp(),
+            Semantics(
+              button: true,
+              label: 'Bolne ke liye mic chalu karein',
+              child: GestureDetector(
+              key: const ValueKey('chat-mic'),
+              onTap: _micTap,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 width: listening ? 64 : 56,
@@ -686,8 +685,10 @@ class _VoiceChatScreenState extends State<VoiceChatScreen> {
                 ),
                 child: Icon(listening ? Icons.graphic_eq_rounded : Icons.mic_rounded, color: Colors.white, size: 28),
               ),
+              ),
             ),
           ]),
+          ],
         ]),
       ),
     );

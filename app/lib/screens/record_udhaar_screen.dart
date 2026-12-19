@@ -197,9 +197,9 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
       widget.onSaved();
     } on PendingMoneyWriteBlocked catch (e) {
       setState(() => _errorMessageHi = e.messageHi);
-    } on ApiProtocolException catch (e) {
-      setState(() => _errorMessageHi = 'Server se baat nahi ho payi. ($e)');
-    } catch (e) {
+    } on ApiProtocolException {
+      setState(() => _errorMessageHi = 'Server se baat nahi ho payi.');
+    } catch (_) {
       // A transport-level failure — a timeout or a dropped connection on
       // patchy mobile data — is the exact case the frozen idempotency key
       // exists for: the write may already have committed server-side with
@@ -211,7 +211,6 @@ class _RecordUdhaarScreenState extends State<RecordUdhaarScreen> {
         _errorMessageHi =
             'Network se baat nahi ho payi. Dobara Save dabayein — '
             'yahi entry phir se jayegi, do baar nahi likhegi.';
-        _errorMessageEn = '$e';
       });
     } finally {
       if (mounted) setState(() => _submitting = false);

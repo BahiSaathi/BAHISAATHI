@@ -153,7 +153,7 @@ void main() {
     for (var i = 0; i < 5; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.byTooltip('Baat-cheet mode (bina dabaye bolein)'), findsOneWidget, reason: 'mode is off');
+    expect(find.byTooltip('Baat-cheet mode (bina tap kiye bolein)'), findsOneWidget, reason: 'mode is off');
     expect(find.textContaining('Baat-cheet mode band'), findsOneWidget);
     expect(paths, isNot(contains('/v1/voice/interpret')));
 
@@ -207,7 +207,7 @@ void main() {
     ));
 
     // Baat-cheet mode on: the greeting is "spoken", then the mic arms itself.
-    await tester.tap(find.byTooltip('Baat-cheet mode (bina dabaye bolein)'));
+    await tester.tap(find.byTooltip('Baat-cheet mode (bina tap kiye bolein)'));
     for (var i = 0; i < 10 && rig.controller.phase != VoicePhase.armed; i++) {
       await tester.pump(const Duration(milliseconds: 200));
     }
@@ -248,5 +248,95 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
     expect(rig.recorder.recording, isFalse);
+  });
+
+  testWidgets('one tap on the mic records without holding; stop sends', (tester) async {
+    final said = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/v1/voice/interpret') {
+        said.add((jsonDecode(request.body) as Map)['transcript'] as String);
+        return _json({'kind': 'chat', 'intent': 'CHAT', 'say': 'Theek hai.', 'reply': null, 'action': null, 'pending': null}, 200);
+      }
+      return _json({
+        'error': {'code': 'VALIDATION_FAILED', 'message_en': 'x', 'message_hi': 'x', 'details': {}}
+      }, 422);
+    });
+    final rig = VoiceRig();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('bahisaathi/mic_permission'),
+      (call) async => true,
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: buildBahiTheme(),
+      home: VoiceChatScreen(
+        controller: rig.controller,
+        ledgerRepository: LedgerRepository(
+          apiClient: BahiApiClient(client: client, baseUrl: 'http://test'),
+          secureStorage: SecureStorage(store: FakeKeyValueStore()),
+        ),
+        accessToken: 'tok',
+        conversation: VoiceConversation(),
+        onClose: () {},
+        onSaved: () {},
+        onNavigate: (_) {},
+      ),
+    ));
+
+    await tester.tap(find.byKey(const ValueKey('chat-mic')));
+    await tester.pump();
+    await tester.pump();
+    rig.socket.server({'type': 'ready', 'stream_id': 's1', 'max_ms': 60000, 'sample_rate_hz': 16000});
+    await tester.pump();
+    await tester.pump();
+    expect(rig.recorder.recording, isTrue, reason: 'on after the finger has left the button');
+    expect(find.byTooltip('Pause karein'), findsOneWidget);
+    expect(find.byTooltip('Radd karein'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Rokein aur bhejein'));
+    await tester.pump();
+    rig.socket.server({'type': 'final', 'text': 'Ramesh ka balance', 'language': 'hi-IN'});
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(said, ['Ramesh ka balance']);
+    expect(find.byKey(const ValueKey('chat-mic')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('the mic turns off when the app leaves the screen mid-recording', (tester) async {
+    final rig = VoiceRig();
+    await tester.pumpWidget(MaterialApp(
+      theme: buildBahiTheme(),
+      home: VoiceChatScreen(
+        controller: rig.controller,
+        ledgerRepository: LedgerRepository(
+          apiClient: BahiApiClient(client: MockClient((_) async => _json({}, 500)), baseUrl: 'http://test'),
+          secureStorage: SecureStorage(store: FakeKeyValueStore()),
+        ),
+        accessToken: 'tok',
+        conversation: VoiceConversation(),
+        onClose: () {},
+        onSaved: () {},
+        onNavigate: (_) {},
+      ),
+    ));
+    await tester.tap(find.byKey(const ValueKey('chat-mic')));
+    await tester.pump();
+    await tester.pump();
+    rig.socket.server({'type': 'ready', 'stream_id': 's1', 'max_ms': 60000, 'sample_rate_hz': 16000});
+    await tester.pump();
+    await tester.pump();
+    expect(rig.recorder.recording, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    expect(rig.recorder.recording, isFalse);
+    expect(rig.socket.sent, contains(containsPair('type', 'cancel')));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
   });
 }

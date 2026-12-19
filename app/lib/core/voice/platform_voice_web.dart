@@ -28,7 +28,7 @@ String _errorText(String code) => switch (code) {
       'not-allowed' || 'service-not-allowed' =>
         'Mic ki permission nahi mili. Address bar mein mic icon par click karke "Allow" kijiye.',
       'audio-capture' => 'Mic nahi mila. Laptop/headset ka mic jodiye aur dobara try kijiye.',
-      'no-speech' => 'Kuch suna nahi. Mic dabakar thoda zor se boliye.',
+      'no-speech' => 'Kuch suna nahi. Mic par tap karke thoda zor se boliye.',
       'network' => 'Browser ki awaaz-pehchaan ke liye internet chahiye.',
       'language-not-supported' => 'Is browser mein yeh bhasha nahi hai — Chrome use kijiye.',
       _ => 'Mic ruk gaya ($code). Dobara try kijiye.',
@@ -45,7 +45,8 @@ void _finish([String? error]) {
 
 /// Start listening once. It stops by itself ~1.5 s after the speaker pauses (or
 /// when [browserListenStop] is called) and then calls [onDone] with the text, or
-/// with an error message the screen should show.
+/// with an error message the screen should show. With [autoStop] false a pause in
+/// speaking does not end it.
 ///
 /// "Hindi / Hinglish" (hi-IN) hears Indian names and Hindi words correctly and gives
 /// Devanagari; "English" (en-IN) gives Roman script.
@@ -53,6 +54,7 @@ void browserListenStart(
   String language, {
   required void Function(String partial) onPartial,
   required void Function(String text, String? error) onDone,
+  bool autoStop = true,
 }) {
   final ctor = _recognitionCtor;
   if (ctor == null) {
@@ -91,7 +93,9 @@ void browserListenStart(
     _interim = inter;
     onPartial('$fin $inter'.replaceAll(RegExp(r'\s+'), ' ').trim());
     // The speaker paused: stop shortly after, so they need not press again.
+    // Tap-to-talk (D-071) keeps listening until the user pauses or stops.
     _silence?.cancel();
+    if (!autoStop) return;
     _silence = Timer(const Duration(milliseconds: 1500), () {
       try {
         r.callMethod('stop'.toJS);
@@ -145,7 +149,7 @@ void _doneSpeaking() {
 }
 
 /// Waits until the reply has finished, so hands-free listening never hears it.
-Future<void> waitUntilSilent({Duration timeout = const Duration(seconds: 30)}) async {
+Future<void> waitUntilSilent({Duration timeout = const Duration(minutes: 3)}) async {
   final c = _speaking;
   if (c == null) return;
   try {

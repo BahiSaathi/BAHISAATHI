@@ -141,6 +141,7 @@ void main() {
         find.textContaining('Network se baat nahi ho payi'),
         findsOneWidget,
       );
+      expect(find.textContaining('ClientException'), findsNothing);
 
       await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
       await tester.pumpAndSettle();

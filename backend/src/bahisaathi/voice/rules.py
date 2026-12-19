@@ -386,6 +386,14 @@ def understand(transcript: str) -> dict[str, Any]:
     if re.search(r"\b(balance|baaki|baki|bakaya|kitna dena|kitna lena|kitne paise)\b", t):
         return done("ASK_BALANCE", "Ji, abhi dekhta hun.",
                     customer_name=_name_before(t, "ka|ki|ke|ko|pe|par"))
+    week = re.search(
+        r"\b(hafte|hafta|haphte|haphta|week|vik|saptah|"
+        r"(?:7|sat|saat|seven) (?:din|dinon|days))\b", t)
+    if week and re.search(r"\b(bikri|sale|sales|becha|kamai|hisaab|hisab)\b", t):
+        last = re.search(r"\b(pichh?a?l[ea]|last)\b", t)
+        return done("ASK_SALES_TODAY", "Ji, hisaab dekhta hun.",
+                    # "pichhle 7 din" are the days up to today: this week.
+                    day="LAST_WEEK" if last and " " not in week.group(1) else "WEEK")
     if re.search(r"\b(aaj|today|kal|yesterday)\b.*"
                  r"\b(bikri|sale|sales|becha|kamai|hisaab|hisab)\b", t):
         yesterday = re.search(r"\b(kal|yesterday)\b", t) is not None

@@ -35,8 +35,13 @@ class BillsTab extends StatefulWidget {
     required this.onCreateBill,
     required this.onOpenSale,
     required this.onSaleReport,
+    required this.onShare,
     this.isOwner = true,
+    this.onScanBill,
   });
+
+  /// Reads a photographed bill into New Sale, as on Home.
+  final VoidCallback? onScanBill;
 
   /// A helper sees their own entries of today, without the shop's sales total
   /// or the Sale Report (counter view, D-053).
@@ -51,6 +56,9 @@ class BillsTab extends StatefulWidget {
   final VoidCallback onCreateBill;
   final void Function(String txnId) onOpenSale;
   final VoidCallback onSaleReport;
+
+  /// Shares, saves or prints one entry as a PDF (D-074).
+  final ValueChanged<ActivityEntry> onShare;
 
   @override
   State<BillsTab> createState() => _BillsTabState();
@@ -239,6 +247,7 @@ class _BillsTabState extends State<BillsTab> {
               for (final e in shown) ...[
                 BillCard(
                   entry: e,
+                  onShare: () => widget.onShare(e),
                   onOpen: (byId[e.id]?.hasLines ?? false) ? () => widget.onOpenSale(e.id) : null,
                 ),
                 const SizedBox(height: BahiSpacing.sm + 4),
@@ -256,7 +265,7 @@ class _BillsTabState extends State<BillsTab> {
       floatingActionButton: BahiActionRow(
         circleIcon: Icons.photo_camera_outlined,
         circleTooltip: 'Bill scan karein',
-        onCircle: () => showComingSoon(context, 'Bill scan karna'),
+        onCircle: widget.onScanBill ?? widget.onCreateBill,
         pillIcon: Icons.add_rounded,
         pillLabel: 'Create New Bill',
         onPill: widget.onCreateBill,

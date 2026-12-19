@@ -76,7 +76,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
             return Padding(
               padding: const EdgeInsets.all(BahiSpacing.lg),
               child: Text(
-                'Customers load nahi hue.\n${snapshot.error}',
+                'Customers load nahi hue.\n${loadErrorWords(snapshot.error)}',
                 style: const TextStyle(color: BahiColors.moneyOut, fontSize: 16),
               ),
             );

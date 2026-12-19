@@ -175,7 +175,8 @@ def test_taking_back_an_entry_by_voice_is_refused_in_hinglish(client, otp_sender
                            headers=_auth(owner)).json()
     assert by_owner["kind"] == "refuse"
     assert by_owner["say"] == ("Entry awaaz se nahi hatti. Ronit ka khata kholiye, "
-                               "'Chunein' dabaiye, entry tick karke 'Hatayein' dabaiye.")
+                               "upar ⋮ mein 'Galat entry hatayein' dabaiye, "
+                               "entry tick karke 'Hatayein' dabaiye.")
     assert by_owner["reply"] is None
     by_helper = client.post("/v1/voice/interpret", json={"transcript": said},
                             headers=_auth(helper)).json()
